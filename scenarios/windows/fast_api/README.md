@@ -112,3 +112,30 @@ omitting phases. A failed build preserves the CLI exit status and partial report
 check `complete` before comparing results. Build/test stdout and stderr stay in
 their per-loop logs. Forced termination can prevent in-memory phase reports from
 being written, but the build log is redirected throughout execution.
+
+### Windows ETL capture with Build/Test markers
+
+This branch includes `providers\hobl_phases.wprp`; update the **HOBL host**
+checkout as above to obtain it. No separate attachment download, manual DUT copy,
+or re-prep is required. Append these parameters to the existing Windows FastAPI
+command (replace any existing overrides for these same parameters):
+
+```powershell
+global:tools="+etl_trace" etl_trace:providers="CPU DiskIO FileIO Network hobl_phases.wprp" global:trace_filemode=1
+```
+
+In the UI, add `etl_trace` to Tools and set its `providers` field to
+`CPU DiskIO FileIO Network hobl_phases.wprp` without quotes. `trace_filemode`
+belongs to `global`, not `etl_trace`. Keep other tools and workload settings.
+
+HOBL uploads the WPRP during setup and combines it with the built-in CPU, disk,
+file and network profiles. The custom profile subscribes to the run script's
+`HOBL-Scenario-Phases` provider. In WPA's Generic Events table, its marker payload
+identifies `phase.run_build.start`, `phase.run_build.end`, `phase.run_test.start`
+and `phase.run_test.end` when reached. These delimit the outer build/test phases;
+the more detailed build breakdown remains in `build_phases.csv/json`.
+
+Tracing requires enabled result collection and WPR permissions on the Windows
+DUT. File-mode tracing can produce large ETLs and adds overhead; use it for
+diagnosis, not as an untraced benchmark result. HOBL controls recording itself;
+do not start a separate WPR session alongside it.
