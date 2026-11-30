@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (c) Microsoft. All rights reserved.
+     Licensed under the MIT license. See LICENSE file in the project root for full license information. -->
+<WindowsPerformanceRecorder Version="1.0">
+  <Profiles>
+    <EventCollector Id="HoblPhaseCollector" Name="HOBL Scenario Phases">
+      <BufferSize Value="64"/>
+      <Buffers Value="16"/>
+    </EventCollector>
+    <EventProvider Id="HoblPhaseProvider"
+                   Name="9f0f6e2e-8d06-4d2f-b8f5-6f1f2d5a1c01"
+                   Level="5">
+      <Keywords>
+        <Keyword Value="0xffffffffffffffff"/>
+      </Keywords>
+    </EventProvider>
+    <Profile Id="HoblPhases.Verbose.File"
+             Name="HoblPhases"
+             Description="HOBL Build and Test phase markers"
+             LoggingMode="File"
+             DetailLevel="Verbose">
+      <Collectors>
+        <EventCollectorId Value="HoblPhaseCollector">
+          <EventProviders>
+            <EventProviderId Value="HoblPhaseProvider"/>
+          </EventProviders>
+        </EventCollectorId>
+      </Collectors>
+    </Profile>
+  </Profiles>
+</WindowsPerformanceRecorder>
