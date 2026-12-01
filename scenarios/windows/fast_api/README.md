@@ -144,6 +144,58 @@ The unique instance name and controller state are available in the logs for
 recovery. Selected mode requires a DUT WPR with `-instancename` support and fails
 explicitly rather than falling back to an unnamed recorder.
 
+### macOS selected-loop diagnostics (no Xcode)
+
+Keep the Mac DUT profile, five loops, `workers=auto` (or your existing selection),
+and workload unchanged; add `mac_fast_api:trace_loop=2`, or set `trace_loop = 2`
+under `[mac_fast_api]`. The default `0` disables detailed loop capture. Positive
+selections must fit `loops`, with collection enabled and training mode off.
+This uses built-in `ps`, `fs_usage`, and `sample`, not `xctrace` or full Xcode.
+`fs_usage` needs sudo; an existing private `get_password.sh` is reused, or a
+configured DUT password is transferred as a mode-700 askpass file outside results
+(never a command-line password). Missing sudo permissions are reported explicitly.
+No new dependency or prep-version bump is required; cached prep refreshes only
+individual runner/helper files, preserving `.venv`.
+
+Only the selected loop's Build/Test window is monitored. All normal loops still
+run `uv build` and the complete tests/coverage. Capture startup, markers, shutdown
+and report copying are outside the existing `/usr/bin/time -p` measurements.
+The collectors themselves add overhead while the workload runs: compare the
+selected loop against later untraced loops using `mac_result_time.trace`
+(`Loop,build_time,test_time,total_time`), which retains every successful loop.
+
+Results include `mac_fast_api_loop_2_<unique-id>` with the selected loop's
+run/build/test logs, both time logs and metric CSV, plus:
+
+- `phase_markers.json`: monotonic/UTC Build/Test boundaries and machine/tool versions.
+- `process_timeline.csv` and `processes_seen.json`: 2 Hz process CPU deltas,
+  active-worker/subprocess counts, coverage shard/main-file and test-log size/mtime.
+- `fs_usage_summary.json` and `fs_usage_by_second.csv`: bounded FileIO aggregates,
+  top paths, and first/last coverage/test-log read/write/unlink observations.
+- `uv_build.sample.txt`, `pytest_ctrl.sample.txt`, `worker_1.sample.txt`,
+  `worker_2.sample.txt`: native stacks for observed targets (up to 600 seconds
+  at 10 ms intervals each; missing/failed samples are listed in the summary).
+- `trace_summary.json`, `trace.log`, `monitor.pid`, `children.json`,
+  `trace_state.txt`: capture status, ownership and recovery evidence.
+
+Later loops cannot overwrite this folder; top-level logs/metrics remain compatible
+with latest-loop consumers. Exceptions/timeouts stop only recorded diagnostic
+PIDs whose start/command identity still matches; Build/Test errors keep their
+original exit code. Partial collector failures and disconnected-DUT cleanup
+limitations remain explicit in the summary/logs.
+
+Use the process/file/log evidence to investigate build substeps and test startup,
+worker spawn, collection/barriers, execution/subprocesses, coverage reporting,
+and exit/cleanup (T1-T5). These are **inferences**, not instrumented pytest hooks:
+short processes can escape 2 Hz snapshots, buffered logs can arrive late, and
+`fs_usage` reports thread IDs, so ambiguous process names are not attributed to
+specific Python workers. The summary describes these limits and any size/duration
+caps; no unbounded raw FileIO dump is saved.
+
+Validation uses portable mocked collectors/RPC and shell fixtures on Windows.
+**Native macOS/zsh execution has not been performed here**; verify
+`trace_summary.json` on the Mac DUT before relying on its native collector data.
+
 ## Notes
 
 - For HOBL runs on Windows, set `workload_drive = E:` in the study profile's `[fast_api]` section to place the checkout, base Python, venv, uv cache and temporary files on that trusted local DUT volume; omit it to keep the default paths.

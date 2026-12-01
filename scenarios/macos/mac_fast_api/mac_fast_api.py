@@ -7,10 +7,14 @@
 
 import logging
 import os
+from pathlib import Path
+import posixpath
 import re
+import shlex
+import tempfile
+import uuid
 import core.app_scenario
 from core.parameters import Params
-import time
 
 class MacFastApi(core.app_scenario.Scenario):
 
@@ -22,7 +26,31 @@ class MacFastApi(core.app_scenario.Scenario):
     # Set default parameters
     Params.setDefault(module, 'loops', '5')
     Params.setDefault(module, 'workers', 'auto')
+    Params.setDefault(module, 'trace_loop', '0', desc="Capture detailed macOS diagnostics only during this 1-based loop's Build/Test; 0 disables detailed loop capture.")
 
+    def _ensure_askpass(self):
+        helper = posixpath.join(self.dut_exec_path, "get_password.sh")
+        if self._check_remote_file_exists(helper, in_exec_path=False):
+            return
+        password = self.password
+        if not password:
+            logging.info("No askpass helper/password configured; macOS diagnostics will try passwordless sudo.")
+            return
+        # Upload the secret as file contents inside a private staging directory, never RPC arguments.
+        staging = posixpath.join(self.dut_exec_path, ".fastapi-askpass-" + uuid.uuid4().hex)
+        self._call(["mkdir", f"-m 700 {shlex.quote(staging)}"], log_output=False)
+        try:
+            with tempfile.TemporaryDirectory(prefix="hobl-askpass-") as local:
+                source = Path(local) / "get_password.sh"
+                source.write_text("#!/bin/sh\nprintf '%s\\n' " + shlex.quote(password) + "\n", encoding="utf-8")
+                source.chmod(0o600)
+                self._upload(str(source), staging, check_modified=False)
+            staged = posixpath.join(staging, "get_password.sh")
+            self._call(["chmod", f"700 {shlex.quote(staged)}"], log_output=False)
+            self._call(["mv", f"-n {shlex.quote(staged)} {shlex.quote(helper)}"], log_output=False)
+        finally:
+            self._call(["rm", f"-f {shlex.quote(staging + '/get_password.sh')}"], log_output=False)
+            self._call(["rmdir", shlex.quote(staging)], log_output=False)
 
     def setUp(self):
         # Get parameters
@@ -32,6 +60,20 @@ class MacFastApi(core.app_scenario.Scenario):
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
+        selection = Params.get(self.module, 'trace_loop')
+        self.trace_pending = False
+        self.trace_dir = ""
+        if not re.fullmatch(r'0|[1-9][0-9]*', selection):
+            raise ValueError(f"{self.module}:trace_loop must be 0 or a positive loop number.")
+        self.trace_loop = int(selection)
+        if self.trace_loop:
+            if not re.fullmatch(r'[1-9][0-9]*', self.loops) or self.trace_loop > int(self.loops):
+                raise ValueError(f"{self.module}:trace_loop must not exceed loops.")
+            if Params.get('global', 'collection_enabled') == '0' or Params.get('global', 'training_mode') == '1':
+                raise ValueError(f"{self.module}:trace_loop requires collection enabled and training mode off.")
+            self.trace_token = uuid.uuid4().hex
+            self.trace_dir = posixpath.join(self.dut_data_path, f"mac_fast_api_loop_{self.trace_loop}_{self.trace_token}")
+
         self.target = f"{self.dut_exec_path}/{self.resources}"
 
         # Test if already set up
@@ -39,17 +81,16 @@ class MacFastApi(core.app_scenario.Scenario):
             logging.info("Preparing for first use.")
 
             # Create SUDO_ASKPASS helper script to automate sudo password entry
-            self._call(["zsh", f"-c \"echo '#!/bin/sh\necho {self.password}' > {self.dut_exec_path}/get_password.sh\""])
-            self._call(["zsh", f"-c \"chmod 700 {self.dut_exec_path}/get_password.sh\""])
+            self._ensure_askpass()
 
             # Copy over resources to DUT
             logging.info(f"Uploading test files to {self.target}")
-            self._upload(f"scenarios\\MacOS\\{self.module}\\{self.resources}", self.dut_exec_path)
+            self._upload(os.path.join("scenarios", "macos", self.module, self.resources), self.dut_exec_path)
 
             # Excute prep script
             logging.info("Executing prep, this make take 10-15 minutes...")
             try:
-                self._call(["zsh", f"{self.target}/{self.module}_prep.sh"])
+                self._call(["zsh", shlex.quote(f"{self.target}/{self.module}_prep.sh")])
             finally:
                 self._copy_data_from_remote(self.result_dir)
             self.createPrepStatusControlFile(self.prep_version)
@@ -57,28 +98,54 @@ class MacFastApi(core.app_scenario.Scenario):
             # Refresh the runner without replacing the prepared .venv in the resources directory.
             runner = os.path.join("scenarios", "macos", self.module, self.resources, f"{self.module}_run.sh")
             self._upload(runner, self.target, check_modified=False)
+        if self.trace_loop:
+            self._ensure_askpass()
+            helper = os.path.join("scenarios", "macos", self.module, self.resources, "mac_fast_api_trace.py")
+            self._upload(helper, self.target, check_modified=False)
 
         # Call base class setUp() to dump config, call tool callbacks, and start measurment
         core.app_scenario.Scenario.setUp(self)
 
 
+    def _abort_trace(self):
+        if self.trace_pending:
+            try:
+                self._call([f"{self.target}/.venv/bin/python",
+                            f"{shlex.quote(self.target + '/mac_fast_api_trace.py')} --abort --dir {shlex.quote(self.trace_dir)}"],
+                           timeout=180)
+            except Exception:
+                logging.exception("macOS selected-loop recovery failed; retaining pending state for teardown.")
+                raise
+            self.trace_pending = False
+
     def runTest(self):
         for i in range(int(self.loops)):
             logging.info(f"Running loop {i + 1}")
-            self._call(["zsh", f"{self.target}/{self.module}_run.sh {self.workers}"])
+            args = [f"{self.target}/{self.module}_run.sh", self.workers, str(i + 1)]
+            if i + 1 == self.trace_loop:
+                args.extend([self.trace_dir, self.trace_token])
+                self.trace_pending = True
+            try:
+                self._call(["zsh", shlex.join(args)])
+            except Exception:
+                try:
+                    self._abort_trace()
+                except Exception:
+                    logging.error("macOS trace recovery remains pending after workload failure.")
+                raise
+            self.trace_pending = False
 
 
     def tearDown(self):
         logging.info("Performing teardown.")
         # Call base class tearDown() to stop measurment, copy back data from DUT, and call tool callbacks
-        core.app_scenario.Scenario.tearDown(self)
+        try:
+            self._abort_trace()
+        finally:
+            core.app_scenario.Scenario.tearDown(self)
 
 
     def kill(self):
-        return
-        try:
-            logging.debug("Killing command shell")
-            # self._kill("zsh")
-        except:
-            pass
+        self._abort_trace()
+        return 0
 

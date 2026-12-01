@@ -3,7 +3,11 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 WORKERS="${1:-auto}"
-LOG_DIR="/Users/Shared/hobl_data"
+LOOP_NUM="${2:-1}"
+TRACE_DIR="${3:-}"
+TRACE_TOKEN="${4:-}"
+ROOT_LOG_DIR="/Users/Shared/hobl_data"
+LOG_DIR="${TRACE_DIR:-$ROOT_LOG_DIR}"
 METRICS_FILE="$LOG_DIR/mac_fast_api_results.csv"
 LOG_FILE="$LOG_DIR/mac_fast_api_run.log"
 
@@ -166,14 +170,54 @@ export PIP_INDEX_URL="https://packagefeedproxy.microsoft.io/pypi/simple"
 unset UV_INDEX UV_EXTRA_INDEX_URL UV_INDEX_URL UV_FIND_LINKS
 log "-- Using package index: $PIP_INDEX_URL"
 
+TRACE_RUNNING=0
+trace_mark() {
+    if [ -n "$TRACE_DIR" ]; then
+        "$VENV_PYTHON" "$SCRIPT_DIR/mac_fast_api_trace.py" --mark "$1" --dir "$TRACE_DIR"
+    fi
+}
+cleanup_trace() {
+    result=$?
+    trap - EXIT
+    if [ "$TRACE_RUNNING" -eq 1 ]; then
+        "$VENV_PYTHON" "$SCRIPT_DIR/mac_fast_api_trace.py" --stop --dir "$TRACE_DIR"
+        capture_result=$?
+        if [ "$capture_result" -ne 0 ]; then
+            log " ERROR - Diagnostic cleanup failed; preserving partial output in $TRACE_DIR"
+            if [ "$result" -eq 0 ]; then result=$capture_result; fi
+        fi
+    fi
+    exit "$result"
+}
+if [ -n "$TRACE_DIR" ]; then
+    trap cleanup_trace EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    TRACE_RUNNING=1
+    "$VENV_PYTHON" "$SCRIPT_DIR/mac_fast_api_trace.py" --start --dir "$TRACE_DIR" \
+        --token "$TRACE_TOKEN" --runner-pid "$$" --checkout "$BIN_DIR" --uv "$UV"
+    capture_result=$?
+    if [ "$capture_result" -ne 0 ]; then exit "$capture_result"; fi
+fi
+
 log "-- fast_api build started"
 
 # Redirect output to a per-phase log so it is preserved in the results share.
 # Without redirection, stdout goes only to the RPC buffer and is lost on timeout.
 BUILD_LOG="$LOG_DIR/mac_fast_api_build.log"
 log "-- Build output: $BUILD_LOG"
+trace_mark phase.run_build.start || exit $?
 /usr/bin/time -p -o "$LOG_DIR/mac_fast_api_build_time.log" "$UV" build --python "$VENV_PYTHON" --no-python-downloads --no-config --default-index "$PIP_INDEX_URL" --system-certs > "$BUILD_LOG" 2>&1
-check_status "Building Fast API"
+build_status=$?
+trace_mark phase.run_build.end
+mark_status=$?
+if [ "$build_status" -ne 0 ]; then
+    log " ERROR - Building Fast API failed"
+    if [ -n "$TRACE_DIR" ]; then exit "$build_status"; fi
+    exit 1
+fi
+if [ "$mark_status" -ne 0 ]; then exit "$mark_status"; fi
+log "✓ Building Fast API successful"
 
 # Parse build phase timing
 parse_time_output "$LOG_DIR/mac_fast_api_build_time.log" "build"
@@ -190,8 +234,26 @@ case "$WORKERS" in
     *[!0]*) DISTRIBUTION="loadgroup" ;;
     *) DISTRIBUTION="no" ;;
 esac
+trace_mark phase.run_test.start || exit $?
 /usr/bin/time -p -o "$LOG_DIR/mac_fast_api_test_time.log" "$VENV_PYTHON" -m pytest -n "$WORKERS" --dist "$DISTRIBUTION" --cov --cov-context=test --cov-report=term tests scripts/tests > "$TEST_LOG" 2>&1
-check_status "Running Fast API tests"
+test_status=$?
+trace_mark phase.run_test.end
+mark_status=$?
+if [ -n "$TRACE_DIR" ]; then
+    "$VENV_PYTHON" "$SCRIPT_DIR/mac_fast_api_trace.py" --stop --dir "$TRACE_DIR"
+    capture_result=$?
+    if [ "$capture_result" -eq 0 ]; then TRACE_RUNNING=0; fi
+else
+    capture_result=0
+fi
+if [ "$test_status" -ne 0 ]; then
+    log " ERROR - Running Fast API tests failed"
+    if [ -n "$TRACE_DIR" ]; then exit "$test_status"; fi
+    exit 1
+fi
+if [ "$mark_status" -ne 0 ]; then exit "$mark_status"; fi
+if [ "$capture_result" -ne 0 ]; then exit "$capture_result"; fi
+log "✓ Running Fast API tests successful"
 
 # Parse test phase timing
 parse_time_output "$LOG_DIR/mac_fast_api_test_time.log" "test"
@@ -229,5 +291,17 @@ test_cputime,$test_cputime
 EOF
 
 log "✓ Metrics saved to: $METRICS_FILE"
+
+TIMELINE="$ROOT_LOG_DIR/mac_result_time.trace"
+if [ ! -f "$TIMELINE" ]; then
+    printf '%s\n' 'Loop,build_time,test_time,total_time' > "$TIMELINE" || exit 1
+fi
+printf '%s,%s,%s,%s\n' "$LOOP_NUM" "$build_real" "$test_real" "$scenario_runtime" >> "$TIMELINE" || exit 1
+
+if [ -n "$TRACE_DIR" ]; then
+    for output in mac_fast_api_run.log mac_fast_api_build.log mac_fast_api_test.log mac_fast_api_results.csv; do
+        cp "$TRACE_DIR/$output" "$ROOT_LOG_DIR/$output" || exit 1
+    done
+fi
 
 exit 0

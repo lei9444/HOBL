@@ -1,0 +1,542 @@
+# Copyright (c) Microsoft. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+"""Portable fixtures for macOS diagnostics; no native collectors or DUT preparation."""
+import csv
+from datetime import datetime, timezone
+import importlib.util
+import io
+import itertools
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+
+SCENARIO = Path(__file__).resolve().parents[1]
+RESOURCES = SCENARIO / 'mac_fast_api_resources'
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+trace = load('mac_trace_fixture', RESOURCES / 'mac_fast_api_trace.py')
+
+
+class HostTests(unittest.TestCase):
+    def setUp(self):
+        self.values = {('global', 'platform'): 'macos', ('global', 'collection_enabled'): '1',
+                       ('global', 'training_mode'): '0'}
+        params = SimpleNamespace(
+            setDefault=lambda section, key, value, **kw: self.values.setdefault((section, key), value),
+            get=lambda section, key: self.values[section, key])
+        app = SimpleNamespace(Scenario=unittest.TestCase)
+        modules = {'core': SimpleNamespace(app_scenario=app), 'core.app_scenario': app,
+                   'core.parameters': SimpleNamespace(Params=params)}
+        with patch.dict(sys.modules, modules):
+            module = load('mac_fast_api', SCENARIO / 'mac_fast_api.py')
+        self.scenario = s = module.MacFastApi()
+        s.dut_exec_path = '/Users/Shared/hobl bin'
+        s.dut_data_path = '/Users/Shared/hobl data'
+        s.result_dir = 'results'
+        s.password = "sensitive ' $value\nanother line"
+        for name in ('_call', '_upload', 'createPrepStatusControlFile', '_copy_data_from_remote'):
+            setattr(s, name, Mock())
+        s.checkPrepStatus = Mock(return_value=False)
+        s._check_remote_file_exists = Mock(return_value=True)
+
+    def test_default_uploads_only_runner_and_executes_five_auto_loops(self):
+        s = self.scenario
+        s.setUp()
+        s._upload.assert_called_once()
+        self.assertEqual(Path(s._upload.call_args.args[0]).name, 'mac_fast_api_run.sh')
+        self.assertFalse(s._upload.call_args.kwargs['check_modified'])
+        s._check_remote_file_exists.assert_not_called()
+        s.runTest()
+        self.assertEqual(len(s._call.call_args_list), 5)
+        for index, call in enumerate(s._call.call_args_list, 1):
+            self.assertEqual(call.args[0][0], 'zsh')
+            self.assertEqual(shlex.split(call.args[0][1]), [s.target + '/mac_fast_api_run.sh', 'auto', str(index)])
+        self.assertEqual(s.prep_version, '9')
+
+    def test_selected_loop_refreshes_individual_files_and_keeps_workers_and_loops(self):
+        self.values.update({('mac_fast_api', 'trace_loop'): '2', ('mac_fast_api', 'workers'): '8'})
+        s = self.scenario
+        s.setUp()
+        self.assertEqual([Path(call.args[0]).name for call in s._upload.call_args_list],
+                         ['mac_fast_api_run.sh', 'mac_fast_api_trace.py'])
+        self.assertTrue(all(call.args[1] == s.target and not call.kwargs['check_modified']
+                            for call in s._upload.call_args_list))
+        s.createPrepStatusControlFile.assert_not_called()
+        s.runTest()
+        commands = [shlex.split(call.args[0][1]) for call in s._call.call_args_list]
+        self.assertEqual(len(commands), 5)
+        self.assertTrue(all(command[1] == '8' for command in commands))
+        self.assertEqual([i + 1 for i, command in enumerate(commands) if len(command) == 5], [2])
+        self.assertEqual(commands[1][3], s.trace_dir)
+        self.assertTrue(s.trace_dir.startswith(s.dut_data_path + '/mac_fast_api_loop_2_'))
+
+    def test_invalid_or_disabled_capture_fails_before_rpc(self):
+        for selection, loops, enabled, training in [
+                ('-1', '5', '1', '0'), ('02', '5', '1', '0'), ('six', '5', '1', '0'),
+                ('6', '5', '1', '0'), ('1', 'zero', '1', '0'),
+                ('2', '5', '0', '0'), ('2', '5', '1', '1')]:
+            with self.subTest(selection=selection, enabled=enabled, training=training):
+                self.values.update({('mac_fast_api', 'trace_loop'): selection, ('mac_fast_api', 'loops'): loops,
+                                    ('global', 'collection_enabled'): enabled, ('global', 'training_mode'): training})
+                with self.assertRaisesRegex(ValueError, 'trace_loop'):
+                    self.scenario.setUp()
+        self.scenario._call.assert_not_called()
+        self.scenario._upload.assert_not_called()
+
+    def test_askpass_uses_private_file_transfer_never_password_arguments(self):
+        self.values['mac_fast_api', 'trace_loop'] = '2'
+        s = self.scenario
+        s._check_remote_file_exists.return_value = False
+        uploaded = []
+
+        def upload(source, dest, **kwargs):
+            if Path(source).name == 'get_password.sh':
+                uploaded.append((Path(source), Path(source).read_text(encoding='utf-8'), dest))
+
+        s._upload.side_effect = upload
+        s.setUp()
+        self.assertEqual(len(uploaded), 1)
+        path, text, dest = uploaded[0]
+        self.assertIn(shlex.quote(s.password), text)
+        self.assertFalse(path.exists(), 'Temporary password file retained')
+        self.assertIn('/.fastapi-askpass-', dest)
+        calls = str(s._call.call_args_list)
+        self.assertNotIn(s.password, calls)
+        self.assertNotIn('sensitive', calls)
+        self.assertIn('mkdir', calls)
+        self.assertIn('-m 700', calls)
+        self.assertIn('chmod', calls)
+        self.assertNotIn('hobl data', calls)
+        s._call.reset_mock()
+        s.password = ''
+        s._ensure_askpass()
+        s._call.assert_not_called()
+
+    def test_failed_or_timed_out_selected_loop_aborts_only_its_directory(self):
+        self.values['mac_fast_api', 'trace_loop'] = '2'
+        s = self.scenario
+        s.setUp()
+
+        def rpc(command, **kw):
+            if 'mac_fast_api_run.sh' in command[1] and s.trace_token in command[1]:
+                raise TimeoutError('workload RPC timeout')
+            return ''
+
+        s._call.side_effect = rpc
+        with self.assertRaisesRegex(TimeoutError, 'workload RPC timeout'):
+            s.runTest()
+        calls = s._call.call_args_list
+        self.assertEqual(len(calls), 3)
+        abort = shlex.split(calls[-1].args[0][1])
+        self.assertEqual(abort, [s.target + '/mac_fast_api_trace.py', '--abort', '--dir', s.trace_dir])
+        self.assertFalse(s.trace_pending)
+        s.kill()
+        self.assertEqual(len(s._call.call_args_list), 3)
+
+    def test_failed_abort_retains_retry_state(self):
+        self.values['mac_fast_api', 'trace_loop'] = '1'
+        s = self.scenario
+        s.setUp()
+        s.trace_pending = True
+        s._call.side_effect = OSError('offline')
+        with self.assertLogs(level='ERROR'), self.assertRaises(OSError):
+            s._abort_trace()
+        self.assertTrue(s.trace_pending)
+        s._call.side_effect = None
+        s.kill()
+        self.assertFalse(s.trace_pending)
+
+
+class ParserTests(unittest.TestCase):
+    def test_bsd_cpu_times_and_ps_commands(self):
+        for value, seconds in [('00:01.25', 1.25), ('12:34.56', 754.56),
+                               ('1:02:03', 3723), ('2-01:02:03.5', 176523.5)]:
+            self.assertAlmostEqual(trace.cpu_seconds(value), seconds)
+        with self.assertRaises(ValueError):
+            trace.cpu_seconds('broken')
+        rows = trace.parse_ps(' 123 12 5.2 00:01.25 1234 S /bin/python -m pytest -n auto\n')
+        self.assertEqual(rows[123]['command'], '/bin/python -m pytest -n auto')
+        self.assertEqual(rows[123]['cpu'], 1.25)
+        with self.assertRaises(ValueError):
+            trace.parse_ps('123 no supported columns')
+
+    def test_descendants_and_classification_exclude_unrelated_python(self):
+        rows = trace.parse_ps(
+            '10 1 0.0 0:00.1 1 S zsh runner\n'
+            '11 10 5 0:01 1 S uv build --python python\n'
+            '12 11 20 0:05 1 S /cache/builds-v0/python backend\n'
+            '13 1 40 0:10 1 S python -m pytest\n')
+        self.assertEqual(trace.descendants(rows, {10}), {10, 11, 12})
+        self.assertEqual(trace.category(rows[11]['command'], True, 'build'), 'uv_build')
+        self.assertEqual(trace.category(rows[12]['command'], True, 'build'), 'build_python')
+        self.assertEqual(trace.category(rows[13]['command']), 'other')
+        self.assertEqual(trace.category('python -m pytest', True, 'test'), 'pytest_ctrl')
+        self.assertEqual(trace.category('python -c "exec(eval(sys.stdin.readline()))"', True, 'test'), 'xdist_workers')
+        self.assertEqual(trace.category('python -m test_telemetry._subprocess', True, 'test'), 'test_subprocs')
+        self.assertEqual(trace.category('/usr/libexec/XProtect'), 'security')
+
+    def test_fs_usage_wide_rows_thread_suffix_and_path_buckets(self):
+        line = '12:01:02.123456  write F=7 B=0x100 /Users/Shared/fastapi/coverage/.coverage.worker 0.000123 W Python.88123\n'
+        event = trace.parse_fs_usage(line)
+        self.assertEqual(event['process'], 'Python')
+        self.assertNotIn('pid', event)
+        self.assertEqual(event['bucket'], '.coverage.<shard>')
+        self.assertEqual(event['syscall'], 'write')
+        self.assertEqual(trace.parse_fs_usage('12:01:03.000 open F=3 /some folder/.coverage 0.000001 Python.11')['path'],
+                         '/some folder/.coverage')
+        self.assertIsNone(trace.parse_fs_usage('fs_usage: tracing requires root privileges'))
+        for path, bucket in [
+                ('/foo/.coverage', '.coverage'), ('/x/mac_fast_api_test.log', 'mac_fast_api_test.log'),
+                ('/Library/Caches/uv/builds-v0/env', 'uv/cache'), ('/venv/site-packages/pytest/a', 'site-packages'),
+                ('/fastapi/tests/test_x.py', 'fastapi/tests'), ('/fastapi/docs_src/a.py', 'fastapi/docs_src'),
+                ('/fastapi/fastapi/app.py', 'fastapi/fastapi'), ('/private/tmp/pytest-of-user/a', 'tmp/pytest')]:
+            self.assertEqual(trace.path_bucket(path), bucket)
+        received = datetime(2026, 12, 2, 0, 0, 1, tzinfo=timezone.utc)
+        self.assertEqual(trace.fs_event_time('23:59:59.123456', received),
+                         datetime(2026, 12, 1, 23, 59, 59, 123456, tzinfo=timezone.utc))
+
+    def test_coverage_stats_fileio_aggregation_and_limits(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            coverage = root / 'coverage'
+            coverage.mkdir()
+            (coverage / '.coverage').write_bytes(b'123')
+            (coverage / '.coverage.a').touch()
+            (coverage / '.coverage.b').touch()
+            (root / 'mac_fast_api_test.log').write_bytes(b'log!')
+            stats = trace.coverage_stats(root, root)
+            self.assertEqual(stats['coverage_shards'], 2)
+            self.assertEqual(stats['coverage_size'], 3)
+            self.assertEqual(stats['test_log_size'], 4)
+            self.assertGreater(stats['coverage_mtime_ns'], 0)
+            aggregator = trace.FileIO(root, lambda name: 'other')
+            aggregator.consume('12:00:00.1 write F=1 /coverage/.coverage.a 0.000001 Python.12')
+            aggregator.consume('12:00:00.2 read F=1 /coverage/.coverage 0.000001 Python.12')
+            aggregator.consume('12:00:00.3 unlink /coverage/.coverage.a 0.000001 Python.12')
+            aggregator.consume('12:00:00.4 write F=1 /out/mac_fast_api_test.log 0.000001 Python.12')
+            aggregator.consume('unrecognized format')
+            with patch.object(trace, 'MAX_FILE_BYTES', 0):
+                aggregator.close()
+            summary = trace.load_json(root / 'fs_usage_summary.json')
+            self.assertEqual(summary['unparsed_lines'], 1)
+            self.assertTrue(summary['csv_capped'])
+            self.assertIn('.coverage:read', summary['file_boundaries'])
+            self.assertIn('.coverage.<shard>:unlink', summary['file_boundaries'])
+            self.assertIn('mac_fast_api_test.log:write', summary['file_boundaries'])
+
+
+class LifecycleTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix='mac-trace-fixture-')
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        self.config = dict(token='a' * 32, runner_pid=10, checkout=str(self.directory),
+                           uv='/venv/bin/uv', askpass='/private/get_password.sh')
+
+    def test_start_mark_stop_and_repeated_stop(self):
+        root = self.directory
+        process = Mock(pid=123)
+        process.poll.side_effect = lambda: trace.state(root, 'Recording') and None
+        with patch.object(trace, 'metadata', return_value={'python': '3.12.10'}), \
+                patch.object(trace.subprocess, 'Popen', return_value=process), \
+                patch.object(trace, 'identity', return_value='owned monitor'):
+            trace.start(root, self.config)
+        self.assertEqual((root / 'monitor.pid').read_text(), '123')
+        for phase in ('build', 'test'):
+            trace.mark(root, f'phase.run_{phase}.start')
+            trace.mark(root, f'phase.run_{phase}.end')
+        markers = trace.load_json(root / 'phase_markers.json')
+        self.assertEqual(len(markers['markers']), 4)
+        self.assertIn('monotonic', markers['markers'][0])
+        self.assertIn('utc', markers['markers'][0])
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            trace.mark(root, 'phase.run_test.end')
+        fingerprints = iter(['owned monitor', ''])
+        with patch.object(trace, 'signal_owned', return_value=True) as owned, \
+                patch.object(trace, 'identity', side_effect=lambda pid: next(fingerprints)), \
+                patch.object(trace.time, 'sleep', side_effect=lambda seconds: trace.state(root, 'Stopped')):
+            trace.stop(root)
+            trace.stop(root)
+        owned.assert_called_once()
+        self.assertEqual(trace.state(root), 'Stopped')
+
+    def test_abort_before_start_fences_late_runner(self):
+        trace.stop(self.directory, abort=True)
+        self.assertEqual(trace.state(self.directory), 'Aborted')
+        with self.assertRaisesRegex(RuntimeError, 'reuse'):
+            trace.start(self.directory, self.config)
+
+    def test_pid_reuse_and_permission_denied_recovery(self):
+        entry = dict(pid=123, identity='original start command')
+        with patch.object(trace, 'identity', return_value='different start'), patch.object(trace.os, 'kill') as kill:
+            self.assertFalse(trace.signal_owned(entry, signal.SIGTERM))
+            kill.assert_not_called()
+        with patch.object(trace, 'identity', return_value=entry['identity']), \
+                patch.object(trace.os, 'kill', side_effect=PermissionError), \
+                patch.object(trace, 'run', return_value=SimpleNamespace(returncode=0)) as run:
+            self.assertTrue(trace.signal_owned(entry, signal.SIGTERM, (['sudo', '-n'], {})))
+        self.assertEqual(run.call_args.args[0], ['sudo', '-n', '/bin/kill', '-TERM', '123'])
+
+    def test_abort_only_signals_verified_recorded_children(self):
+        root = self.directory
+        trace.state(root, 'Failed')
+        trace.save_json(root / 'config.json', self.config)
+        trace.save_json(root / 'children.json', [
+            dict(pid=123, identity='owned sample', purpose='worker_1'),
+            dict(pid=456, identity='old pid', purpose='fs_usage')])
+        dead = set()
+
+        def deliver(entry, sig, sudo=None):
+            if sig == 9:
+                dead.add(entry['pid'])
+            return True
+
+        with patch.object(trace, 'identity', side_effect=lambda pid: 'owned sample' if pid == 123 and pid not in dead else 'reused'), \
+                patch.object(trace, 'signal_owned', side_effect=deliver) as owned, \
+                patch.object(trace, 'sudo_command', return_value=((['sudo', '-n'], {}), '')), \
+                patch.object(trace.signal, 'SIGKILL', 9, create=True), \
+                patch.object(trace.time, 'monotonic', side_effect=itertools.count(0, 100)):
+            trace.stop(root, abort=True)
+        self.assertTrue(owned.called)
+        self.assertTrue(all(call.args[0]['pid'] == 123 for call in owned.call_args_list))
+        self.assertEqual(trace.state(root), 'Failed')
+
+    def test_sudo_failure_is_explicit_and_askpass_is_environment_only(self):
+        root = self.directory
+        askpass = root / 'get_password.sh'
+        askpass.touch()
+        results = [SimpleNamespace(returncode=1, stderr='password required'),
+                   SimpleNamespace(returncode=0, stderr='')]
+        with patch.object(trace.os, 'access', return_value=True), patch.object(trace, 'run', side_effect=results) as run:
+            sudo, error = trace.sudo_command(str(askpass))
+        self.assertEqual(sudo[0], ['/usr/bin/sudo', '-A'])
+        self.assertEqual(sudo[1]['SUDO_ASKPASS'], str(askpass))
+        self.assertNotIn(str(askpass), run.call_args.args[0])
+        self.assertEqual(error, '')
+        monitor = trace.Monitor(root, self.config)
+        with patch.object(trace, 'sudo_command', return_value=(None, 'sudo -n exit 1 password required')):
+            monitor.start_fileio()
+        self.assertEqual(monitor.summary['fs_usage']['status'], 'unavailable')
+        self.assertIn('exit 1', monitor.summary['fs_usage']['error'])
+        monitor.fileio.close()
+
+    def test_cpu_delta_worker_counts_and_sample_targets(self):
+        monitor = trace.Monitor(self.directory, self.config)
+        self.addCleanup(monitor.fileio.close)
+        trace.save_json(self.directory / 'phase_markers.json', {'current_phase': 'test'})
+        rows = trace.parse_ps(
+            '10 1 0 0:00 1 S zsh runner\n'
+            '11 10 0 0:01 10 S python -m pytest\n'
+            '12 11 0 0:01 10 S python -c exec(eval(sys.stdin.readline()))\n'
+            '13 11 6 0:02 10 S python -c exec(eval(sys.stdin.readline()))\n'
+            '14 12 0 0:00 10 S python -m test_telemetry._subprocess\n')
+        writer = Mock()
+        with patch.object(trace.os, 'getpid', return_value=99), patch.object(monitor, 'sample') as sample:
+            monitor.tick(rows, writer)
+            rows = {pid: dict(row) for pid, row in rows.items()}
+            rows[12]['cpu'] += .03
+            monitor.tick(rows, writer)
+        output = writer.writerow.call_args.args[0]
+        self.assertEqual(output['active_workers'], 2)
+        self.assertEqual(output['alive_subprocesses'], 1)
+        self.assertAlmostEqual(output['xdist_workers_cpu'], .03)
+        self.assertTrue(any(call.args[1] == 'pytest_ctrl' for call in sample.call_args_list))
+        self.assertEqual(monitor.fs_category('python'), 'other', 'Ambiguous Python thread IDs must not become PIDs')
+        monitor.fileio.close()
+
+    def test_reused_workload_pid_gets_a_distinct_process_history(self):
+        monitor = trace.Monitor(self.directory, self.config)
+        self.addCleanup(monitor.fileio.close)
+        trace.save_json(self.directory / 'phase_markers.json', {'current_phase': 'test'})
+        with patch.object(trace.os, 'getpid', return_value=99), patch.object(monitor, 'sample'):
+            monitor.tick(trace.parse_ps('10 1 0 0:00 1 S zsh runner\n11 10 5 0:10 1 S python -m pytest'), Mock())
+            monitor.tick(trace.parse_ps('10 1 0 0:00 1 S zsh runner\n'), Mock())
+            monitor.tick(trace.parse_ps('10 1 0 0:00 1 S zsh runner\n11 10 5 0:01 1 S python -m pytest'), Mock())
+        entries = [row for row in monitor.seen.values() if row['pid'] == 11]
+        self.assertEqual(len(entries), 2)
+        self.assertTrue(all(row['cpu_observed'] == 0 for row in entries))
+
+    def test_exited_collector_pid_cannot_claim_unrelated_descendants(self):
+        monitor = trace.Monitor(self.directory, self.config)
+        self.addCleanup(monitor.fileio.close)
+        monitor.tools = [dict(name='fs_usage', process=Mock(pid=77, poll=Mock(return_value=0)))]
+        rows = trace.parse_ps('10 1 0 0:00 1 S zsh runner\n77 1 0 0:00 1 S unrelated\n78 77 0 0:00 1 S unrelated_child')
+        with patch.object(trace.os, 'getpid', return_value=99), patch.object(monitor, 'register') as register, \
+                patch.object(monitor, 'sample'):
+            monitor.tick(rows, Mock())
+        register.assert_not_called()
+
+    def test_monitor_lifecycle_writes_partial_summary_on_collector_unavailable(self):
+        root = self.directory
+        trace.state(root, 'Starting')
+        monitor = trace.Monitor(root, self.config)
+
+        def tick(records, writer):
+            monitor.stop.set()
+
+        with patch.object(monitor, 'start_fileio'), patch.object(monitor, 'tick', side_effect=tick), \
+                patch.object(trace, 'run', return_value=SimpleNamespace(returncode=0,
+                    stdout='10 1 0 0:00 1 S zsh runner\n', stderr='')):
+            monitor.execute()
+        self.assertEqual(trace.state(root), 'Stopped')
+        self.assertTrue(trace.load_json(root / 'trace_summary.json')['collectors_partial'])
+        self.assertTrue((root / 'process_timeline.csv').exists())
+        self.assertTrue((root / 'processes_seen.json').exists())
+
+    def test_native_samples_are_limited_to_uv_controller_and_two_workers(self):
+        monitor = trace.Monitor(self.directory, self.config)
+        self.addCleanup(monitor.fileio.close)
+        with patch.object(trace, 'identity', return_value='owned target'), patch.object(monitor, 'launch') as launch:
+            for pid, kind in [(11, 'uv_build'), (12, 'pytest_ctrl'), (13, 'xdist_workers'),
+                              (13, 'xdist_workers'), (14, 'xdist_workers'), (15, 'xdist_workers')]:
+                monitor.sample({'pid': pid}, kind)
+        self.assertEqual(len(launch.call_args_list), 4)
+        self.assertEqual(set(monitor.summary['samples']), {'uv_build', 'pytest_ctrl', 'worker_1', 'worker_2'})
+        for call in launch.call_args_list:
+            self.assertEqual(call.args[1][2:6], ['600', '10', '-mayDie', '-file'])
+
+    def test_stream_readers_native_report_status_and_pid_registry(self):
+        monitor = trace.Monitor(self.directory, self.config)
+        self.addCleanup(monitor.fileio.close)
+        report = self.directory / 'uv_build.sample.txt'
+        report.write_text('Call graph fixture', encoding='utf-8')
+        monitor.summary['samples']['uv_build'] = {'status': 'running'}
+        proc = Mock(pid=321, returncode=0)
+        proc.stdout = io.BytesIO(b'sample output\n')
+        proc.stderr = io.BytesIO(b'')
+        with patch.object(trace.subprocess, 'Popen', return_value=proc), \
+                patch.object(trace, 'identity', return_value='verified sample command'), \
+                patch.object(trace, 'signal_owned', return_value=True) as owned, \
+                patch.object(trace.os, 'getuid', return_value=report.stat().st_uid, create=True):
+            tool = monitor.launch('uv_build', ['/usr/bin/sample', '11', '600', '10', '-mayDie', '-file', str(report)], report)
+            monitor.finish_tools()
+        self.assertTrue(all(not thread.is_alive() for thread in tool['threads']))
+        self.assertEqual(monitor.summary['samples']['uv_build']['status'], 'report_saved')
+        self.assertIn('sample output', monitor.summary['samples']['uv_build']['attempts'][0]['output'])
+        self.assertEqual(trace.load_json(self.directory / 'children.json')[0]['pid'], 321)
+        self.assertEqual(owned.call_args.args[0]['pid'], 321)
+        self.assertEqual(owned.call_args.args[1], signal.SIGINT)
+
+    def test_sample_direct_failure_retries_sudo_only_for_same_target_identity(self):
+        monitor = trace.Monitor(self.directory, self.config)
+        self.addCleanup(monitor.fileio.close)
+        report = self.directory / 'worker_1.sample.txt'
+        report.touch()
+        monitor.summary['samples']['worker_1'] = {'target_pid': 11, 'target_identity': 'original'}
+        monitor.sudo = (['sudo', '-n'], {})
+        monitor.tools = [dict(name='worker_1', privileged=False, process=Mock(poll=Mock(return_value=1)), report=report)]
+        with patch.object(trace, 'identity', return_value='original'), patch.object(monitor, 'launch') as launch:
+            monitor.sample_retries()
+        self.assertEqual(launch.call_args.args[-1], True)
+        self.assertEqual(launch.call_args.args[1][1], '11')
+        monitor.tools[0].pop('retried')
+        with patch.object(trace, 'identity', return_value='PID reused'), patch.object(monitor, 'launch') as launch:
+            monitor.sample_retries()
+        launch.assert_not_called()
+
+
+@unittest.skipUnless(shutil.which('bash'), 'bash is required for portable shell fixtures')
+class ShellTests(unittest.TestCase):
+    def test_syntax_and_exact_workload_arguments(self):
+        script = RESOURCES / 'mac_fast_api_run.sh'
+        subprocess.run([shutil.which('bash'), '-n', str(script)], check=True)
+        if shutil.which('sh'):
+            subprocess.run([shutil.which('sh'), '-n', str(script)], check=True)
+        text = script.read_text(encoding='utf-8')
+        self.assertIn('"$UV" build --python "$VENV_PYTHON" --no-python-downloads --no-config --default-index "$PIP_INDEX_URL" --system-certs', text)
+        self.assertIn('"$VENV_PYTHON" -m pytest -n "$WORKERS" --dist "$DISTRIBUTION" --cov --cov-context=test --cov-report=term tests scripts/tests', text)
+        self.assertNotIn('[[', text)
+        self.assertNotIn('${BASH_', text)
+        self.assertNotIn('PIPESTATUS', text)
+
+    def test_real_runner_suffix_boundaries_retention_and_exit_codes(self):
+        original = (RESOURCES / 'mac_fast_api_run.sh').read_text(encoding='utf-8')
+        setup = original[:original.index('# Create log directory')]
+        setup = setup.replace('ROOT_LOG_DIR="/Users/Shared/hobl_data"', 'ROOT_LOG_DIR="$PWD/data"')
+        body = original[original.index('TRACE_RUNNING=0'):]
+        body = body.replace('/usr/bin/time', 'fixture_time')
+        fixture = r'''
+mkdir -p "$LOG_DIR" "$ROOT_LOG_DIR"
+SCRIPT_DIR="$PWD"
+VENV_PYTHON=fixture_python
+UV=fixture_uv
+BIN_DIR="$PWD"
+PIP_INDEX_URL="fixture-index"
+log() { printf '%s\n' "$1" >> "$LOG_FILE"; }
+parse_time_output() {
+    if [ "$2" = build ]; then build_real=2; build_user=1; build_sys=1; build_cputime=2;
+    else test_real=3; test_user=2; test_sys=1; test_cputime=3; fi
+}
+bc() { cat >/dev/null; echo 5; }
+fixture_uv() { echo "build $LOOP_NUM"; return "${BUILD_RC:-0}"; }
+fixture_python() {
+    if [ "$1" = -m ]; then echo "tests $LOOP_NUM"; return "${TEST_RC:-0}"; fi
+    echo "$2 ${3:-}" >> events.log
+    if [ "$2" = --stop ]; then return "${STOP_RC:-0}"; fi
+    return 0
+}
+fixture_time() {
+    echo time.begin >> events.log
+    timing="$3"; shift 3
+    "$@"; command_result=$?
+    printf 'real 1\nuser 1\nsys 0\n' > "$timing"
+    echo time.end >> events.log
+    return "$command_result"
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='mac-shell-fixture-') as temp:
+            root = Path(temp)
+            path = root / 'runner.sh'
+            path.write_text(setup + fixture + body, encoding='utf-8', newline='\n')
+            bash = shutil.which('bash')
+            command = [bash, str(path), 'auto', '2', 'data/mac_fast_api_loop_2_fixture', 'token']
+            result = subprocess.run(command, cwd=root, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            events = (root / 'events.log').read_text().splitlines()
+            self.assertEqual([line.split()[0] for line in events],
+                             ['--start', '--mark', 'time.begin', 'time.end', '--mark',
+                              '--mark', 'time.begin', 'time.end', '--mark', '--stop'])
+            self.assertIn('phase.run_test.end', events[-2])
+            selected = root / 'data' / 'mac_fast_api_loop_2_fixture'
+            self.assertTrue((selected / 'mac_fast_api_results.csv').exists())
+            original_build = (selected / 'mac_fast_api_build.log').read_text()
+            for loop in (3, 4, 5):
+                result = subprocess.run([bash, str(path), 'auto', str(loop)], cwd=root, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((selected / 'mac_fast_api_build.log').read_text(), original_build)
+            self.assertIn('build 5', (root / 'data' / 'mac_fast_api_build.log').read_text())
+            with (root / 'data' / 'mac_result_time.trace').open(newline='') as stream:
+                rows = list(csv.reader(stream))
+            self.assertEqual(rows[0], ['Loop', 'build_time', 'test_time', 'total_time'])
+            self.assertEqual([row[0] for row in rows[1:]], ['2', '3', '4', '5'])
+            for variable, expected in [('BUILD_RC', 6), ('TEST_RC', 7), ('STOP_RC', 23)]:
+                (root / 'events.log').unlink()
+                env = {**os.environ, variable: str(expected)}
+                result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertIn('--stop', (root / 'events.log').read_text())
+            result = subprocess.run(command, cwd=root, env={**os.environ, 'TEST_RC': '7', 'STOP_RC': '23'},
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 7, 'Cleanup masked real test failure')
+
+
+if __name__ == '__main__':
+    unittest.main()
