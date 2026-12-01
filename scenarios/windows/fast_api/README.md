@@ -38,7 +38,7 @@ python -m pytest -n auto --dist loadgroup --cov --cov-context=test tests scripts
 ## Capture Build/Test markers in ETL (Windows)
 
 The `lei9444-fastapi-uv-etl` branch in [lei9444/HOBL](https://github.com/lei9444/HOBL/tree/lei9444-fastapi-uv-etl)
-starts from current upstream `main` and adds this profile and documentation only.
+includes the workload-drive changes and optional selected-loop ETL capture.
 It retains `uv build`; the Python `build` package is not required.
 
 On the HOBL **host**, check for local changes first (adjust the example checkout path):
@@ -58,8 +58,18 @@ git switch -c lei9444-fastapi-uv-etl FETCH_HEAD
 if ($LASTEXITCODE -ne 0) { throw " ERROR - Branch switch failed; inspect the local checkout before proceeding." }
 ```
 
-If that local branch already exists, inspect it rather than resetting it. Do not
-switch back to the older `lei9444-fastapi-build-timing` diagnostic branch.
+If that local branch already exists and the checkout is clean, switch to it and
+fast-forward to the fetched head instead:
+
+```powershell
+git switch lei9444-fastapi-uv-etl
+if ($LASTEXITCODE -ne 0) { throw " ERROR - Branch switch failed." }
+git merge --ff-only FETCH_HEAD
+if ($LASTEXITCODE -ne 0) { throw " ERROR - Branch has diverged; preserve and inspect local commits." }
+```
+
+Do not reset local changes or switch back to the older
+`lei9444-fastapi-build-timing` diagnostic branch.
 
 Keep the existing DUT profile, worker count, loops, and other workload options.
 Append these arguments to the existing HOBL command:
@@ -75,10 +85,11 @@ is needed. It adds only the `HoblPhases.Verbose.File` event profile; the CPU,
 DiskIO, FileIO, and Network profiles are WPR built-ins.
 
 When the DUT has the current `fast_api11` prep state and intact dependencies,
-`main`'s cached-prep path uploads only `fast_api_run.ps1`, replacing an old
-diagnostic runner while preserving the prepared `.venv`. If that prep state is
-missing, HOBL runs the normal current prep. This ETL profile does not change
-`prep_version` or require manual deletion of prep markers.
+the cached-prep path refreshes the runner and runtime helpers as individual files,
+preserving the prepared `.venv`. Explicit workload drives use their own
+volume-specific prep marker and venv receipt. If the matching prep state is
+missing, HOBL runs the normal current prep. ETL capture itself does not change
+dependencies or `prep_version`, or require manual deletion of prep markers.
 
 Open the resulting ETL in WPA and use **Generic Events**, filtering for
 `HOBL-Scenario-Phases` (GUID `9f0f6e2e-8d06-4d2f-b8f5-6f1f2d5a1c01`).
@@ -87,6 +98,51 @@ and `phase.run_test.start` / `phase.run_test.end` to select each loop's Build
 and Test intervals and correlate CPU, disk, file, and network activity.
 These are outer phase boundaries, not instrumentation of uv's internal build
 steps; this branch does not produce the old `build_phases.csv` / `build_phases.json`.
+
+### Capture only one loop
+
+Keep the existing five loops, workers, DUT profile, and tools/providers settings;
+add `fast_api:trace_loop=2` to capture loop 2. In a study profile:
+
+```ini
+[fast_api]
+trace_loop = 2
+```
+
+The default `trace_loop=0` preserves whole-scenario ETL behavior. A positive
+selection is 1-based, must not exceed `loops`, and requires collection enabled,
+training mode off, and at least one configured ETL profile. All loops still run
+their normal `uv build` and complete tests with coverage. No manual WPR commands
+or additional prep are needed for this diagnostic setting.
+
+The runner starts one uniquely named WPR session after that loop's preparation,
+immediately before the Build marker, and stops/saves it immediately after the
+Test end marker, before results reporting. WPR start, stop, merge, and output
+copying are outside `build_time` and `test_time`. Their sum remains
+`scenario_runtime`; overall HOBL elapsed time includes tracing overhead.
+
+**All combined ETL profiles are scoped to this loop**, including profiles added
+by tools such as `power_light`. This mode does not also collect whole-run energy
+ETL. Existing ETL-based tool reports therefore describe the selected interval,
+not all five loops. Omit `trace_loop` for whole-scenario capture.
+
+Normal result collection returns a distinct directory
+`fast_api_loop_2_<unique-id>` containing `fast_api.etl`, `fast_api_build.log`,
+`fast_api_test.log`, `fast_api_run.log`, `fast_api_results.csv`, `wpr.log`, and
+`trace_state.txt`. Later loops cannot overwrite these files. The selected ETL is
+also copied to the usual `<testname>.etl` for tool compatibility; the top-level
+FastAPI logs/CSV retain their usual latest-completed-loop behavior.
+
+Build/Test failures still fail the run and save the partial trace when possible;
+artifacts for phases that did not finish may be absent. Capture start/save
+failures also fail the run. RPC failure/timeout recovery uses the same named
+controller, saves an active partial capture or cancels only that owned instance
+if saving fails, and fences a late start. It never cancels unrelated WPR
+instances. If DUT communication is unavailable, recovery is logged and retried
+at teardown/cleanup; a disconnected DUT cannot be guaranteed to have stopped.
+The unique instance name and controller state are available in the logs for
+recovery. Selected mode requires a DUT WPR with `-instancename` support and fails
+explicitly rather than falling back to an unnamed recorder.
 
 ## Notes
 

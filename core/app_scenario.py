@@ -88,6 +88,7 @@ class Scenario(unittest.TestCase):
         self.enable_tool_threading = False
         self.timeout_wake = '0'
         self.trace_started = False
+        self.scenario_managed_trace = False
         self.drivers = []
         self.activeHostCalls = []
         self.dut_conn_timeout = False
@@ -612,7 +613,32 @@ class Scenario(unittest.TestCase):
         # logging.debug("self.training_mode=" + str(self.training_mode))
         # logging.debug("self.collection_enabled=" + str(self.collection_enabled))
         
-        # Get trace providers before checking if we need to start an etl trace
+        self._start_trace()
+
+        # Trigger global test begin callback
+        if callback_test_begin == None:
+            self._callback(Params.get('global', 'callback_test_begin'))
+        else:
+            self._callback(callback_test_begin)
+
+    def _resolve_trace_profiles(self):
+        output = self._call(["cmd.exe", "/c wpr.exe -profiles"], expected_exit_code="")
+        lines = output.strip().split('\n')
+        built_in_profiles = [line.split()[0].lower() for line in lines[2:] if line.strip()]
+        profiles = []
+        for profile in dict.fromkeys(self.trace_providers.split()):
+            if profile.lower() in built_in_profiles:
+                profiles.append(profile)
+                continue
+            try:
+                self._upload(self.resolve("providers\\" + profile), self.dut_exec_path)
+            except Exception as error:
+                raise RuntimeError("Couldn't upload provider " + profile) from error
+            profiles.append(self.dut_exec_path + "\\" + profile)
+        return profiles
+
+    def _start_trace(self):
+        # Scenarios may defer recording while sharing profile discovery and upload.
         self.trace_providers = Params.getCalculated("trace_providers")
 
         if self.trace_providers != '' and self.training_mode != '1' and self.collection_enabled != '0':
@@ -622,31 +648,7 @@ class Scenario(unittest.TestCase):
             self._call(
                 ["cmd.exe", "/c wpr.exe -cancel > null 2>&1"], expected_exit_code="")
             
-            # Getting built in providers to support that as well when calling for etl providers
-            output = self._call(["cmd.exe", "/c wpr.exe -profiles"], expected_exit_code="")
-            lines = output.strip().split('\n')
-            built_in_profiles = [line.split()[0].lower() for line in lines[2:] if line.strip()]
-            
-
-            provider_list = self.trace_providers.split()
-            provider_list = list(set(provider_list)) #remove any duplicate wprp files
-            wpr_command = ""
-
-            for profile in provider_list:
-                try:
-                    # Checking if provider provided was a built in one. 
-                    if profile.lower() in built_in_profiles:
-                        logging.debug("Profile " + profile + " is a built in profile, no need to upload.")
-                        wpr_command = wpr_command + " -start " + profile
-                        continue
-
-                    logging.debug("Attempting to move " + profile)
-                    self._upload(self.resolve("providers\\" + profile), self.dut_exec_path)
-
-                    wpr_command = wpr_command + " -start " + self.dut_exec_path + "\\" + profile
-                except:
-                    raise Exception("Couldn't find provider " + profile)
-                    
+            wpr_command = "".join(f' -start "{profile}"' for profile in self._resolve_trace_profiles())
 
             # Start ETL trace.
             try:
@@ -669,12 +671,6 @@ class Scenario(unittest.TestCase):
             # Mark beginning of test
             self._call(["cmd.exe", '/c wpr.exe -marker "test_begin"'])
             self.trace_started = True
-
-        # Trigger global test begin callback
-        if callback_test_begin == None:
-            self._callback(Params.get('global', 'callback_test_begin'))
-        else:
-            self._callback(callback_test_begin)
 
     def runScenario(self):
         self.scenario_start_time = time.time()
@@ -2179,6 +2175,9 @@ class Scenario(unittest.TestCase):
             pass
         finally:
             self.toolCallBacks("cleanup", fail_pass=True)
+
+        if self.scenario_managed_trace:
+            return
 
         if self.platform.lower() == "windows":
             # Just to be sure these common processes don't get left running.

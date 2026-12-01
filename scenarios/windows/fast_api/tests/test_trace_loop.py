@@ -1,0 +1,256 @@
+# Copyright (c) Microsoft. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+"""Run the real host trace lifecycle with mocked DUT RPC and tool callbacks."""
+import ast
+import base64
+import csv
+import importlib.util
+import json
+import logging
+import os
+from pathlib import Path
+import sys
+import tempfile
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+
+class TraceLoopTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(__file__).resolve().parents[4]
+        self.values = {
+            ('global', 'platform'): 'windows', ('global', 'collection_enabled'): '1',
+            ('global', 'training_mode'): '0', ('global', 'config_check'): '0',
+            ('global', 'trace_filemode'): '1',
+        }
+        self.providers = 'CPU DiskIO FileIO hobl_phases.wprp power_light.wprp CPU'
+        params = SimpleNamespace(
+            setDefault=lambda section, key, value, **kw: self.values.setdefault((section, key), value),
+            get=lambda section, key, **kw: self.values.get((section, key), ''),
+            getCalculated=lambda key: self.providers,
+            dumpResolved=Mock(),
+        )
+        # Avoid importing unrelated UI/driver dependencies; execute the actual framework methods.
+        tree = ast.parse((root / 'core' / 'app_scenario.py').read_text(encoding='utf-8-sig'))
+        cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == 'Scenario')
+        names = ('setUp', 'tearDown', '_start_trace', '_resolve_trace_profiles', 'kill_wrapper')
+        methods = [node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name in names]
+        namespace = dict(Params=params, logging=logging, os=os, csv=csv, time=time)
+        exec(compile(ast.Module(body=methods, type_ignores=[]), str(root / 'core' / 'app_scenario.py'), 'exec'), namespace)
+        base = type('Scenario', (unittest.TestCase,), {name: namespace[name] for name in names})
+        app = SimpleNamespace(Scenario=base)
+        modules = {'core': SimpleNamespace(app_scenario=app), 'core.app_scenario': app,
+                   'core.parameters': SimpleNamespace(Params=params)}
+        spec = importlib.util.spec_from_file_location('fast_api', Path(__file__).parents[1] / 'fast_api.py')
+        module = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, modules):
+            spec.loader.exec_module(module)
+        self.scenario = s = module.FastApi()
+        temp = tempfile.TemporaryDirectory(prefix='hobl-trace-host-')
+        self.addCleanup(temp.cleanup)
+        for key, value in dict(
+            dut_exec_path=r'E:\hobl bin', dut_data_path=r'E:\hobl data', result_dir=temp.name,
+            prep_status_enable=True, tool_failure_reason=None, _module='fast_api', testname='fast_api_001',
+            ffmpeg_launched=True, is_prep=False, is_tool=False, is_prep_tool=False, dashboard_url='',
+            training_mode='0', collection_enabled='1', drivers=[], dut_conn_timeout=False,
+            trace_started=False, scenario_managed_trace=False, stop_soc='0', rundown_mode='0',
+        ).items():
+            setattr(s, key, value)
+        for name in ('_upload', '_remote_make_dir', '_copy_data_from_remote', 'createPrepStatusControlFile',
+                     'toolCallBacks', '_callback', '_record_phase_time', '_kill'):
+            setattr(s, name, Mock())
+        s.checkPrepStatus = Mock(return_value=False)
+        s.resolve = lambda path: path
+        s._call = Mock(side_effect=self.rpc)
+
+    def rpc(self, command, **kwargs):
+        if '-profiles' in command[1]:
+            return 'Built-in profiles\nName Description\nCPU CPU\nDiskIO Disk\nFileIO File\nNetwork Network\n'
+        return ''
+
+    def commands(self, text):
+        return [call.args[0][1] for call in self.scenario._call.call_args_list if text in call.args[0][1]]
+
+    def test_default_whole_scenario_trace_and_five_loops_are_unchanged(self):
+        s = self.scenario
+        s.setUp()
+        self.assertTrue(s.trace_started)
+        start = self.commands('-start')
+        self.assertEqual(len(start), 1)
+        self.assertIn('-start "CPU"', start[0])
+        self.assertIn('-start "E:\\hobl bin\\hobl_phases.wprp"', start[0])
+        self.assertIn('-filemode', start[0])
+        self.assertEqual(len(self.commands('-cancel')), 1)
+        s.runTest()
+        runners = self.commands('fast_api_run.ps1')
+        self.assertEqual(len(runners), 5)
+        self.assertTrue(all('-Workers auto' in command and '-TraceConfig' not in command for command in runners))
+        s.tearDown()
+        self.assertEqual(len(self.commands('-stop')), 1)
+        self.assertFalse(s.trace_started)
+        self.assertFalse(any('fast_api_trace.ps1' in call.args[0] for call in s._upload.call_args_list))
+
+    def test_selected_loop_defers_all_profiles_and_preserves_cached_prep(self):
+        self.values['fast_api', 'trace_loop'] = '2'
+        self.values['fast_api', 'workers'] = '8'
+        s = self.scenario
+        s.setUp()
+        config = json.loads(base64.b64decode(s.trace_config))
+        self.assertEqual(config['Profiles'], ['CPU', 'DiskIO', 'FileIO',
+                                             r'E:\hobl bin\hobl_phases.wprp', r'E:\hobl bin\power_light.wprp'])
+        self.assertTrue(config['Directory'].startswith(r'E:\hobl data\fast_api_loop_2_'))
+        self.assertEqual(config['Output'], r'E:\hobl data\fast_api_001.etl')
+        self.assertFalse(s.trace_started)
+        self.assertFalse(self.commands('-start') or self.commands('-cancel'))
+        s._remote_make_dir.assert_not_called()
+        s.createPrepStatusControlFile.assert_not_called()
+        sources = [Path(call.args[0]).name for call in s._upload.call_args_list]
+        self.assertIn('fast_api_trace.ps1', sources)
+        self.assertNotIn('fast_api_prep.ps1', sources)
+        self.assertTrue(all(Path(call.args[0]).suffix for call in s._upload.call_args_list))
+        s.runTest()
+        runners = self.commands('fast_api_run.ps1')
+        self.assertEqual(len(runners), 5)
+        self.assertEqual([i + 1 for i, command in enumerate(runners) if '-TraceConfig' in command], [2])
+        self.assertTrue(all('-Workers 8' in command for command in runners))
+        self.assertTrue(all(call.kwargs['timeout'] == 3600 for call in s._call.call_args_list
+                            if 'fast_api_run.ps1' in call.args[0][1]))
+        s.tearDown()
+        self.assertFalse(self.commands('-stop') or self.commands('-cancel') or self.commands('-Action Abort'))
+        s._copy_data_from_remote.assert_called_once_with(s.result_dir)
+
+    def test_invalid_selection_or_disabled_collection_fails_before_dut_access(self):
+        for selection, loops, enabled, training in [
+            ('-1', '5', '1', '0'), ('two', '5', '1', '0'), ('6', '5', '1', '0'),
+            ('1', '0', '1', '0'), ('2', 'five', '1', '0'),
+            ('2', '5', '0', '0'), ('2', '5', '1', '1'),
+        ]:
+            with self.subTest(selection=selection, enabled=enabled, training=training):
+                self.values.update({('fast_api', 'trace_loop'): selection, ('fast_api', 'loops'): loops,
+                                    ('global', 'collection_enabled'): enabled, ('global', 'training_mode'): training})
+                with self.assertRaisesRegex(ValueError, 'trace_loop'):
+                    self.scenario.setUp()
+                self.scenario.kill_wrapper()
+        self.scenario._call.assert_not_called()
+        self.scenario._upload.assert_not_called()
+        self.scenario._kill.assert_not_called()
+
+    def test_missing_or_unsafe_profiles_do_not_start_any_recorder(self):
+        self.values['fast_api', 'trace_loop'] = '2'
+        for providers in ('', '..\\outside.wprp', 'CPU -cancel', 'hobl_phases.wprp!Other'):
+            with self.subTest(providers=providers):
+                self.providers = providers
+                with self.assertRaises(ValueError):
+                    self.scenario.setUp()
+        self.assertFalse(self.commands('-start') or self.commands('-cancel'))
+
+    def test_selected_failure_or_timeout_recovers_only_its_named_controller(self):
+        self.values['fast_api', 'trace_loop'] = '2'
+        s = self.scenario
+        for error in (RuntimeError('build/test failure'), TimeoutError('RPC timed out')):
+            with self.subTest(error=error):
+                s._call.reset_mock()
+                s._call.side_effect = self.rpc
+                s.setUp()
+                config = s.trace_config
+
+                def rpc(command, **kwargs):
+                    if 'fast_api_run.ps1' in command[1] and '-TraceConfig' in command[1]:
+                        raise error
+                    return self.rpc(command, **kwargs)
+
+                s._call.side_effect = rpc
+                with self.assertRaises(type(error)):
+                    s.runTest()
+                self.assertEqual(len(self.commands('fast_api_run.ps1')), 2)
+                self.assertEqual(len(self.commands('-Action Abort')), 1)
+                self.assertIn(config, self.commands('-Action Abort')[0])
+                self.assertFalse(s.trace_pending)
+                s.kill_wrapper()
+                s._kill.assert_not_called()
+                self.assertFalse(self.commands('-cancel'))
+
+    def test_recovery_failure_is_logged_and_retried_before_result_collection(self):
+        self.values['fast_api', 'trace_loop'] = '1'
+        s = self.scenario
+        s.setUp()
+        aborts = []
+
+        def rpc(command, **kwargs):
+            if 'fast_api_run.ps1' in command[1]:
+                raise TimeoutError('original failure')
+            if '-Action Abort' in command[1]:
+                aborts.append(command)
+                if len(aborts) == 1:
+                    raise OSError('DUT temporarily unreachable')
+            return self.rpc(command, **kwargs)
+
+        s._call.side_effect = rpc
+        with self.assertLogs(level='ERROR'), self.assertRaisesRegex(TimeoutError, 'original failure'):
+            s.runTest()
+        self.assertTrue(s.trace_pending)
+        s.tearDown()
+        self.assertFalse(s.trace_pending)
+        self.assertEqual(len(aborts), 2)
+        s._copy_data_from_remote.assert_called_once()
+
+    def test_selected_drive_runtime_and_trace_helpers_refresh_without_reprep(self):
+        self.values.update({('fast_api', 'trace_loop'): '2', ('fast_api', 'workload_drive'): 'F:'})
+        s = self.scenario
+        volume = '11111111-2222-3333-4444-555555555555'
+        s._check_remote_file_exists = Mock(return_value=True)
+        s._call.side_effect = lambda command, **kw: ('\\\\?\\Volume{%s}\\' % volume
+                                                     if command[0] == 'mountvol.exe' else self.rpc(command, **kw))
+        s.setUp()
+        s.checkPrepStatus.assert_called_once_with(['fast_api11_drive_v2_F_' + volume])
+        sources = [Path(call.args[0]).name for call in s._upload.call_args_list]
+        self.assertIn('fast_api_trace.ps1', sources)
+        self.assertIn('fast_api_runtime.py', sources)
+        self.assertNotIn('fast_api_prep.ps1', sources)
+        s._remote_make_dir.assert_not_called()
+        s.runTest()
+        for runner in self.commands('fast_api_run.ps1'):
+            self.assertIn('-WorkloadDrive F:', runner)
+            self.assertIn('-ExpectedVolumeId ' + volume, runner)
+
+    def test_failed_selected_kill_never_falls_back_to_global_process_or_trace_cleanup(self):
+        self.values['fast_api', 'trace_loop'] = '2'
+        s = self.scenario
+        s.setUp()
+        s.trace_pending = True
+        s._call.reset_mock()
+        s._call.side_effect = TimeoutError('DUT unreachable during cleanup')
+        with self.assertLogs(level='ERROR'):
+            s.kill_wrapper()
+        self.assertTrue(s.trace_pending)
+        s._call.assert_called_once()
+        self.assertIn('-Action Abort', s._call.call_args.args[0][1])
+        s._kill.assert_not_called()
+
+    def test_default_disabled_collection_and_wpr_retry_remain_compatible(self):
+        s = self.scenario
+        s.collection_enabled = '0'
+        s.setUp()
+        self.assertFalse(self.commands('-start') or self.commands('-profiles'))
+        s.collection_enabled = '1'
+        starts = []
+
+        def rpc(command, **kwargs):
+            if '-start' in command[1]:
+                starts.append(command)
+                if len(starts) == 1:
+                    raise RuntimeError('0xc5583001 profiles already running')
+            return self.rpc(command, **kwargs)
+
+        s._call.side_effect = rpc
+        s.setUp()
+        self.assertEqual(len(starts), 2)
+        self.assertEqual(starts[0], starts[1])
+        self.assertTrue(s.trace_started)
+
+
+if __name__ == '__main__':
+    unittest.main()

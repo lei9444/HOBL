@@ -1,0 +1,185 @@
+# Copyright (c) Microsoft. All rights reserved.
+# Licensed under the MIT license. See LICENSE file in the project root for full license information.
+
+param([string]$Case, [string]$Fixture)
+$ErrorActionPreference = 'Stop'
+$resources = (Resolve-Path (Join-Path $PSScriptRoot '..\fast_api_resources')).Path
+
+if ($Case) {
+    # Execute the real log initialization and Build/Test/results statements, never DUT preparation.
+    $scriptDrive = $Fixture
+    $data = Join-Path $Fixture 'hobl_data'
+    New-Item -ItemType Directory -Path $data -Force | Out-Null
+    $events = Join-Path $Fixture 'events.log'
+    $config = @{
+        Instance = 'HoblFastApi_' + [guid]::NewGuid().ToString('N')
+        Directory = Join-Path $data 'fast_api_loop_2_fixture'
+        Output = Join-Path $data 'fast_api_001.etl'
+        Profiles = @('CPU', 'DiskIO', 'FileIO', (Join-Path $resources 'profile with spaces.wprp'))
+        FileMode = $true
+    }
+    $TraceConfig = if ($Case -eq 'Default') { '' } else {
+        [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($config | ConvertTo-Json -Compress)))
+    }
+    $runner = Get-Command (Join-Path $resources 'fast_api_run.ps1')
+    $statements = $runner.ScriptBlock.Ast.EndBlock.Statements
+    $first = ($statements | Where-Object { $_.Extent.Text.StartsWith('$LOG_DIR =') }).Extent.StartOffset
+    $last = ($statements | Where-Object { $_.Extent.Text.StartsWith('$METRICS_FILE =') }).Extent.EndOffset
+    $initialization = ($statements | Where-Object {
+        $_.Extent.StartOffset -ge $first -and $_.Extent.EndOffset -le $last
+    } | ForEach-Object { $_.Extent.Text }) -join "`n"
+    Invoke-Expression ($initialization.Replace('$PSScriptRoot', '$resources'))
+    $logSetup = ($statements | Where-Object {
+        $_.Extent.Text.StartsWith('if (-not $logFile)') -or
+        ($_.GetType().Name -eq 'FunctionDefinitionAst' -and $_.Name -eq 'log') -or
+        $_.Extent.Text.StartsWith('Set-Content -Path $logFile')
+    } | ForEach-Object { $_.Extent.Text }) -join "`n"
+    Invoke-Expression $logSetup
+
+    function Record([string]$Event) { Add-Content -LiteralPath $events -Value $Event }
+    function Write-RunPhaseMarker([string]$Marker) { Record $Marker }
+    function Measure-Command([scriptblock]$Expression) {
+        Record 'measure.begin'
+        try { & $Expression | Out-Null } finally { Record 'measure.end' }
+        [pscustomobject]@{ TotalSeconds = 1 }
+    }
+    function Invoke-FakeUv {
+        Record ('uv ' + ($args -join ' '))
+        "$Case build output"
+        if ($Case -eq 'BuildException') { throw 'injected build exception' }
+        $global:LASTEXITCODE = if ($Case -eq 'BuildFailure') { 1 } else { 0 }
+    }
+    function Invoke-FakePython {
+        Record ('pytest ' + ($args -join ' '))
+        "$Case test output"
+        $global:LASTEXITCODE = if ($Case -eq 'TestFailure') { 7 } else { 0 }
+    }
+    function Invoke-HoblWpr {
+        param([string[]]$Arguments, [string]$LogPath)
+        if ($Arguments[-2] -ne '-instancename' -or $Arguments[-1] -ne $config.Instance) {
+            throw 'Test attempted an unnamed or unrelated recorder operation.'
+        }
+        Record "wpr.$($Arguments[0])"
+        Add-Content -LiteralPath $LogPath -Value ($Arguments -join '|')
+        if ($Arguments[0] -eq '-start') {
+            if ($Arguments -notcontains $config.Profiles[-1]) { throw 'Custom profile path was split.' }
+            if ($Case -eq 'StartFailure') { throw 'injected start failure' }
+        }
+        if ($Arguments[0] -eq '-stop') {
+            if ($Case -in @('StopFailure', 'StopCancelFailure')) { throw 'injected stop failure' }
+            Set-Content -LiteralPath $Arguments[1] -Value 'selected ETL fixture'
+        }
+        if ($Arguments[0] -eq '-cancel' -and $Case -eq 'StopCancelFailure') { throw 'injected cancel failure' }
+    }
+    if ($Case -eq 'AbortBeforeStart') {
+        Invoke-HoblTrace -Config $selectedTrace -Action Abort
+        Invoke-HoblTrace -Config $selectedTrace -Action Start
+        throw 'Pre-start abort did not fence the runner.'
+    }
+    if ($Case -eq 'AbortRecording') {
+        Invoke-HoblTrace -Config $selectedTrace -Action Start
+        Invoke-HoblTrace -Config $selectedTrace -Action Abort
+        Invoke-HoblTrace -Config $selectedTrace -Action Abort
+        exit 0
+    }
+    if ($Case -eq 'RepeatStop') {
+        Invoke-HoblTrace -Config $selectedTrace -Action Start
+        Invoke-HoblTrace -Config $selectedTrace -Action Stop
+        Invoke-HoblTrace -Config $selectedTrace -Action Stop
+        Invoke-HoblTrace -Config $selectedTrace -Action Abort
+        exit 0
+    }
+    $venvUv = 'Invoke-FakeUv'
+    $venvPython = 'Invoke-FakePython'
+    $Workers = if ($Case -eq 'SelectedSerial') { '0' } else { 'auto' }
+    $timeTraceFile = Join-Path $data 'result_time.trace'
+    $startTime = (Get-Date).ToString('o')
+    $begin = ($statements | Where-Object { $_.Extent.Text.StartsWith('"Building FastAPI..."') }).Extent.StartOffset
+    $body = ($statements | Where-Object { $_.Extent.StartOffset -ge $begin } |
+        ForEach-Object { $_.Extent.Text }) -join "`n"
+    Invoke-Expression $body
+    throw 'Runner did not exit with its workload status.'
+}
+
+function Assert([bool]$Condition, [string]$Message) {
+    if (-not $Condition) { throw " ERROR - $Message" }
+}
+$pwsh = (Get-Process -Id $PID).Path
+$root = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('hobl-trace-tests-' + [guid]::NewGuid()))
+try {
+    foreach ($caseName in @('Selected', 'SelectedSerial', 'Default', 'BuildFailure', 'TestFailure', 'BuildException',
+                            'StartFailure', 'StopFailure', 'StopCancelFailure', 'AbortBeforeStart',
+                            'AbortRecording', 'RepeatStop')) {
+        $fixturePath = (New-Item -ItemType Directory -Path (Join-Path $root.FullName $caseName)).FullName
+        & $pwsh -NoProfile -File $PSCommandPath -Case $caseName -Fixture $fixturePath *> (Join-Path $fixturePath 'console.log')
+        $exitCode = $LASTEXITCODE
+        $expectedExit = if ($caseName -eq 'TestFailure') { 7 } elseif (
+            $caseName -in @('BuildFailure', 'BuildException', 'StartFailure', 'StopFailure', 'StopCancelFailure', 'AbortBeforeStart')
+        ) { 1 } else { 0 }
+        if ($exitCode -ne $expectedExit) { Get-Content (Join-Path $fixturePath 'console.log') | Write-Host }
+        Assert ($exitCode -eq $expectedExit) "$caseName returned $exitCode instead of $expectedExit."
+        $eventsFile = Join-Path $fixturePath 'events.log'
+        $events = if (Test-Path $eventsFile) { @(Get-Content $eventsFile) } else { @() }
+        $data = Join-Path $fixturePath 'hobl_data'
+        $selected = Join-Path $data 'fast_api_loop_2_fixture'
+        if ($caseName -eq 'Default') {
+            Assert (-not @($events | Where-Object { $_ -like 'wpr.*' }).Count) 'Default runner controlled WPR.'
+            Assert (Test-Path (Join-Path $data 'fast_api_results.csv')) 'Default metrics missing.'
+            continue
+        }
+        $state = (Get-Content (Join-Path $selected 'trace_state.txt') -Raw).Trim()
+        $expectedState = switch ($caseName) {
+            'StartFailure' { 'Failed' }
+            'StopFailure' { 'Failed' }
+            'StopCancelFailure' { 'CleanupFailed' }
+            'AbortBeforeStart' { 'Aborted' }
+            'AbortRecording' { 'Aborted' }
+            default { 'Stopped' }
+        }
+        Assert ($state -eq $expectedState) "$caseName left state $state instead of $expectedState."
+        if ($caseName -eq 'AbortBeforeStart') {
+            Assert ($events.Count -eq 0) 'Timed-out runner started a late recorder.'
+            continue
+        }
+        $wprEvents = @($events | Where-Object { $_ -like 'wpr.*' })
+        if ($caseName -eq 'StartFailure') {
+            Assert (($wprEvents -join ',') -eq 'wpr.-start,wpr.-cancel') 'Start failure was not cleaned up.'
+            Assert (-not @($events | Where-Object { $_ -like 'uv *' }).Count) 'Workload ran after capture start failed.'
+            continue
+        }
+        $expectedWpr = if ($caseName -in @('StopFailure', 'StopCancelFailure')) {
+            'wpr.-start,wpr.-stop,wpr.-cancel'
+        } else { 'wpr.-start,wpr.-stop' }
+        Assert (($wprEvents -join ',') -eq $expectedWpr) "$caseName leaked or double-stopped a recorder."
+        $measuring = $false
+        foreach ($event in $events) {
+            if ($event -eq 'measure.begin') { $measuring = $true }
+            if ($event -eq 'measure.end') { $measuring = $false }
+            if ($event -like 'wpr.*') { Assert (-not $measuring) 'WPR overhead entered build/test timing.' }
+        }
+        if ($caseName -in @('Selected', 'SelectedSerial', 'TestFailure')) {
+            Assert ($events.IndexOf('wpr.-start') -eq $events.IndexOf('phase.run_build.start') - 1) 'Capture did not start at Build boundary.'
+            Assert ($events.IndexOf('wpr.-stop') -eq $events.IndexOf('phase.run_test.end') + 1) 'Capture did not stop at Test boundary.'
+            Assert ($events.IndexOf('wpr.-stop') -lt $events.IndexOf('phase.run_results.start')) 'Capture included results reporting.'
+            $pytest = $events | Where-Object { $_ -like 'pytest *' }
+            $workers = if ($caseName -eq 'SelectedSerial') { '0 --dist no' } else { 'auto --dist loadgroup' }
+            Assert ($pytest -like "*-n $workers --cov --cov-context=test --cov-report=term tests scripts\tests") 'Test workload or coverage changed.'
+            foreach ($name in @('fast_api.etl', 'fast_api_build.log', 'fast_api_test.log', 'fast_api_run.log', 'fast_api_results.csv')) {
+                Assert (Test-Path (Join-Path $selected $name)) "Selected artifact missing: $name"
+            }
+            Assert (Test-Path (Join-Path $data 'fast_api_001.etl')) 'Existing tool ETL alias missing.'
+            $metrics = Get-Content (Join-Path $selected 'fast_api_results.csv') -Raw
+            Assert ($metrics -match 'scenario_runtime,2' -and $metrics -match 'build_time,1' -and $metrics -match 'test_time,1') 'Measured metrics changed.'
+        }
+        if ($caseName -eq 'Selected') {
+            $original = Get-Content (Join-Path $selected 'fast_api_build.log') -Raw
+            & $pwsh -NoProfile -File $PSCommandPath -Case Default -Fixture $fixturePath *> (Join-Path $fixturePath 'next-loop.log')
+            Assert ($LASTEXITCODE -eq 0) 'Later loop failed.'
+            Assert ((Get-Content (Join-Path $selected 'fast_api_build.log') -Raw) -eq $original) 'Later loop overwrote selected artifacts.'
+            Assert ((Get-Content (Join-Path $data 'fast_api_build.log') -Raw) -match 'Default build output') 'Latest-loop log compatibility lost.'
+        }
+    }
+    Write-Host 'PASS: selected boundaries, timing, workloads, retained artifacts, named ownership, failures and abort recovery (mock WPR only).'
+} finally {
+    Remove-Item -LiteralPath $root.FullName -Recurse -Force
+}

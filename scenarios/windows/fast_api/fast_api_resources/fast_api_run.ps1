@@ -6,7 +6,8 @@ param(
     [string]$startTime = (Get-Date).ToString("o"),
     [string]$Workers = "auto",
     [string]$WorkloadDrive = "",
-    [string]$ExpectedVolumeId = ""
+    [string]$ExpectedVolumeId = "",
+    [string]$TraceConfig = ""
 )
 # Require PowerShell > 7
 $required = [version]"7.0"
@@ -83,6 +84,14 @@ Write-Host "Detected architecture: $arch (Processor: $processorArch)" -Foregroun
 Write-Host "Using Python version: $pythonVersion for $logSuffix" -ForegroundColor Green
 
 $LOG_DIR = "$scriptDrive\hobl_data"
+$latestLogDir = $LOG_DIR
+$selectedTrace = $null
+if ($TraceConfig) {
+    . "$PSScriptRoot\fast_api_trace.ps1" -TraceConfig $TraceConfig
+    $selectedTrace = Read-HoblTraceConfig $TraceConfig
+    $LOG_DIR = $selectedTrace.Directory
+    New-Item -ItemType Directory -Path $LOG_DIR -Force -ErrorAction Stop | Out-Null
+}
 $METRICS_FILE = "$LOG_DIR\fast_api_results.csv"
 
 Write-RunPhaseMarker "phase.run_prep.start"
@@ -353,39 +362,44 @@ foreach ($name in 'UV_INDEX', 'UV_EXTRA_INDEX_URL', 'UV_INDEX_URL', 'UV_FIND_LIN
 
 "Building FastAPI..." | log
 Write-RunPhaseMarker "phase.run_prep.end"
-Write-RunPhaseMarker "phase.run_build.start"
-# Redirect output to a per-phase log so it is preserved in the results share.
-# Measure-Command discards pipeline output, and the RPC buffer is lost on timeout,
-# so file redirection is the only way to capture build/test output.
-$buildLog = "$LOG_DIR\fast_api_build.log"
-"Build output: $buildLog" | log
-$buildTime = (Measure-Command {
-    & $venvUv build --python $venvPython --no-python-downloads --no-config --default-index $env:PIP_INDEX_URL --system-certs *> $buildLog
-}).TotalSeconds
-$buildExitCode = $LASTEXITCODE
-Write-RunPhaseMarker "phase.run_build.end"
-if ($buildExitCode -ne 0) {
-    " ERROR - Build failed. See $buildLog for details." | log
-    Exit 1
+if ($selectedTrace) { Invoke-HoblTrace -Config $selectedTrace -Action Start }
+try {
+    Write-RunPhaseMarker "phase.run_build.start"
+    # Redirect output to a per-phase log so it is preserved in the results share.
+    # Measure-Command discards pipeline output, and the RPC buffer is lost on timeout,
+    # so file redirection is the only way to capture build/test output.
+    $buildLog = "$LOG_DIR\fast_api_build.log"
+    "Build output: $buildLog" | log
+    $buildTime = (Measure-Command {
+        & $venvUv build --python $venvPython --no-python-downloads --no-config --default-index $env:PIP_INDEX_URL --system-certs *> $buildLog
+    }).TotalSeconds
+    $buildExitCode = $LASTEXITCODE
+    Write-RunPhaseMarker "phase.run_build.end"
+    if ($buildExitCode -ne 0) {
+        " ERROR - Build failed. See $buildLog for details." | log
+        Exit 1
+    }
+    $buildTime = [math]::Round($buildTime, 2)
+    "Build completed in ${buildTime}s" | log
+
+    "Setting environment variables..." | log
+    $env:PYTHONPATH = "./docs_src"
+    $env:PYTHONIOENCODING = "utf-8"
+
+    "Running tests with coverage..." | log
+    Write-RunPhaseMarker "phase.run_test.start"
+    $testLog = "$LOG_DIR\fast_api_test.log"
+    "Test output: $testLog" | log
+    # pytest-cov needs --dist no to record per-test contexts when there are no workers.
+    $distribution = if ($Workers -match '^0+$') { "no" } else { "loadgroup" }
+    $testTime = (Measure-Command {
+        & $venvPython -m pytest -n $Workers --dist $distribution --cov --cov-context=test --cov-report=term tests "scripts\tests" *> $testLog
+    }).TotalSeconds
+    $testExitCode = $LASTEXITCODE
+    Write-RunPhaseMarker "phase.run_test.end"
+} finally {
+    if ($selectedTrace) { Invoke-HoblTrace -Config $selectedTrace -Action Stop }
 }
-$buildTime = [math]::Round($buildTime, 2)
-"Build completed in ${buildTime}s" | log
-
-"Setting environment variables..." | log
-$env:PYTHONPATH = "./docs_src"
-$env:PYTHONIOENCODING = "utf-8"
-
-"Running tests with coverage..." | log
-Write-RunPhaseMarker "phase.run_test.start"
-$testLog = "$LOG_DIR\fast_api_test.log"
-"Test output: $testLog" | log
-# pytest-cov needs --dist no to record per-test contexts when there are no workers.
-$distribution = if ($Workers -match '^0+$') { "no" } else { "loadgroup" }
-$testTime = (Measure-Command {
-    & $venvPython -m pytest -n $Workers --dist $distribution --cov --cov-context=test --cov-report=term tests "scripts\tests" *> $testLog
-}).TotalSeconds
-$testExitCode = $LASTEXITCODE
-Write-RunPhaseMarker "phase.run_test.end"
 Write-RunPhaseMarker "phase.run_results.start"
 $testTime = [math]::Round($testTime, 2)
 
@@ -435,4 +449,9 @@ Add-Content -Path $timeTraceFile -Value $traceContent -Encoding UTF8
 
 Write-RunPhaseMarker "phase.run_results.end"
 
+if ($selectedTrace) {
+    foreach ($file in $logFile, $buildLog, $testLog, $METRICS_FILE) {
+        Copy-Item -LiteralPath $file -Destination $latestLogDir -Force -ErrorAction Stop
+    }
+}
 Exit $testExitCode
