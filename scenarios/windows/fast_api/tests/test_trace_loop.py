@@ -123,6 +123,7 @@ class TraceLoopTests(unittest.TestCase):
         s._copy_data_from_remote.assert_called_once_with(s.result_dir)
 
     def test_invalid_selection_or_disabled_collection_fails_before_dut_access(self):
+        self.values['fast_api', 'workload_drive'] = 'devdrive'
         for selection, loops, enabled, training in [
             ('-1', '5', '1', '0'), ('two', '5', '1', '0'), ('6', '5', '1', '0'),
             ('1', '0', '1', '0'), ('2', 'five', '1', '0'),
@@ -215,6 +216,48 @@ class TraceLoopTests(unittest.TestCase):
         for runner in self.commands('fast_api_run.ps1'):
             self.assertIn('-WorkloadDrive F:', runner)
             self.assertIn('-ExpectedVolumeId ' + volume, runner)
+
+    def test_selected_loop_and_discovered_devdrive_preserve_cached_environment(self):
+        self.values.update({('fast_api', 'trace_loop'): '2', ('fast_api', 'workload_drive'): 'devdrive'})
+        s = self.scenario
+        volume = '11111111-2222-3333-4444-555555555555'
+        s._check_remote_file_exists = Mock(return_value=True)
+        s._call.side_effect = lambda command, **kw: ('G: \\\\?\\Volume{%s}\\' % volume
+            if 'fast_api_dev_drive.ps1' in command[1] else self.rpc(command, **kw))
+        s._remote_make_dir.side_effect = lambda path, delete=False: self.assertFalse(delete)
+        s.setUp()
+        s.checkPrepStatus.assert_called_once_with(['fast_api11_drive_v2_G_' + volume])
+        s._check_remote_file_exists.assert_called_once_with(
+            fr'G:\hobl_workloads\fast_api\.venv\fast_api11_drive_v2_G_{volume}.ready', in_exec_path=False)
+        sources = [Path(call.args[0]).name for call in s._upload.call_args_list]
+        for name in ('fast_api_dev_drive.ps1', 'fast_api_trace.ps1', 'fast_api_runtime.py', 'fast_api_run.ps1'):
+            self.assertIn(name, sources)
+        self.assertNotIn('fast_api_prep.ps1', sources)
+        self.assertTrue(all(Path(call.args[0]).suffix for call in s._upload.call_args_list))
+        s.createPrepStatusControlFile.assert_not_called()
+        s._remote_make_dir.assert_called_once_with(s.target)
+        s.runTest()
+        runners = self.commands('fast_api_run.ps1')
+        self.assertEqual(len(runners), 5)
+        self.assertEqual([i + 1 for i, runner in enumerate(runners) if '-TraceConfig' in runner], [2])
+        for runner in runners:
+            self.assertIn('-WorkloadDrive G:', runner)
+            self.assertIn('-ExpectedVolumeId ' + volume, runner)
+            self.assertIn('-RequireDevDrive', runner)
+            self.assertIn('-Workers auto', runner)
+        self.assertIn(s.trace_config, runners[1])
+        self.assertFalse(self.commands('wpr.exe -start') or self.commands('wpr.exe -cancel'))
+        s.tearDown()
+        self.assertFalse(self.commands('-stop') or self.commands('-Action Abort'))
+
+    def test_invalid_workers_prevent_devdrive_probe(self):
+        self.values.update({('fast_api', 'trace_loop'): '2', ('fast_api', 'workload_drive'): 'devdrive',
+                            ('fast_api', 'workers'): '-1'})
+        with self.assertRaisesRegex(ValueError, 'workers'):
+            self.scenario.setUp()
+        self.scenario._call.assert_not_called()
+        self.scenario._upload.assert_not_called()
+        self.scenario._remote_make_dir.assert_not_called()
 
     def test_failed_selected_kill_never_falls_back_to_global_process_or_trace_cleanup(self):
         self.values['fast_api', 'trace_loop'] = '2'
