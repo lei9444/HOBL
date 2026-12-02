@@ -71,10 +71,10 @@ $arch = $osInfo.OSArchitecture
 $processorArch = $env:PROCESSOR_ARCHITECTURE
 
 if ($arch -eq "64-bit" -and $processorArch -eq "AMD64") {
-    $pythonVersion = "3.12.10"
+    $pythonVersion = "3.13.17"
     $logSuffix = "x64"
 } elseif ($arch -match "ARM" -or $processorArch -match "ARM") {
-    $pythonVersion = "3.12.10-arm"
+    $pythonVersion = "3.13.17-arm"
     $logSuffix = "ARM64"
 } else {
     Write-Host " ERROR - Unsupported architecture: $arch (Processor: $processorArch)" -ForegroundColor Red
@@ -346,9 +346,19 @@ if ($WorkloadDrive) {
 }
 
 "Validating venv has required packages..." | log
-& $venvPython -c "import coverage, pytest; print('coverage', coverage.__version__, '| pytest', pytest.__version__)" 2>&1 | log
+$expectedPythonVersion = $pythonVersion -replace '-arm$', ''
+$validationCode = @"
+import sys
+actual = sys.version.split()[0]
+print('Python', actual, flush=True)
+if actual != '$expectedPythonVersion':
+    sys.exit(' ERROR - Wrong venv Python version: ' + actual + ' (expected $expectedPythonVersion). Re-prep required.')
+import coverage, pytest
+print('coverage', coverage.__version__, '| pytest', pytest.__version__)
+"@
+& $venvPython -c $validationCode 2>&1 | log
 if ($LASTEXITCODE -ne 0) {
-    " ERROR - venv has missing/broken Python packages (coverage, pytest expected)." | log
+    " ERROR - venv has the wrong Python version or missing/broken Python packages (coverage, pytest expected)." | log
     " ERROR - Possible causes: Defender quarantine, disk cleanup, or external tampering." | log
     " ERROR - $reprep" | log
     Exit 1

@@ -69,7 +69,8 @@ class HostTests(unittest.TestCase):
         for index, call in enumerate(s._call.call_args_list, 1):
             self.assertEqual(call.args[0][0], 'zsh')
             self.assertEqual(shlex.split(call.args[0][1]), [s.target + '/mac_fast_api_run.sh', 'auto', str(index)])
-        self.assertEqual(s.prep_version, '9')
+        self.assertEqual(s.prep_version, '10')
+        s.checkPrepStatus.assert_called_once_with(['mac_fast_api10'])
 
     def test_selected_loop_refreshes_individual_files_and_keeps_workers_and_loops(self):
         self.values.update({('mac_fast_api', 'trace_loop'): '2', ('mac_fast_api', 'workers'): '8'})
@@ -255,7 +256,7 @@ class LifecycleTests(unittest.TestCase):
         root = self.directory
         process = Mock(pid=123)
         process.poll.side_effect = lambda: trace.state(root, 'Recording') and None
-        with patch.object(trace, 'metadata', return_value={'python': '3.12.10'}), \
+        with patch.object(trace, 'metadata', return_value={'python': '3.13.17'}), \
                 patch.object(trace.subprocess, 'Popen', return_value=process), \
                 patch.object(trace, 'identity', return_value='owned monitor'):
             trace.start(root, self.config)
@@ -457,15 +458,97 @@ class LifecycleTests(unittest.TestCase):
 class ShellTests(unittest.TestCase):
     def test_syntax_and_exact_workload_arguments(self):
         script = RESOURCES / 'mac_fast_api_run.sh'
-        subprocess.run([shutil.which('bash'), '-n', str(script)], check=True)
-        if shutil.which('sh'):
-            subprocess.run([shutil.which('sh'), '-n', str(script)], check=True)
+        for name in ('mac_fast_api_prep.sh', 'mac_fast_api_run.sh'):
+            path = RESOURCES / name
+            subprocess.run([shutil.which('bash'), '-n', str(path)], check=True)
+            if shutil.which('sh'):
+                subprocess.run([shutil.which('sh'), '-n', str(path)], check=True)
+            text = path.read_text(encoding='utf-8')
+            self.assertNotIn(b'\r', path.read_bytes())
+            self.assertIn('TARGET_PYTHON_VERSION="3.13.17"', text)
+            self.assertNotIn('3.12.10', text)
+            self.assertNotRegex(text, r'pyenv install[^\n]*(?:\s-f(?:\s|$)|--force)')
+            self.assertNotIn('brew reinstall', text)
         text = script.read_text(encoding='utf-8')
         self.assertIn('"$UV" build --python "$VENV_PYTHON" --no-python-downloads --no-config --default-index "$PIP_INDEX_URL" --system-certs', text)
         self.assertIn('"$VENV_PYTHON" -m pytest -n "$WORKERS" --dist "$DISTRIBUTION" --cov --cov-context=test --cov-report=term tests scripts/tests', text)
         self.assertNotIn('[[', text)
         self.assertNotIn('${BASH_', text)
         self.assertNotIn('PIPESTATUS', text)
+
+    def test_conditional_python_install_refreshes_only_missing_definitions(self):
+        text = (RESOURCES / 'mac_fast_api_prep.sh').read_text(encoding='utf-8')
+        start = text.index('if ! pyenv versions --bare')
+        block = text[start:text.index('log "-- Setting Python version"', start)]
+        fixture = r'''
+TARGET_PYTHON_VERSION="3.13.17"
+log() { printf '%s\n' "$1"; }
+check_status() { code=$?; if [ "$code" -ne 0 ]; then log " ERROR - $1 failed"; exit "$code"; fi; }
+pyenv() {
+    printf 'pyenv %s\n' "$*" >> calls.log
+    case "$*" in
+        'versions --bare')
+            echo 3.12.10
+            if [ "$CASE" = installed ]; then echo "$TARGET_PYTHON_VERSION"; fi ;;
+        'install --list')
+            echo '  3.12.10'
+            if [ "$CASE" = listed ] || { [ -f upgraded ] && [ "$CASE" != still_missing ]; }; then
+                echo "  $TARGET_PYTHON_VERSION"
+            fi ;;
+        'install -s 3.13.17') ;;
+        *) echo "Unexpected pyenv command: $*" >&2; return 2 ;;
+    esac
+}
+brew() {
+    printf 'brew %s\n' "$*" >> calls.log
+    if [ "$1" = update ] && [ "$CASE" = update_failure ]; then return 7; fi
+    if [ "$*" = 'upgrade pyenv' ]; then
+        if [ "$CASE" = upgrade_failure ]; then return 8; fi
+        touch upgraded
+    fi
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='mac-pyenv-fixture-') as temp:
+            root = Path(temp)
+            script = root / 'install.sh'
+            script.write_text(fixture + block, encoding='utf-8', newline='\n')
+            for case in ('installed', 'listed', 'stale', 'still_missing', 'update_failure', 'upgrade_failure'):
+                with self.subTest(case=case):
+                    folder = root / case
+                    folder.mkdir()
+                    result = subprocess.run([shutil.which('bash'), str(script)], cwd=folder,
+                                            env={**os.environ, 'CASE': case}, capture_output=True, text=True)
+                    calls = (folder / 'calls.log').read_text().splitlines()
+                    self.assertEqual(result.returncode == 0, case in ('installed', 'listed', 'stale'), result.stdout)
+                    if case == 'installed':
+                        self.assertEqual(calls, ['pyenv versions --bare'])
+                    elif case == 'listed':
+                        self.assertEqual(calls, ['pyenv versions --bare', 'pyenv install --list', 'pyenv install -s 3.13.17'])
+                    elif case == 'stale':
+                        self.assertEqual(calls, ['pyenv versions --bare', 'pyenv install --list',
+                                                'brew update', 'brew upgrade pyenv',
+                                                'pyenv install --list', 'pyenv install -s 3.13.17'])
+                    else:
+                        self.assertNotIn('pyenv install -s 3.13.17', calls)
+                        self.assertIn(' ERROR - ', result.stdout)
+
+    def test_stale_venv_fails_before_test_module_validation(self):
+        text = (RESOURCES / 'mac_fast_api_run.sh').read_text(encoding='utf-8')
+        start = text.index('VENV_PYTHON_VERSION=$(')
+        block = text[start:text.index('"$VENV_PYTHON" -c "import coverage', start)]
+        fixture = '''
+TARGET_PYTHON_VERSION="3.13.17"
+VENV_PYTHON=fixture_python
+fixture_python() { printf '%s\\n' "$FIXTURE_VERSION"; return "${FIXTURE_EXIT:-0}"; }
+log() { printf '%s\\n' "$1"; }
+'''
+        for version, code, accepted in [('3.13.17', '0', True), ('3.12.10', '0', False), ('', '1', False)]:
+            with self.subTest(version=version, code=code):
+                result = subprocess.run([shutil.which('bash'), '-c', fixture + block], text=True,
+                                        capture_output=True, env={**os.environ, 'FIXTURE_VERSION': version, 'FIXTURE_EXIT': code})
+                self.assertEqual(result.returncode == 0, accepted, result.stderr)
+                if not accepted:
+                    self.assertIn(' ERROR - Venv Python version', result.stdout)
 
     def test_real_runner_suffix_boundaries_retention_and_exit_codes(self):
         original = (RESOURCES / 'mac_fast_api_run.sh').read_text(encoding='utf-8')

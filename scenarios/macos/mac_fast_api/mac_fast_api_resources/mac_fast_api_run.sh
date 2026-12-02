@@ -2,6 +2,8 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
+TARGET_PYTHON_VERSION="3.13.17"
+
 WORKERS="${1:-auto}"
 LOOP_NUM="${2:-1}"
 TRACE_DIR="${3:-}"
@@ -115,14 +117,14 @@ BIN_DIR="/Users/Shared/hobl_bin/fastapi"
 
 # Set Python version
 log "-- Setting Python version"
-pyenv global 3.12.10
+pyenv global "$TARGET_PYTHON_VERSION"
 check_status "Setting Python global version"
-export PYENV_VERSION="3.12.10"
+export PYENV_VERSION="$TARGET_PYTHON_VERSION"
 
 # Verify Python version
 PYTHON_VERSION=$(python --version 2>&1 | awk '{print $2}')
-if [ "$PYTHON_VERSION" != "3.12.10" ]; then
-    log " ERROR - Python version is $PYTHON_VERSION, expected 3.12.10"
+if [ "$PYTHON_VERSION" != "$TARGET_PYTHON_VERSION" ]; then
+    log " ERROR - Python version is $PYTHON_VERSION, expected $TARGET_PYTHON_VERSION"
     pyenv versions
     exit 1
 fi
@@ -157,6 +159,12 @@ cd $BIN_DIR || {
 log "✓ Current directory: $(pwd)"
 
 # Verify test modules are available
+VENV_PYTHON_VERSION=$("$VENV_PYTHON" -c "import sys; print(sys.version.split()[0])")
+if [ $? -ne 0 ] || [ "$VENV_PYTHON_VERSION" != "$TARGET_PYTHON_VERSION" ]; then
+    log " ERROR - Venv Python version is $VENV_PYTHON_VERSION, expected $TARGET_PYTHON_VERSION. Re-prep required."
+    exit 1
+fi
+log "-- Venv Python version: $VENV_PYTHON_VERSION"
 "$VENV_PYTHON" -c "import coverage, pytest, fastapi.cli; from fastapi.testclient import TestClient; from coverage.tracer import CTracer"
 if [ $? -ne 0 ]; then
     log " ERROR - Required Python test modules are not installed"

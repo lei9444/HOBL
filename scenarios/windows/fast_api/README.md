@@ -7,7 +7,7 @@ their sum as the scenario runtime — a proxy for Python package build + test pe
 
 ## What HOBL sets up (from `fast_api_resources/fast_api_prep.ps1`)
 
-- Python 3.12.10 via pyenv (isolated venv)
+- Python 3.13.17 via pyenv (isolated venv; `3.13.17-arm` on Windows ARM64)
 - Visual Studio 2022 C++ build tools (for native extension builds)
 - Git (winget)
 - Clones `https://github.com/fastapi/fastapi.git` to `<drive>\fastapi` by default
@@ -17,7 +17,7 @@ their sum as the scenario runtime — a proxy for Python package build + test pe
 ```powershell
 # 1. Prerequisites
 winget install --id Git.Git --source winget
-pyenv install 3.12.10; pyenv local 3.12.10
+pyenv install 3.13.17; pyenv local 3.13.17
 
 # 2. Clone the repo
 git clone https://github.com/fastapi/fastapi.git
@@ -84,7 +84,7 @@ In the UI, enter `CPU DiskIO FileIO Network hobl_phases.wprp` in the
 is needed. It adds only the `HoblPhases.Verbose.File` event profile; the CPU,
 DiskIO, FileIO, and Network profiles are WPR built-ins.
 
-When the DUT has the current `fast_api11` prep state and intact dependencies,
+When the DUT has the current `fast_api12` prep state and intact dependencies,
 the cached-prep path refreshes the runner and runtime helpers as individual files,
 preserving the prepared `.venv`. Explicit workload drives use their own
 volume-specific prep marker and venv receipt. If the matching prep state is
@@ -198,6 +198,11 @@ Validation uses portable mocked collectors/RPC and shell fixtures on Windows.
 
 ## Notes
 
+- Both platforms now use Python 3.13.17. Updating the host triggers one normal
+  re-prep for Windows `fast_api12` / macOS `mac_fast_api10` (including new
+  volume-specific Windows receipts). No manual prep-marker deletion is needed.
+  Stale pyenv version catalogs are refreshed only when the target is missing;
+  existing shared Python installations, including 3.12.10, are preserved.
 - For HOBL on Windows, set `workload_drive = devdrive` in `[fast_api]` to require one existing fixed Dev Drive with a drive letter, use a letter such as `E:` for a specific workload volume, or omit it to keep the default paths.
 - The PEP 517 build spins up its own isolated environment. On a proxied corporate network,
   set `$env:UV_DEFAULT_INDEX` (uv) and `$env:PIP_INDEX_URL` (pip) to your approved PyPI mirror.

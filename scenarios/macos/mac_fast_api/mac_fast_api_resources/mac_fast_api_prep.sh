@@ -2,6 +2,8 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
+TARGET_PYTHON_VERSION="3.13.17"
+
 # Set BIN_DIR to /Users/Shared/hobl_bin
 BIN_DIR="/Users/Shared/hobl_bin"
 export SUDO_ASKPASS=$BIN_DIR/get_password.sh
@@ -169,26 +171,41 @@ source ~/.zprofile
 # Verify pyenv is available
 check_command "pyenv" || exit 1
 
-log "-- Installing Python 3.12.10"
-pyenv install -s 3.12.10
-check_status "Python 3.12.10 installation"
+if ! pyenv versions --bare | grep -qx "$TARGET_PYTHON_VERSION"; then
+    if ! pyenv install --list | sed 's/^[[:space:]]*//' | grep -qx "$TARGET_PYTHON_VERSION"; then
+        log "-- Refreshing Homebrew pyenv definitions for Python $TARGET_PYTHON_VERSION"
+        brew update
+        check_status "Homebrew update"
+        brew upgrade pyenv
+        check_status "pyenv upgrade"
+        if ! pyenv install --list | sed 's/^[[:space:]]*//' | grep -qx "$TARGET_PYTHON_VERSION"; then
+            log " ERROR - Python $TARGET_PYTHON_VERSION is not available in pyenv after refreshing definitions."
+            exit 1
+        fi
+    fi
+    log "-- Installing Python $TARGET_PYTHON_VERSION"
+    pyenv install -s "$TARGET_PYTHON_VERSION"
+    check_status "Python $TARGET_PYTHON_VERSION installation"
+else
+    log "-- Python $TARGET_PYTHON_VERSION already installed via pyenv; preserving existing install"
+fi
 
 log "-- Setting Python version"
-pyenv global 3.12.10
+pyenv global "$TARGET_PYTHON_VERSION"
 check_status "Setting Python global version"
-export PYENV_VERSION="3.12.10"
+export PYENV_VERSION="$TARGET_PYTHON_VERSION"
 
 # Verify Python version
 PYTHON_VERSION=$(python --version 2>&1 | awk '{print $2}')
-if [ "$PYTHON_VERSION" != "3.12.10" ]; then
-    log " ERROR - Python version is $PYTHON_VERSION, expected 3.12.10"
+if [ "$PYTHON_VERSION" != "$TARGET_PYTHON_VERSION" ]; then
+    log " ERROR - Python version is $PYTHON_VERSION, expected $TARGET_PYTHON_VERSION"
     pyenv versions
     exit 1
 fi
 log "✓ Python version confirmed: $PYTHON_VERSION"
 
 PYENV_PYTHON="$(pyenv which python)"
-check_status "Resolving Python 3.12.10"
+check_status "Resolving Python $TARGET_PYTHON_VERSION"
 check_command "$PYENV_PYTHON" || exit 1
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"

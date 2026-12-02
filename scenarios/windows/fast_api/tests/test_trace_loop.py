@@ -10,6 +10,8 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -77,6 +79,8 @@ class TraceLoopTests(unittest.TestCase):
     def test_default_whole_scenario_trace_and_five_loops_are_unchanged(self):
         s = self.scenario
         s.setUp()
+        self.assertEqual(s.prep_version, '12')
+        s.checkPrepStatus.assert_called_once_with(['fast_api12'])
         self.assertTrue(s.trace_started)
         start = self.commands('-start')
         self.assertEqual(len(start), 1)
@@ -206,7 +210,7 @@ class TraceLoopTests(unittest.TestCase):
         s._call.side_effect = lambda command, **kw: ('\\\\?\\Volume{%s}\\' % volume
                                                      if command[0] == 'mountvol.exe' else self.rpc(command, **kw))
         s.setUp()
-        s.checkPrepStatus.assert_called_once_with(['fast_api11_drive_v2_F_' + volume])
+        s.checkPrepStatus.assert_called_once_with(['fast_api12_drive_v2_F_' + volume])
         sources = [Path(call.args[0]).name for call in s._upload.call_args_list]
         self.assertIn('fast_api_trace.ps1', sources)
         self.assertIn('fast_api_runtime.py', sources)
@@ -226,9 +230,9 @@ class TraceLoopTests(unittest.TestCase):
             if 'fast_api_dev_drive.ps1' in command[1] else self.rpc(command, **kw))
         s._remote_make_dir.side_effect = lambda path, delete=False: self.assertFalse(delete)
         s.setUp()
-        s.checkPrepStatus.assert_called_once_with(['fast_api11_drive_v2_G_' + volume])
+        s.checkPrepStatus.assert_called_once_with(['fast_api12_drive_v2_G_' + volume])
         s._check_remote_file_exists.assert_called_once_with(
-            fr'G:\hobl_workloads\fast_api\.venv\fast_api11_drive_v2_G_{volume}.ready', in_exec_path=False)
+            fr'G:\hobl_workloads\fast_api\.venv\fast_api12_drive_v2_G_{volume}.ready', in_exec_path=False)
         sources = [Path(call.args[0]).name for call in s._upload.call_args_list]
         for name in ('fast_api_dev_drive.ps1', 'fast_api_trace.ps1', 'fast_api_runtime.py', 'fast_api_run.ps1'):
             self.assertIn(name, sources)
@@ -293,6 +297,31 @@ class TraceLoopTests(unittest.TestCase):
         self.assertEqual(len(starts), 2)
         self.assertEqual(starts[0], starts[1])
         self.assertTrue(s.trace_started)
+
+    def test_python_pins_and_venv_guard_reject_old_interpreter(self):
+        resources = Path(__file__).parents[1] / 'fast_api_resources'
+        for name in ('fast_api_prep.ps1', 'fast_api_run.ps1'):
+            text = (resources / name).read_text(encoding='utf-8-sig')
+            self.assertIn('$pythonVersion = "3.13.17"', text)
+            self.assertIn('$pythonVersion = "3.13.17-arm"', text)
+            self.assertNotRegex(text, r'(?m)^\s*pyenv install[^\n]*(?:\s-f(?:\s|$)|--force)')
+        runner = (resources / 'fast_api_run.ps1').read_text(encoding='utf-8-sig')
+        code = re.search(r'\$validationCode = @"\n(.*?)\n"@', runner, re.S)[1]
+        code = code.replace('$expectedPythonVersion', '3.13.17')
+        for version, accepted in [('3.13.17', True), ('3.12.10', False)]:
+            with self.subTest(version=version):
+                fixture = (
+                    "import sys, types; "
+                    f"sys.version = {version!r}; "
+                    "sys.modules['coverage'] = types.SimpleNamespace(__version__='fixture'); "
+                    "sys.modules['pytest'] = types.SimpleNamespace(__version__='fixture'); "
+                )
+                result = subprocess.run([sys.executable, '-I', '-B', '-c', fixture + code],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, accepted, result.stderr)
+                self.assertIn('Python ' + version, result.stdout)
+                if not accepted:
+                    self.assertIn(' ERROR - Wrong venv Python version:', result.stderr)
 
 
 if __name__ == '__main__':

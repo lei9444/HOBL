@@ -47,7 +47,7 @@ $processorArch = $env:PROCESSOR_ARCHITECTURE
 if ($arch -eq "64-bit" -and $processorArch -eq "AMD64") {
     $isARM64 = $false
     $logSuffix = "x64"
-    $pythonVersion = "3.12.10"
+    $pythonVersion = "3.13.17"
     $vsArchParam = "x64"
     $vsHostArchParam = "x64"
     $vsInstallPath = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022"
@@ -55,7 +55,7 @@ if ($arch -eq "64-bit" -and $processorArch -eq "AMD64") {
 } elseif ($arch -match "ARM" -or $processorArch -match "ARM") {
     $isARM64 = $true
     $logSuffix = "ARM64"
-    $pythonVersion = "3.12.10-arm"
+    $pythonVersion = "3.13.17-arm"
     $vsArchParam = "arm64"
     $vsHostArchParam = "arm64"
     $vsInstallPath = "${env:ProgramFiles}\Microsoft Visual Studio\2022"
@@ -771,7 +771,55 @@ if ($WorkloadDrive) {
 # when the version is truly missing.
 "-- Installing python $pythonVersion for $logSuffix" | log
 $installedVersions = (pyenv versions --bare 2>$null) -split "`n" | ForEach-Object { $_.Trim() }
+check($LASTEXITCODE)
 if ($installedVersions -notcontains $pythonVersion) {
+    $availableVersions = (pyenv install --list 2>$null) -split "`n" | ForEach-Object { $_.Trim() }
+    if ($availableVersions -notcontains $pythonVersion) {
+        $cacheDownload = $null
+        try {
+            $pyenvCommand = (Get-Command pyenv -ErrorAction Stop).Source
+            $pyenvHome = Split-Path -Parent (Split-Path -Parent $pyenvCommand)
+            $pyenvLibrary = Join-Path $pyenvHome 'libexec\libs\pyenv-lib.vbs'
+            if (-not (Test-Path -LiteralPath $pyenvCommand -PathType Leaf) -or
+                -not (Test-Path -LiteralPath $pyenvLibrary -PathType Leaf)) {
+                throw "Cannot locate the active pyenv-win installation from $pyenvCommand."
+            }
+            $cachePath = Join-Path $pyenvHome '.versions_cache.xml'
+            "Refreshing active pyenv-win cache at $cachePath" | log
+            $cacheDownload = Join-Path $pyenvHome (".versions_cache.{0}.tmp" -f [guid]::NewGuid())
+            Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/pyenv-win/pyenv-win/master/pyenv-win/.versions_cache.xml" -OutFile $cacheDownload -ErrorAction Stop
+            [xml]$versionCache = Get-Content -LiteralPath $cacheDownload -Raw -ErrorAction Stop
+            if (@($versionCache.versions.version.code) -notcontains $pythonVersion) {
+                throw "Downloaded pyenv-win cache does not contain Python $pythonVersion."
+            }
+            [IO.File]::Move($cacheDownload, $cachePath, $true)
+        } catch {
+            " ERROR - pyenv-win cache refresh failed: $($_.Exception.Message). Trying pyenv update." | log
+        } finally {
+            if ($cacheDownload -and (Test-Path -LiteralPath $cacheDownload)) {
+                Remove-Item -LiteralPath $cacheDownload -Force -ErrorAction Stop
+            }
+        }
+        $availableVersions = (pyenv install --list 2>$null) -split "`n" | ForEach-Object { $_.Trim() }
+        if ($availableVersions -notcontains $pythonVersion) {
+            $previousMirror = [Environment]::GetEnvironmentVariable('PYTHON_BUILD_MIRROR_URL', 'Process')
+            try {
+                $env:PYTHON_BUILD_MIRROR_URL = "https://www.python.org/ftp/python"
+                "Refreshing Python versions with pyenv update --ignore..." | log
+                pyenv update --ignore 2>&1 | log
+                if ($LASTEXITCODE -ne 0) {
+                    " ERROR - pyenv update failed with exit code $LASTEXITCODE." | log
+                }
+            } finally {
+                [Environment]::SetEnvironmentVariable('PYTHON_BUILD_MIRROR_URL', $previousMirror, 'Process')
+            }
+        }
+        $availableVersions = (pyenv install --list 2>$null) -split "`n" | ForEach-Object { $_.Trim() }
+        if ($availableVersions -notcontains $pythonVersion) {
+            " ERROR - Python $pythonVersion is not available in pyenv-win after refreshing the version cache." | log
+            Exit 1
+        }
+    }
     "Installing Python $pythonVersion via pyenv (this may take several minutes)..." | log
     pyenv install $pythonVersion
     check($lastexitcode)
