@@ -68,7 +68,7 @@ class HostTests(unittest.TestCase):
         self.assertEqual(len(s._call.call_args_list), 5)
         for index, call in enumerate(s._call.call_args_list, 1):
             self.assertEqual(call.args[0][0], 'zsh')
-            self.assertEqual(shlex.split(call.args[0][1]), [s.target + '/mac_fast_api_run.sh', 'auto', str(index), '', '', 'combined'])
+            self.assertEqual(shlex.split(call.args[0][1]), [s.target + '/mac_fast_api_run.sh', 'auto', str(index), 'combined'])
         self.assertEqual(s.prep_version, '10')
         s.checkPrepStatus.assert_called_once_with(['mac_fast_api10'])
 
@@ -85,9 +85,9 @@ class HostTests(unittest.TestCase):
         commands = [shlex.split(call.args[0][1]) for call in s._call.call_args_list]
         self.assertEqual(len(commands), 5)
         self.assertTrue(all(command[1] == '8' for command in commands))
-        self.assertEqual([i + 1 for i, command in enumerate(commands) if command[3]], [2])
-        self.assertTrue(all(command[5] == 'combined' for command in commands))
-        self.assertEqual(commands[1][3], s.trace_dir)
+        self.assertEqual([i + 1 for i, command in enumerate(commands) if len(command) == 6], [2])
+        self.assertTrue(all(command[3] == 'combined' for command in commands))
+        self.assertEqual(commands[1][4], s.trace_dir)
         self.assertTrue(s.trace_dir.startswith(s.dut_data_path + '/mac_fast_api_loop_2_'))
 
     def test_invalid_or_disabled_capture_fails_before_rpc(self):
@@ -194,8 +194,29 @@ class HostTests(unittest.TestCase):
                     runners = [shlex.split(call.args[0][1]) for call in s._call.call_args_list
                                if 'mac_fast_api_run.sh' in call.args[0][1]]
                     self.assertEqual(len(runners), 5)
-                    self.assertTrue(all(command[5] == variant for command in runners))
+                    self.assertTrue(all(command[3] == variant for command in runners))
                     self.assertEqual(s.prep_version, '10')
+
+    def test_lab_rpc_arguments_need_no_empty_arguments_or_quote_evaluation(self):
+        s = self.scenario
+        s.dut_exec_path = '/Users/Shared/hobl_bin'
+        s.dut_data_path = '/Users/Shared/hobl_data'
+        for selection in ('0', '2'):
+            with self.subTest(trace_loop=selection):
+                self.values['mac_fast_api', 'trace_loop'] = selection
+                s._call.reset_mock()
+                s.setUp()
+                s.runTest()
+                self.assertEqual(len(s._call.call_args_list), 5)
+                for loop, call in enumerate(s._call.call_args_list, 1):
+                    command = call.args[0][1]
+                    self.assertNotIn("'", command)
+                    self.assertNotIn('"', command)
+                    expected = [s.target + '/mac_fast_api_run.sh', 'auto', str(loop), 'combined']
+                    if selection == '2' and loop == 2:
+                        expected.extend([s.trace_dir, s.trace_token])
+                    # The RPC splitter does not interpret POSIX quotes.
+                    self.assertEqual(command.split(), expected)
 
 
 class ParserTests(unittest.TestCase):
@@ -488,6 +509,79 @@ class LifecycleTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('bash'), 'bash is required for portable shell fixtures')
 class ShellTests(unittest.TestCase):
+    def test_cleanup_handles_read_only_files_and_missing_overlay_without_masking_exit(self):
+        source = (RESOURCES / 'mac_fast_api_run.sh').read_text(encoding='utf-8')
+        cleanup = source[source.index('cleanup_trace() {'):source.index('\ntrap cleanup_trace EXIT')]
+        fixture = r'''
+TRACE_RUNNING=0
+LAB_ROOT=$(mktemp -d "$PWD/cov-lab-XXXXXXXX") || exit 1
+log() { printf '%s\n' "$1"; }
+if [ "$CLEANUP_CASE" = missing ]; then
+    rmdir "$LAB_ROOT" || exit 1
+else
+    printf 'fixture\n' > "$LAB_ROOT/read-only.txt"
+    chmod 444 "$LAB_ROOT/read-only.txt" || exit 1
+fi
+trap cleanup_trace EXIT
+exit 7
+'''
+        with tempfile.TemporaryDirectory(prefix='mac-cleanup-fixture-') as temp:
+            for case in ('read-only', 'missing'):
+                with self.subTest(case=case):
+                    result = subprocess.run([shutil.which('bash'), '-c', cleanup + fixture], cwd=temp,
+                                            capture_output=True, text=True, env={**os.environ, 'CLEANUP_CASE': case},
+                                            timeout=15)
+                    self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+                    self.assertFalse(list(Path(temp).glob('cov-lab-*')))
+
+    def test_runner_accepts_new_and_legacy_arguments_without_literal_empty_quotes(self):
+        source = (RESOURCES / 'mac_fast_api_run.sh').read_text(encoding='utf-8')
+        parser = source[:source.index('ROOT_LOG_DIR=')]
+        parser += """printf '%s\\n' "$WORKERS" "$LOOP_NUM" "$COV_VARIANT" "$TRACE_DIR" "$TRACE_TOKEN"\n"""
+        accepted = [
+            ([], ['auto', '1', 'combined', '', '']),
+            (['auto', '1'], ['auto', '1', 'combined', '', '']),
+            (['auto', '1', ''], ['auto', '1', 'combined', '', '']),
+            (['auto', '1', 'combined'], ['auto', '1', 'combined', '', '']),
+            (['8', '2', 'reuse', '/trace/dir', 'token'], ['8', '2', 'reuse', '/trace/dir', 'token']),
+            (['auto', '2', 'combined', '/trace/dir', 'token'], ['auto', '2', 'combined', '/trace/dir', 'token']),
+            (['auto', '2', '/trace/dir', 'token'], ['auto', '2', 'combined', '/trace/dir', 'token']),
+            (['0', '2', '/trace/dir', 'token', 'stock'], ['0', '2', 'stock', '/trace/dir', 'token']),
+        ]
+        rejected = [
+            ['auto', '1', "''", "''", 'combined'],
+            ['auto', '1', 'combined', "''", "''"],
+            ['auto', '2', 'combined', '/trace/dir', "''"],
+            ['auto', '2', '/trace/dir', "''"],
+            ['auto', '2', 'combined', '/trace/dir'],
+            ['auto', '2', '/trace/dir'],
+            ['auto', '2', 'combined', '', 'token'],
+            ['auto', '2', '/trace/dir', 'token', 'invalid'],
+            ['auto', '1', 'invalid'],
+            ['auto', '2', 'relative/trace', 'token'],
+        ]
+        shells = [shutil.which('bash')]
+        if shutil.which('sh'):
+            shells.append(shutil.which('sh'))
+        for shell in shells:
+            def invoke(args):
+                # Preserve literal quotes through the Windows/MSYS process launcher.
+                names = [f"HOBL_FIXTURE_ARG_{index}" for index in range(len(args))]
+                set_args = "set -- " + " ".join(f'"${name}"' for name in names) + "\n"
+                return subprocess.run([shell, '-c', set_args + parser], capture_output=True, text=True,
+                                      env={**os.environ, **dict(zip(names, args))})
+
+            for args, expected in accepted:
+                with self.subTest(shell=shell, args=args):
+                    result = invoke(args)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.splitlines(), expected)
+            for args in rejected:
+                with self.subTest(shell=shell, args=args):
+                    result = invoke(args)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(' ERROR - ', result.stdout)
+
     def test_syntax_and_exact_workload_arguments(self):
         script = RESOURCES / 'mac_fast_api_run.sh'
         for name in ('mac_fast_api_prep.sh', 'mac_fast_api_run.sh'):
@@ -645,7 +739,7 @@ fixture_time() {
             path = root / 'runner.sh'
             path.write_text(setup + fixture + body, encoding='utf-8', newline='\n')
             bash = shutil.which('bash')
-            command = [bash, str(path), 'auto', '2', 'data/mac_fast_api_loop_2_fixture', 'token']
+            command = [bash, str(path), 'auto', '2', 'combined', 'data/mac_fast_api_loop_2_fixture', 'token']
             result = subprocess.run(command, cwd=root, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             events = (root / 'events.log').read_text().splitlines()

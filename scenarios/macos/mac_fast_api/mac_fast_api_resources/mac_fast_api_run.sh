@@ -6,13 +6,34 @@ TARGET_PYTHON_VERSION="3.13.17"
 
 WORKERS="${1:-auto}"
 LOOP_NUM="${2:-1}"
-TRACE_DIR="${3:-}"
-TRACE_TOKEN="${4:-}"
-COV_VARIANT="${5:-combined}"
+TRACE_DIR=""
+TRACE_TOKEN=""
+COV_VARIANT="combined"
+case "${3:-}" in
+    "") ;;
+    stock|reuse|combined)
+        COV_VARIANT="$3"
+        TRACE_DIR="${4:-}"
+        TRACE_TOKEN="${5:-}"
+        ;;
+    /*)
+        # Legacy callers pass the trace directory before the optional variant.
+        TRACE_DIR="$3"
+        TRACE_TOKEN="${4:-}"
+        COV_VARIANT="${5:-combined}"
+        ;;
+    *) echo " ERROR - Invalid coverage variant or trace directory: $3"; exit 1 ;;
+esac
 case "$COV_VARIANT" in
     stock|reuse|combined) ;;
     *) echo " ERROR - Invalid coverage variant: $COV_VARIANT"; exit 1 ;;
 esac
+if [ "$TRACE_DIR" = "''" ] || [ "$TRACE_TOKEN" = "''" ] ||
+    { [ -n "$TRACE_DIR" ] && [ -z "$TRACE_TOKEN" ]; } ||
+    { [ -z "$TRACE_DIR" ] && [ -n "$TRACE_TOKEN" ]; }; then
+    echo " ERROR - Trace directory and token must both be provided without literal empty quotes."
+    exit 1
+fi
 ROOT_LOG_DIR="/Users/Shared/hobl_data"
 LOG_DIR="${TRACE_DIR:-$ROOT_LOG_DIR}"
 METRICS_FILE="$LOG_DIR/mac_fast_api_results.csv"
@@ -201,8 +222,8 @@ cleanup_trace() {
             if [ "$result" -eq 0 ]; then result=$capture_result; fi
         fi
     fi
-    if [ -n "$LAB_ROOT" ]; then
-        rm -r -- "$LAB_ROOT"
+    if [ -n "$LAB_ROOT" ] && [ -e "$LAB_ROOT" ]; then
+        rm -rf -- "$LAB_ROOT"
         cleanup_result=$?
         if [ "$cleanup_result" -ne 0 ]; then
             log " ERROR - Could not remove coverage overlay $LAB_ROOT"

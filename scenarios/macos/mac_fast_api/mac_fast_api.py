@@ -126,13 +126,10 @@ class MacFastApi(core.app_scenario.Scenario):
     def runTest(self):
         for i in range(int(self.loops)):
             logging.info(f"Running loop {i + 1}")
-            args = [f"{self.target}/{self.module}_run.sh", self.workers, str(i + 1)]
+            args = [f"{self.target}/{self.module}_run.sh", self.workers, str(i + 1), self.cov_variant]
             if i + 1 == self.trace_loop:
                 args.extend([self.trace_dir, self.trace_token])
                 self.trace_pending = True
-            else:
-                args.extend(["", ""])
-            args.append(self.cov_variant)
             try:
                 self._call(["zsh", shlex.join(args)])
             except Exception:
