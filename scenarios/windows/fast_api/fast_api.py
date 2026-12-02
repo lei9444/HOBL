@@ -28,6 +28,7 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'workers', 'auto')
     Params.setDefault(module, 'workload_drive', '', desc="Optional DUT drive letter (e.g. E:) or 'devdrive' to require the DUT's only fixed, lettered Windows Dev Drive.")
     Params.setDefault(module, 'trace_loop', '0', desc="Capture combined ETL profiles only during this 1-based loop's Build/Test; 0 keeps whole-scenario tracing.")
+    Params.setDefault(module, 'cov_variant', 'combined', desc="Coverage report optimization variant.", valOptions=['stock', 'reuse', 'combined'])
 
 
     def setUp(self):
@@ -39,6 +40,9 @@ class FastApi(core.app_scenario.Scenario):
         self.scenario_managed_trace = selection != '0'
         self.trace_config = ""
         self.trace_pending = False
+        self.cov_variant = Params.get(self.module, 'cov_variant')
+        if self.cov_variant not in ('stock', 'reuse', 'combined'):
+            raise ValueError(f"{self.module}:cov_variant must be 'stock', 'reuse', or 'combined'.")
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -106,6 +110,8 @@ class FastApi(core.app_scenario.Scenario):
             files.extend([f"{self.module}_prep.ps1", ".vsconfig_arm64", ".vsconfig_x64"])
         for name in files:
             self._upload(os.path.join(source, name), self.target, check_modified=False)
+        for name in ("hobl_cov_lab.py", "report-reuse.patch", "coverage-bitmap.patch"):
+            self._upload(os.path.join("scenarios", "shared", "fast_api_cov", name), self.target, check_modified=False)
 
         if needs_prep:
             logging.info("Executing FastAPI prep; this may take 10-15 minutes...")
@@ -161,7 +167,7 @@ class FastApi(core.app_scenario.Scenario):
                 self.trace_pending = True
             try:
                 self._call(["pwsh", f'-File "{self.target}\\{self.module}_run.ps1" -startTime {start_time}'
-                            f' -Workers {self.workers}{self.drive_arg}{trace_arg}'], timeout=3600)
+                            f' -Workers {self.workers} -LoopNum {i + 1} -CovVariant {self.cov_variant}{self.drive_arg}{trace_arg}'], timeout=3600)
             except Exception:
                 try:
                     self._cleanup_selected_trace()

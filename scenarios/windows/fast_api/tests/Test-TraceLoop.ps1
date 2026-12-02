@@ -126,12 +126,44 @@ if ($Case) {
         [pscustomobject]@{ TotalSeconds = 1 }
     }
     function Invoke-FakeUv {
+        if ($env:PYTEST_PLUGINS -ne 'fixture_plugin' -or $env:PYTHONPATH -ne 'fixture_path') {
+            throw 'Coverage overlay polluted the build environment.'
+        }
         Record ('uv ' + ($args -join ' '))
         "$Case build output"
         if ($Case -eq 'BuildException') { throw 'injected build exception' }
         $global:LASTEXITCODE = if ($Case -eq 'BuildFailure') { 1 } else { 0 }
     }
     function Invoke-FakePython {
+        if ($args[0] -eq '-I') {
+            if ($args[3] -eq 'prepare') {
+                Record 'cov.prepare'
+                if (-not ([IO.Path]::GetFullPath($args[4]).StartsWith($workloadRoot + [IO.Path]::DirectorySeparatorChar))) {
+                    throw 'Coverage overlay left the workload volume.'
+                }
+                New-Item -ItemType Directory -Path $args[4] -ErrorAction Stop | Out-Null
+                $global:LASTEXITCODE = if ($Case -eq 'OverlayFailure') { 1 } else { 0 }
+                return
+            }
+            if ($args[3] -eq 'finalize') {
+                Record 'cov.finalize'
+                if ($Case -eq 'ReceiptFailure') { $global:LASTEXITCODE = 1; return }
+                $metrics = $args[[array]::IndexOf($args, '--metrics') + 1]
+                $trials = $args[[array]::IndexOf($args, '--trials') + 1]
+                $receipt = $args[[array]::IndexOf($args, '--receipt') + 1]
+                Add-Content -LiteralPath $metrics -Value "`ncoverage_report_time_s,0.2`ncoverage_bitmap_read_time_s,0.1"
+                $json = '{"variant":"combined","coverage_report_time_s":0.2,"coverage_bitmap_read_time_s":0.1}'
+                Add-Content -LiteralPath $trials -Value $json
+                Set-Content -LiteralPath $receipt -Value $json
+                $global:LASTEXITCODE = 0
+                return
+            }
+            throw "Unexpected helper command: $args"
+        }
+        if ($env:PYTEST_PLUGINS -ne 'fixture_plugin,hobl_cov_lab' -or
+            $env:PYTHONPATH -ne "$overlay$([IO.Path]::PathSeparator)./docs_src") {
+            throw 'Coverage overlay did not activate for pytest.'
+        }
         Record ('pytest ' + ($args -join ' '))
         "$Case test output"
         $global:LASTEXITCODE = if ($Case -eq 'TestFailure') { 7 } else { 0 }
@@ -173,13 +205,19 @@ if ($Case) {
     }
     $venvUv = 'Invoke-FakeUv'
     $venvPython = 'Invoke-FakePython'
+    $env:PYTEST_PLUGINS = 'fixture_plugin'
+    $env:PYTHONPATH = 'fixture_path'
+    $workloadRoot = (New-Item -ItemType Directory -Path (Join-Path $Fixture 'workload volume') -Force).FullName
+    $workload = @{ Venv = Join-Path $workloadRoot '.venv' }
+    $CovVariant = 'combined'
+    $LoopNum = 2
     $Workers = if ($Case -eq 'SelectedSerial') { '0' } else { 'auto' }
     $timeTraceFile = Join-Path $data 'result_time.trace'
     $startTime = (Get-Date).ToString('o')
-    $begin = ($statements | Where-Object { $_.Extent.Text.StartsWith('"Building FastAPI..."') }).Extent.StartOffset
+    $begin = ($statements | Where-Object { $_.Extent.Text.StartsWith('$labRoot =') }).Extent.StartOffset
     $body = ($statements | Where-Object { $_.Extent.StartOffset -ge $begin } |
         ForEach-Object { $_.Extent.Text }) -join "`n"
-    Invoke-Expression $body
+    Invoke-Expression ($body.Replace('$PSScriptRoot', '$resources'))
     throw 'Runner did not exit with its workload status.'
 }
 
@@ -232,12 +270,13 @@ try {
     Write-Host 'PASS: conditional Python install, validated active cache refresh, fallback, mirror restoration and shared-version preservation (mock tools only).'
     foreach ($caseName in @('Selected', 'SelectedSerial', 'Default', 'BuildFailure', 'TestFailure', 'BuildException',
                             'StartFailure', 'StopFailure', 'StopCancelFailure', 'AbortBeforeStart',
-                            'AbortRecording', 'RepeatStop')) {
+                            'AbortRecording', 'RepeatStop', 'OverlayFailure', 'ReceiptFailure')) {
         $fixturePath = (New-Item -ItemType Directory -Path (Join-Path $root.FullName $caseName)).FullName
         & $pwsh -NoProfile -File $PSCommandPath -Case $caseName -Fixture $fixturePath *> (Join-Path $fixturePath 'console.log')
         $exitCode = $LASTEXITCODE
         $expectedExit = if ($caseName -eq 'TestFailure') { 7 } elseif (
-            $caseName -in @('BuildFailure', 'BuildException', 'StartFailure', 'StopFailure', 'StopCancelFailure', 'AbortBeforeStart')
+            $caseName -in @('BuildFailure', 'BuildException', 'StartFailure', 'StopFailure', 'StopCancelFailure', 'AbortBeforeStart',
+                           'OverlayFailure', 'ReceiptFailure')
         ) { 1 } else { 0 }
         if ($exitCode -ne $expectedExit) { Get-Content (Join-Path $fixturePath 'console.log') | Write-Host }
         Assert ($exitCode -eq $expectedExit) "$caseName returned $exitCode instead of $expectedExit."
@@ -245,6 +284,14 @@ try {
         $events = if (Test-Path $eventsFile) { @(Get-Content $eventsFile) } else { @() }
         $data = Join-Path $fixturePath 'hobl_data'
         $selected = Join-Path $data 'fast_api_loop_2_fixture'
+        $workloadRoot = Join-Path $fixturePath 'workload volume'
+        if (Test-Path -LiteralPath $workloadRoot) {
+            Assert (-not @(Get-ChildItem -LiteralPath $workloadRoot -Directory -Filter 'cov-lab-*').Count) 'Per-run coverage overlay leaked.'
+        }
+        if ($caseName -eq 'OverlayFailure') {
+            Assert (($events -join ',') -eq 'cov.prepare') 'Workload/tracing ran after overlay preparation failed.'
+            continue
+        }
         if ($caseName -eq 'Default') {
             Assert (-not @($events | Where-Object { $_ -like 'wpr.*' }).Count) 'Default runner controlled WPR.'
             Assert (Test-Path (Join-Path $data 'fast_api_results.csv')) 'Default metrics missing.'
@@ -279,6 +326,13 @@ try {
             if ($event -eq 'measure.begin') { $measuring = $true }
             if ($event -eq 'measure.end') { $measuring = $false }
             if ($event -like 'wpr.*') { Assert (-not $measuring) 'WPR overhead entered build/test timing.' }
+            if ($event -like 'cov.*') { Assert (-not $measuring) 'Coverage preparation/receipt overhead entered build/test timing.' }
+        }
+        if ($events -contains 'cov.prepare') {
+            Assert ($events.IndexOf('cov.prepare') -lt $events.IndexOf('wpr.-start')) 'Coverage copy/patch happened during tracing.'
+        }
+        if ($events -contains 'cov.finalize') {
+            Assert ($events.IndexOf('cov.finalize') -gt $events.IndexOf('wpr.-stop')) 'Coverage receipt happened during tracing.'
         }
         if ($caseName -in @('Selected', 'SelectedSerial', 'TestFailure')) {
             Assert ($events.IndexOf('wpr.-start') -eq $events.IndexOf('phase.run_build.start') - 1) 'Capture did not start at Build boundary.'
@@ -287,12 +341,15 @@ try {
             $pytest = $events | Where-Object { $_ -like 'pytest *' }
             $workers = if ($caseName -eq 'SelectedSerial') { '0 --dist no' } else { 'auto --dist loadgroup' }
             Assert ($pytest -like "*-n $workers --cov --cov-context=test --cov-report=term tests scripts\tests") 'Test workload or coverage changed.'
-            foreach ($name in @('fast_api.etl', 'fast_api_build.log', 'fast_api_test.log', 'fast_api_run.log', 'fast_api_results.csv')) {
+            foreach ($name in @('fast_api.etl', 'fast_api_build.log', 'fast_api_test.log', 'fast_api_run.log', 'fast_api_results.csv',
+                                'fast_api_cov_receipt.json')) {
                 Assert (Test-Path (Join-Path $selected $name)) "Selected artifact missing: $name"
             }
             Assert (Test-Path (Join-Path $data 'fast_api_001.etl')) 'Existing tool ETL alias missing.'
             $metrics = Get-Content (Join-Path $selected 'fast_api_results.csv') -Raw
             Assert ($metrics -match 'scenario_runtime,2' -and $metrics -match 'build_time,1' -and $metrics -match 'test_time,1') 'Measured metrics changed.'
+            Assert ($metrics -match 'coverage_report_time_s,0.2' -and $metrics -match 'coverage_bitmap_read_time_s,0.1') 'Coverage timings missing.'
+            Assert (Test-Path (Join-Path $data 'fast_api_cov_trials.jsonl')) 'Root per-loop receipt missing.'
         }
         if ($caseName -eq 'Selected') {
             $original = Get-Content (Join-Path $selected 'fast_api_build.log') -Raw

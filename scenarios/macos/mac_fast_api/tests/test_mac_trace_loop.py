@@ -52,7 +52,7 @@ class HostTests(unittest.TestCase):
         s.dut_data_path = '/Users/Shared/hobl data'
         s.result_dir = 'results'
         s.password = "sensitive ' $value\nanother line"
-        for name in ('_call', '_upload', 'createPrepStatusControlFile', '_copy_data_from_remote'):
+        for name in ('_call', '_upload', '_remote_make_dir', 'createPrepStatusControlFile', '_copy_data_from_remote'):
             setattr(s, name, Mock())
         s.checkPrepStatus = Mock(return_value=False)
         s._check_remote_file_exists = Mock(return_value=True)
@@ -60,15 +60,15 @@ class HostTests(unittest.TestCase):
     def test_default_uploads_only_runner_and_executes_five_auto_loops(self):
         s = self.scenario
         s.setUp()
-        s._upload.assert_called_once()
-        self.assertEqual(Path(s._upload.call_args.args[0]).name, 'mac_fast_api_run.sh')
-        self.assertFalse(s._upload.call_args.kwargs['check_modified'])
+        self.assertEqual([Path(call.args[0]).name for call in s._upload.call_args_list],
+                         ['mac_fast_api_run.sh', 'hobl_cov_lab.py', 'report-reuse.patch', 'coverage-bitmap.patch'])
+        self.assertTrue(all(not call.kwargs['check_modified'] for call in s._upload.call_args_list))
         s._check_remote_file_exists.assert_not_called()
         s.runTest()
         self.assertEqual(len(s._call.call_args_list), 5)
         for index, call in enumerate(s._call.call_args_list, 1):
             self.assertEqual(call.args[0][0], 'zsh')
-            self.assertEqual(shlex.split(call.args[0][1]), [s.target + '/mac_fast_api_run.sh', 'auto', str(index)])
+            self.assertEqual(shlex.split(call.args[0][1]), [s.target + '/mac_fast_api_run.sh', 'auto', str(index), '', '', 'combined'])
         self.assertEqual(s.prep_version, '10')
         s.checkPrepStatus.assert_called_once_with(['mac_fast_api10'])
 
@@ -77,7 +77,7 @@ class HostTests(unittest.TestCase):
         s = self.scenario
         s.setUp()
         self.assertEqual([Path(call.args[0]).name for call in s._upload.call_args_list],
-                         ['mac_fast_api_run.sh', 'mac_fast_api_trace.py'])
+                         ['mac_fast_api_run.sh', 'mac_fast_api_trace.py', 'hobl_cov_lab.py', 'report-reuse.patch', 'coverage-bitmap.patch'])
         self.assertTrue(all(call.args[1] == s.target and not call.kwargs['check_modified']
                             for call in s._upload.call_args_list))
         s.createPrepStatusControlFile.assert_not_called()
@@ -85,7 +85,8 @@ class HostTests(unittest.TestCase):
         commands = [shlex.split(call.args[0][1]) for call in s._call.call_args_list]
         self.assertEqual(len(commands), 5)
         self.assertTrue(all(command[1] == '8' for command in commands))
-        self.assertEqual([i + 1 for i, command in enumerate(commands) if len(command) == 5], [2])
+        self.assertEqual([i + 1 for i, command in enumerate(commands) if command[3]], [2])
+        self.assertTrue(all(command[5] == 'combined' for command in commands))
         self.assertEqual(commands[1][3], s.trace_dir)
         self.assertTrue(s.trace_dir.startswith(s.dut_data_path + '/mac_fast_api_loop_2_'))
 
@@ -164,6 +165,37 @@ class HostTests(unittest.TestCase):
         s._call.side_effect = None
         s.kill()
         self.assertFalse(s.trace_pending)
+
+    def test_coverage_variant_validation_precedes_all_remote_operations(self):
+        for value in ('', 'Combined', 'bitmap', 'reuse;other'):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'cov_variant'):
+                self.values['mac_fast_api', 'cov_variant'] = value
+                self.scenario.setUp()
+        self.scenario._call.assert_not_called()
+        self.scenario._upload.assert_not_called()
+
+    def test_coverage_variants_upload_shared_files_without_directory_replacement(self):
+        s = self.scenario
+        for variant in ('stock', 'reuse', 'combined'):
+            for fresh in (False, True):
+                with self.subTest(variant=variant, fresh=fresh):
+                    self.values['mac_fast_api', 'cov_variant'] = variant
+                    s.checkPrepStatus.return_value = fresh
+                    s._upload.reset_mock()
+                    s._call.reset_mock()
+                    s.setUp()
+                    for name in ('hobl_cov_lab.py', 'report-reuse.patch', 'coverage-bitmap.patch'):
+                        s._upload.assert_any_call(os.path.join('scenarios', 'shared', 'fast_api_cov', name),
+                                                  s.target, check_modified=False)
+                    for call in s._upload.call_args_list:
+                        self.assertTrue(Path(call.args[0]).is_file())
+                        self.assertFalse(call.kwargs['check_modified'])
+                    s.runTest()
+                    runners = [shlex.split(call.args[0][1]) for call in s._call.call_args_list
+                               if 'mac_fast_api_run.sh' in call.args[0][1]]
+                    self.assertEqual(len(runners), 5)
+                    self.assertTrue(all(command[5] == variant for command in runners))
+                    self.assertEqual(s.prep_version, '10')
 
 
 class ParserTests(unittest.TestCase):
@@ -572,6 +604,29 @@ bc() { cat >/dev/null; echo 5; }
 fixture_uv() { echo "build $LOOP_NUM"; return "${BUILD_RC:-0}"; }
 fixture_python() {
     if [ "$1" = -m ]; then echo "tests $LOOP_NUM"; return "${TEST_RC:-0}"; fi
+    if [ "$1" = -I ]; then
+        shift 3
+        action="$1"; shift
+        echo "cov.$action" >> events.log
+        if [ "$action" = prepare ]; then
+            mkdir "$1" || return 1
+            return "${PREPARE_RC:-0}"
+        fi
+        shift
+        while [ "$#" -gt 0 ]; do
+            case "$1" in
+                --metrics) metrics="$2" ;;
+                --trials) trials="$2" ;;
+                --receipt) receipt="$2" ;;
+            esac
+            shift 2
+        done
+        if [ "${RECEIPT_RC:-0}" -ne 0 ]; then return "$RECEIPT_RC"; fi
+        printf 'coverage_report_time_s,0.2\ncoverage_bitmap_read_time_s,0.1\n' >> "$metrics"
+        printf '{"variant":"combined"}\n' >> "$trials"
+        printf '{"variant":"combined"}\n' > "$receipt"
+        return 0
+    fi
     echo "$2 ${3:-}" >> events.log
     if [ "$2" = --stop ]; then return "${STOP_RC:-0}"; fi
     return 0
@@ -595,11 +650,14 @@ fixture_time() {
             self.assertEqual(result.returncode, 0, result.stderr)
             events = (root / 'events.log').read_text().splitlines()
             self.assertEqual([line.split()[0] for line in events],
-                             ['--start', '--mark', 'time.begin', 'time.end', '--mark',
-                              '--mark', 'time.begin', 'time.end', '--mark', '--stop'])
-            self.assertIn('phase.run_test.end', events[-2])
+                             ['cov.prepare', '--start', '--mark', 'time.begin', 'time.end', '--mark',
+                              '--mark', 'time.begin', 'time.end', '--mark', '--stop', 'cov.finalize'])
+            self.assertIn('phase.run_test.end', events[-3])
             selected = root / 'data' / 'mac_fast_api_loop_2_fixture'
             self.assertTrue((selected / 'mac_fast_api_results.csv').exists())
+            self.assertTrue((selected / 'mac_fast_api_cov_receipt.json').exists())
+            self.assertIn('coverage_report_time_s,0.2', (selected / 'mac_fast_api_results.csv').read_text())
+            self.assertFalse(list(root.glob('cov-lab-*')), 'Overlay not cleaned after capture stopped')
             original_build = (selected / 'mac_fast_api_build.log').read_text()
             for loop in (3, 4, 5):
                 result = subprocess.run([bash, str(path), 'auto', str(loop)], cwd=root, capture_output=True, text=True)
@@ -610,12 +668,18 @@ fixture_time() {
                 rows = list(csv.reader(stream))
             self.assertEqual(rows[0], ['Loop', 'build_time', 'test_time', 'total_time'])
             self.assertEqual([row[0] for row in rows[1:]], ['2', '3', '4', '5'])
-            for variable, expected in [('BUILD_RC', 6), ('TEST_RC', 7), ('STOP_RC', 23)]:
+            self.assertEqual(len((root / 'data' / 'mac_fast_api_cov_trials.jsonl').read_text().splitlines()), 4)
+            for variable, expected in [('BUILD_RC', 6), ('TEST_RC', 7), ('STOP_RC', 23),
+                                       ('PREPARE_RC', 1), ('RECEIPT_RC', 19)]:
                 (root / 'events.log').unlink()
                 env = {**os.environ, variable: str(expected)}
                 result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, expected, result.stderr)
-                self.assertIn('--stop', (root / 'events.log').read_text())
+                if variable == 'PREPARE_RC':
+                    self.assertNotIn('--start', (root / 'events.log').read_text())
+                else:
+                    self.assertIn('--stop', (root / 'events.log').read_text())
+                self.assertFalse(list(root.glob('cov-lab-*')), 'Failed run retained its overlay')
             result = subprocess.run(command, cwd=root, env={**os.environ, 'TEST_RC': '7', 'STOP_RC': '23'},
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 7, 'Cleanup masked real test failure')

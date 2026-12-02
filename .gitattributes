@@ -1,2 +1,4 @@
 *.sh text eol=lf
 setup/dut_setup.sh binary
+# Unified diff context lines contain a significant leading space.
+scenarios/shared/fast_api_cov/*.patch text eol=lf whitespace=-blank-at-eol

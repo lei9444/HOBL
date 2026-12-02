@@ -8,6 +8,11 @@ WORKERS="${1:-auto}"
 LOOP_NUM="${2:-1}"
 TRACE_DIR="${3:-}"
 TRACE_TOKEN="${4:-}"
+COV_VARIANT="${5:-combined}"
+case "$COV_VARIANT" in
+    stock|reuse|combined) ;;
+    *) echo " ERROR - Invalid coverage variant: $COV_VARIANT"; exit 1 ;;
+esac
 ROOT_LOG_DIR="/Users/Shared/hobl_data"
 LOG_DIR="${TRACE_DIR:-$ROOT_LOG_DIR}"
 METRICS_FILE="$LOG_DIR/mac_fast_api_results.csv"
@@ -179,6 +184,7 @@ unset UV_INDEX UV_EXTRA_INDEX_URL UV_INDEX_URL UV_FIND_LINKS
 log "-- Using package index: $PIP_INDEX_URL"
 
 TRACE_RUNNING=0
+LAB_ROOT=""
 trace_mark() {
     if [ -n "$TRACE_DIR" ]; then
         "$VENV_PYTHON" "$SCRIPT_DIR/mac_fast_api_trace.py" --mark "$1" --dir "$TRACE_DIR"
@@ -195,12 +201,28 @@ cleanup_trace() {
             if [ "$result" -eq 0 ]; then result=$capture_result; fi
         fi
     fi
+    if [ -n "$LAB_ROOT" ]; then
+        rm -r -- "$LAB_ROOT"
+        cleanup_result=$?
+        if [ "$cleanup_result" -ne 0 ]; then
+            log " ERROR - Could not remove coverage overlay $LAB_ROOT"
+            if [ "$result" -eq 0 ]; then result=$cleanup_result; fi
+        fi
+    fi
     exit "$result"
 }
+trap cleanup_trace EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+LAB_ROOT=$(mktemp -d "$SCRIPT_DIR/cov-lab-XXXXXXXX") || exit 1
+OVERLAY="$LAB_ROOT/$COV_VARIANT"
+COVERAGE_HELPER="$SCRIPT_DIR/hobl_cov_lab.py"
+"$VENV_PYTHON" -I -B "$COVERAGE_HELPER" prepare "$OVERLAY"
+if [ $? -ne 0 ]; then
+    log " ERROR - Could not prepare coverage variant $COV_VARIANT; refusing to run."
+    exit 1
+fi
 if [ -n "$TRACE_DIR" ]; then
-    trap cleanup_trace EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
     TRACE_RUNNING=1
     "$VENV_PYTHON" "$SCRIPT_DIR/mac_fast_api_trace.py" --start --dir "$TRACE_DIR" \
         --token "$TRACE_TOKEN" --runner-pid "$$" --checkout "$BIN_DIR" --uv "$UV"
@@ -236,7 +258,8 @@ log "-- fast_api tests started"
 
 TEST_LOG="$LOG_DIR/mac_fast_api_test.log"
 log "-- Test output: $TEST_LOG"
-export PYTHONPATH="./docs_src"
+export PYTHONPATH="$OVERLAY:./docs_src"
+export PYTEST_PLUGINS="${PYTEST_PLUGINS:+$PYTEST_PLUGINS,}hobl_cov_lab"
 # pytest-cov needs --dist no to record per-test contexts when there are no workers.
 case "$WORKERS" in
     *[!0]*) DISTRIBUTION="loadgroup" ;;
@@ -255,13 +278,12 @@ else
     capture_result=0
 fi
 if [ "$test_status" -ne 0 ]; then
-    log " ERROR - Running Fast API tests failed"
-    if [ -n "$TRACE_DIR" ]; then exit "$test_status"; fi
-    exit 1
+    log " ERROR - Running Fast API tests failed (exit $test_status)"
+else
+    if [ "$mark_status" -ne 0 ]; then exit "$mark_status"; fi
+    if [ "$capture_result" -ne 0 ]; then exit "$capture_result"; fi
+    log "✓ Running Fast API tests successful"
 fi
-if [ "$mark_status" -ne 0 ]; then exit "$mark_status"; fi
-if [ "$capture_result" -ne 0 ]; then exit "$capture_result"; fi
-log "✓ Running Fast API tests successful"
 
 # Parse test phase timing
 parse_time_output "$LOG_DIR/mac_fast_api_test_time.log" "test"
@@ -298,6 +320,15 @@ test_sys,$test_sys
 test_cputime,$test_cputime
 EOF
 
+"$VENV_PYTHON" -I -B "$COVERAGE_HELPER" finalize "$OVERLAY" --metrics "$METRICS_FILE" \
+    --trials "$ROOT_LOG_DIR/mac_fast_api_cov_trials.jsonl" --receipt "$LOG_DIR/mac_fast_api_cov_receipt.json" \
+    --workers "$WORKERS" --loop "$LOOP_NUM" --exit-code "$test_status"
+receipt_status=$?
+if [ "$receipt_status" -ne 0 ]; then
+    log " ERROR - Coverage variant attestation/timing verification failed; see $TEST_LOG"
+    if [ "$test_status" -ne 0 ]; then exit "$test_status"; fi
+    exit "$receipt_status"
+fi
 log "✓ Metrics saved to: $METRICS_FILE"
 
 TIMELINE="$ROOT_LOG_DIR/mac_result_time.trace"
@@ -312,4 +343,4 @@ if [ -n "$TRACE_DIR" ]; then
     done
 fi
 
-exit 0
+exit "$test_status"

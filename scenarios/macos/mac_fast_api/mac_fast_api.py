@@ -27,6 +27,7 @@ class MacFastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'loops', '5')
     Params.setDefault(module, 'workers', 'auto')
     Params.setDefault(module, 'trace_loop', '0', desc="Capture detailed macOS diagnostics only during this 1-based loop's Build/Test; 0 disables detailed loop capture.")
+    Params.setDefault(module, 'cov_variant', 'combined', desc="Coverage report optimization variant.", valOptions=['stock', 'reuse', 'combined'])
 
     def _ensure_askpass(self):
         helper = posixpath.join(self.dut_exec_path, "get_password.sh")
@@ -57,6 +58,9 @@ class MacFastApi(core.app_scenario.Scenario):
         self.platform = Params.get('global', 'platform')
         self.loops = Params.get(self.module, 'loops')
         self.workers = Params.get(self.module, 'workers')
+        self.cov_variant = Params.get(self.module, 'cov_variant')
+        if self.cov_variant not in ('stock', 'reuse', 'combined'):
+            raise ValueError(f"{self.module}:cov_variant must be 'stock', 'reuse', or 'combined'.")
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -76,17 +80,24 @@ class MacFastApi(core.app_scenario.Scenario):
 
         self.target = f"{self.dut_exec_path}/{self.resources}"
 
-        # Test if already set up
-        if self.checkPrepStatus([self.module + self.prep_version]):
+        needs_prep = self.checkPrepStatus([self.module + self.prep_version])
+        if needs_prep:
             logging.info("Preparing for first use.")
-
-            # Create SUDO_ASKPASS helper script to automate sudo password entry
             self._ensure_askpass()
+            self._remote_make_dir(self.target)
 
-            # Copy over resources to DUT
-            logging.info(f"Uploading test files to {self.target}")
-            self._upload(os.path.join("scenarios", "macos", self.module, self.resources), self.dut_exec_path)
+        files = [f"{self.module}_run.sh"]
+        if needs_prep:
+            files.append(f"{self.module}_prep.sh")
+        if self.trace_loop:
+            files.append("mac_fast_api_trace.py")
+        for name in files:
+            self._upload(os.path.join("scenarios", "macos", self.module, self.resources, name),
+                         self.target, check_modified=False)
+        for name in ("hobl_cov_lab.py", "report-reuse.patch", "coverage-bitmap.patch"):
+            self._upload(os.path.join("scenarios", "shared", "fast_api_cov", name), self.target, check_modified=False)
 
+        if needs_prep:
             # Excute prep script
             logging.info("Executing prep, this make take 10-15 minutes...")
             try:
@@ -94,14 +105,8 @@ class MacFastApi(core.app_scenario.Scenario):
             finally:
                 self._copy_data_from_remote(self.result_dir)
             self.createPrepStatusControlFile(self.prep_version)
-        else:
-            # Refresh the runner without replacing the prepared .venv in the resources directory.
-            runner = os.path.join("scenarios", "macos", self.module, self.resources, f"{self.module}_run.sh")
-            self._upload(runner, self.target, check_modified=False)
         if self.trace_loop:
             self._ensure_askpass()
-            helper = os.path.join("scenarios", "macos", self.module, self.resources, "mac_fast_api_trace.py")
-            self._upload(helper, self.target, check_modified=False)
 
         # Call base class setUp() to dump config, call tool callbacks, and start measurment
         core.app_scenario.Scenario.setUp(self)
@@ -125,6 +130,9 @@ class MacFastApi(core.app_scenario.Scenario):
             if i + 1 == self.trace_loop:
                 args.extend([self.trace_dir, self.trace_token])
                 self.trace_pending = True
+            else:
+                args.extend(["", ""])
+            args.append(self.cov_variant)
             try:
                 self._call(["zsh", shlex.join(args)])
             except Exception:

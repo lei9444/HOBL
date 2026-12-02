@@ -196,6 +196,51 @@ Validation uses portable mocked collectors/RPC and shell fixtures on Windows.
 **Native macOS/zsh execution has not been performed here**; verify
 `trace_summary.json` on the Mac DUT before relying on its native collector data.
 
+## Coverage optimization comparisons
+
+Both platforms default to **`cov_variant=combined`**. Keep the same workers,
+loops, workload drive and tracing settings when comparing:
+
+| Variant | pytest-cov terminal report | coverage.py context line reader |
+| --- | --- | --- |
+| `stock` | Unmodified | Unmodified |
+| `reuse` | Reuses the terminal-report total | Unmodified |
+| `combined` (default) | Reuses the terminal-report total | Bitmap union |
+
+Use `fast_api:cov_variant=stock`, `reuse`, or `combined` on Windows;
+use `mac_fast_api:cov_variant=stock`, `reuse`, or `combined` on macOS.
+`stock` versus `reuse` isolates report reuse; `reuse` versus `combined` measures
+the additional bitmap change. There is no bitmap-only variant or realpath patch.
+
+Each loop copies the pinned `pytest-cov==7.1.0` and `coverage==7.17.2` into a
+fresh private overlay, validates source SHA-256 before/after patching, and checks
+the implementation actually loaded by the pytest controller. The base `.venv`
+is not edited. Windows overlays live beside the workload venv (on the selected
+Dev Drive when configured); macOS overlays live beside the scenario venv.
+Overlay preparation precedes selected-loop capture and Build/Test timing, and
+cleanup follows capture/report completion. All three variants use the same
+overlay and attestation mechanism. No new prep or prep-version bump is needed
+when the existing Python 3.13.17 environment contains the pinned packages.
+Unexpected package sources, release revisions or missing attestations fail
+explicitly rather than silently falling back to stock.
+
+The existing results CSV keeps its keys and adds `coverage_report_time_s` and
+`coverage_bitmap_read_time_s` (seconds spent reading line data inside the
+controller report, a subset of report time). These are already included in
+`test_time`, not extra scenario runtime. Completed controller reports append
+per-loop identity/timing receipts to `fast_api_cov_trials.jsonl` on Windows or
+`mac_fast_api_cov_trials.jsonl` on macOS in the root results directory. Each
+receipt includes the variant, hashes, Python version, loop, requested workers,
+and pytest exit code. The current loop also writes `fast_api_cov_receipt.json`
+or `mac_fast_api_cov_receipt.json` beside its metrics, including inside the
+selected trace directory so later loops cannot overwrite that evidence.
+
+Measure gains from full FastAPI runs on the DUT; no speedup is assumed from
+isolated report timings. Separate cold versus repeated loops and compare
+traced loops only with equally traced loops. Portable fixtures and real
+Python 3.13.17 pytest/xdist tests cover these overlays on Windows; native
+macOS execution still needs verification in the lab.
+
 ## Notes
 
 - Both platforms now use Python 3.13.17. Updating the host triggers one normal

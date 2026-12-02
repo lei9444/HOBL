@@ -8,7 +8,9 @@ param(
     [string]$WorkloadDrive = "",
     [string]$ExpectedVolumeId = "",
     [switch]$RequireDevDrive,
-    [string]$TraceConfig = ""
+    [string]$TraceConfig = "",
+    [ValidateSet('stock', 'reuse', 'combined')][string]$CovVariant = "combined",
+    [ValidateRange(1, 2147483647)][int]$LoopNum = 1
 )
 # Require PowerShell > 7
 $required = [version]"7.0"
@@ -371,98 +373,121 @@ foreach ($name in 'UV_INDEX', 'UV_EXTRA_INDEX_URL', 'UV_INDEX_URL', 'UV_FIND_LIN
 }
 "Using package index: $env:PIP_INDEX_URL" | log
 
-"Building FastAPI..." | log
-Write-RunPhaseMarker "phase.run_prep.end"
-if ($selectedTrace) { Invoke-HoblTrace -Config $selectedTrace -Action Start }
+$labRoot = Join-Path (Split-Path -Parent $workload.Venv) ("cov-lab-" + [guid]::NewGuid().ToString("N"))
+$overlay = Join-Path $labRoot $CovVariant.ToLowerInvariant()
+$coverageHelper = Join-Path $PSScriptRoot "hobl_cov_lab.py"
+$savedPlugins = $env:PYTEST_PLUGINS
+$savedPythonPath = $env:PYTHONPATH
+New-Item -ItemType Directory -Path $labRoot -ErrorAction Stop | Out-Null
 try {
-    Write-RunPhaseMarker "phase.run_build.start"
-    # Redirect output to a per-phase log so it is preserved in the results share.
-    # Measure-Command discards pipeline output, and the RPC buffer is lost on timeout,
-    # so file redirection is the only way to capture build/test output.
-    $buildLog = "$LOG_DIR\fast_api_build.log"
-    "Build output: $buildLog" | log
-    $buildTime = (Measure-Command {
-        & $venvUv build --python $venvPython --no-python-downloads --no-config --default-index $env:PIP_INDEX_URL --system-certs *> $buildLog
-    }).TotalSeconds
-    $buildExitCode = $LASTEXITCODE
-    Write-RunPhaseMarker "phase.run_build.end"
-    if ($buildExitCode -ne 0) {
-        " ERROR - Build failed. See $buildLog for details." | log
-        Exit 1
+    & $venvPython -I -B $coverageHelper prepare $overlay 2>&1 | log
+    if ($LASTEXITCODE -ne 0) { throw " ERROR - Could not prepare coverage variant '$CovVariant'; refusing to run." }
+    "Building FastAPI..." | log
+    Write-RunPhaseMarker "phase.run_prep.end"
+    if ($selectedTrace) { Invoke-HoblTrace -Config $selectedTrace -Action Start }
+    try {
+        Write-RunPhaseMarker "phase.run_build.start"
+        # Redirect output to a per-phase log so it is preserved in the results share.
+        # Measure-Command discards pipeline output, and the RPC buffer is lost on timeout,
+        # so file redirection is the only way to capture build/test output.
+        $buildLog = "$LOG_DIR\fast_api_build.log"
+        "Build output: $buildLog" | log
+        $buildTime = (Measure-Command {
+            & $venvUv build --python $venvPython --no-python-downloads --no-config --default-index $env:PIP_INDEX_URL --system-certs *> $buildLog
+        }).TotalSeconds
+        $buildExitCode = $LASTEXITCODE
+        Write-RunPhaseMarker "phase.run_build.end"
+        if ($buildExitCode -ne 0) {
+            " ERROR - Build failed. See $buildLog for details." | log
+            Exit 1
+        }
+        $buildTime = [math]::Round($buildTime, 2)
+        "Build completed in ${buildTime}s" | log
+
+        "Setting environment variables..." | log
+        $env:PYTHONPATH = "$overlay$([IO.Path]::PathSeparator)./docs_src"
+        $env:PYTEST_PLUGINS = if ($savedPlugins) { "$savedPlugins,hobl_cov_lab" } else { "hobl_cov_lab" }
+        $env:PYTHONIOENCODING = "utf-8"
+
+        "Running tests with coverage..." | log
+        Write-RunPhaseMarker "phase.run_test.start"
+        $testLog = "$LOG_DIR\fast_api_test.log"
+        "Test output: $testLog" | log
+        # pytest-cov needs --dist no to record per-test contexts when there are no workers.
+        $distribution = if ($Workers -match '^0+$') { "no" } else { "loadgroup" }
+        $testTime = (Measure-Command {
+            & $venvPython -m pytest -n $Workers --dist $distribution --cov --cov-context=test --cov-report=term tests "scripts\tests" *> $testLog
+        }).TotalSeconds
+        $testExitCode = $LASTEXITCODE
+        Write-RunPhaseMarker "phase.run_test.end"
+    } finally {
+        if ($selectedTrace) { Invoke-HoblTrace -Config $selectedTrace -Action Stop }
     }
-    $buildTime = [math]::Round($buildTime, 2)
-    "Build completed in ${buildTime}s" | log
+    Write-RunPhaseMarker "phase.run_results.start"
+    $testTime = [math]::Round($testTime, 2)
 
-    "Setting environment variables..." | log
-    $env:PYTHONPATH = "./docs_src"
-    $env:PYTHONIOENCODING = "utf-8"
+    if ($testExitCode -eq 0) {
+        "FastAPI tests completed successfully!" | log
+    } else {
+        " ERROR - Tests failed with exit code: $testExitCode" | log
+    }
+    "Tests completed in ${testTime}s" | log
 
-    "Running tests with coverage..." | log
-    Write-RunPhaseMarker "phase.run_test.start"
-    $testLog = "$LOG_DIR\fast_api_test.log"
-    "Test output: $testLog" | log
-    # pytest-cov needs --dist no to record per-test contexts when there are no workers.
-    $distribution = if ($Workers -match '^0+$') { "no" } else { "loadgroup" }
-    $testTime = (Measure-Command {
-        & $venvPython -m pytest -n $Workers --dist $distribution --cov --cov-context=test --cov-report=term tests "scripts\tests" *> $testLog
-    }).TotalSeconds
-    $testExitCode = $LASTEXITCODE
-    Write-RunPhaseMarker "phase.run_test.end"
-} finally {
-    if ($selectedTrace) { Invoke-HoblTrace -Config $selectedTrace -Action Stop }
-}
-Write-RunPhaseMarker "phase.run_results.start"
-$testTime = [math]::Round($testTime, 2)
+    # ============================================================================
+    # Calculate scenario_runtime and save metrics
+    # ============================================================================
+    $scenarioRuntime = [math]::Round($buildTime + $testTime, 2)
 
-if ($testExitCode -eq 0) {
-    "FastAPI tests completed successfully!" | log
-} else {
-    " ERROR - Tests failed with exit code: $testExitCode" | log
-}
-"Tests completed in ${testTime}s" | log
+    "" | log
+    "========================================" | log
+    "Fast API Metrics Summary" | log
+    "========================================" | log
+    "Build Time:  ${buildTime}s" | log
+    "Test Time:   ${testTime}s" | log
+    "scenario_runtime (total): ${scenarioRuntime}s" | log
+    "========================================" | log
 
-# ============================================================================
-# Calculate scenario_runtime and save metrics
-# ============================================================================
-$scenarioRuntime = [math]::Round($buildTime + $testTime, 2)
-
-"" | log
-"========================================" | log
-"Fast API Metrics Summary" | log
-"========================================" | log
-"Build Time:  ${buildTime}s" | log
-"Test Time:   ${testTime}s" | log
-"scenario_runtime (total): ${scenarioRuntime}s" | log
-"========================================" | log
-
-# Write metrics CSV file (key,value format)
-$metricsContent = @"
+    # Write metrics CSV file (key,value format)
+    $metricsContent = @"
 scenario_runtime,$scenarioRuntime
 build_time,$buildTime
 test_time,$testTime
 "@
 
-Set-Content -Path $METRICS_FILE -Value $metricsContent -NoNewline
-"Metrics saved to: $METRICS_FILE" | log
+    Set-Content -Path $METRICS_FILE -Value $metricsContent -NoNewline
+    & $venvPython -I -B $coverageHelper finalize $overlay --metrics $METRICS_FILE `
+        --trials (Join-Path $latestLogDir "fast_api_cov_trials.jsonl") `
+        --receipt (Join-Path $LOG_DIR "fast_api_cov_receipt.json") --workers $Workers --loop $LoopNum --exit-code $testExitCode 2>&1 | log
+    if ($LASTEXITCODE -ne 0) {
+        " ERROR - Coverage variant attestation/timing verification failed; see $testLog." | log
+        if ($testExitCode -ne 0) { Exit $testExitCode }
+        Exit 1
+    }
+    "Metrics saved to: $METRICS_FILE" | log
 
-$elapsedTime = ((Get-Date) - [DateTime]$startTime).TotalSeconds
-# Append to .trace files for timeline correlation (key,value format)
-if (-not (Test-Path $timeTraceFile)) {
-    "Creating trace file with header: $timeTraceFile" | log
-    Set-Content -Path $timeTraceFile -Value "Timestamp,build_time, test_time, total_time" -Encoding UTF8
-}
+    $elapsedTime = ((Get-Date) - [DateTime]$startTime).TotalSeconds
+    # Append to .trace files for timeline correlation (key,value format)
+    if (-not (Test-Path $timeTraceFile)) {
+        "Creating trace file with header: $timeTraceFile" | log
+        Set-Content -Path $timeTraceFile -Value "Timestamp,build_time, test_time, total_time" -Encoding UTF8
+    }
 
-$traceContent = @"
+    $traceContent = @"
 $elapsedTime,$buildTime,$testTime,$scenarioRuntime
 "@
-"Appending time info to trace file: $timeTraceFile" | log  
-Add-Content -Path $timeTraceFile -Value $traceContent -Encoding UTF8
+    "Appending time info to trace file: $timeTraceFile" | log
+    Add-Content -Path $timeTraceFile -Value $traceContent -Encoding UTF8
 
-Write-RunPhaseMarker "phase.run_results.end"
+    Write-RunPhaseMarker "phase.run_results.end"
 
-if ($selectedTrace) {
-    foreach ($file in $logFile, $buildLog, $testLog, $METRICS_FILE) {
-        Copy-Item -LiteralPath $file -Destination $latestLogDir -Force -ErrorAction Stop
+    if ($selectedTrace) {
+        foreach ($file in $logFile, $buildLog, $testLog, $METRICS_FILE) {
+            Copy-Item -LiteralPath $file -Destination $latestLogDir -Force -ErrorAction Stop
+        }
     }
+    Exit $testExitCode
+} finally {
+    $env:PYTEST_PLUGINS = $savedPlugins
+    $env:PYTHONPATH = $savedPythonPath
+    Remove-Item -LiteralPath $labRoot -Recurse -Force -ErrorAction Stop
 }
-Exit $testExitCode

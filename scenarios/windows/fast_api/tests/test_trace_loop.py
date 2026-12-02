@@ -92,6 +92,7 @@ class TraceLoopTests(unittest.TestCase):
         runners = self.commands('fast_api_run.ps1')
         self.assertEqual(len(runners), 5)
         self.assertTrue(all('-Workers auto' in command and '-TraceConfig' not in command for command in runners))
+        self.assertTrue(all('-CovVariant combined' in command for command in runners))
         s.tearDown()
         self.assertEqual(len(self.commands('-stop')), 1)
         self.assertFalse(s.trace_started)
@@ -297,6 +298,40 @@ class TraceLoopTests(unittest.TestCase):
         self.assertEqual(len(starts), 2)
         self.assertEqual(starts[0], starts[1])
         self.assertTrue(s.trace_started)
+
+    def test_cov_variants_use_canonical_individual_uploads_for_fresh_and_cached_prep(self):
+        s = self.scenario
+        for variant in ('stock', 'reuse', 'combined'):
+            for fresh in (False, True):
+                with self.subTest(variant=variant, fresh=fresh):
+                    self.values['fast_api', 'cov_variant'] = variant
+                    s.checkPrepStatus.return_value = fresh
+                    s._upload.reset_mock()
+                    s._call.reset_mock()
+                    s.setUp()
+                    for name in ('hobl_cov_lab.py', 'report-reuse.patch', 'coverage-bitmap.patch'):
+                        s._upload.assert_any_call(os.path.join('scenarios', 'shared', 'fast_api_cov', name),
+                                                  s.target, check_modified=False)
+                    for call in s._upload.call_args_list:
+                        self.assertTrue(Path(call.args[0]).is_file())
+                        if Path(call.args[0]).suffix != '.wprp':
+                            self.assertFalse(call.kwargs['check_modified'])
+                    s.runTest()
+                    runners = self.commands('fast_api_run.ps1')
+                    self.assertEqual(len(runners), 5)
+                    for loop, command in enumerate(runners, 1):
+                        self.assertIn(f'-CovVariant {variant}', command)
+                        self.assertIn(f'-LoopNum {loop}', command)
+                    self.assertEqual(s.prep_version, '12')
+
+    def test_invalid_cov_variant_fails_before_devdrive_or_upload(self):
+        self.values['fast_api', 'workload_drive'] = 'devdrive'
+        for variant in ('', 'Combined', 'bitmap', 'stock -OtherOption'):
+            with self.subTest(variant=variant), self.assertRaisesRegex(ValueError, 'cov_variant'):
+                self.values['fast_api', 'cov_variant'] = variant
+                self.scenario.setUp()
+        self.scenario._call.assert_not_called()
+        self.scenario._upload.assert_not_called()
 
     def test_python_pins_and_venv_guard_reject_old_interpreter(self):
         resources = Path(__file__).parents[1] / 'fast_api_resources'
