@@ -210,7 +210,8 @@ loops, workload drive and tracing settings when comparing:
 Use `fast_api:cov_variant=stock`, `reuse`, or `combined` on Windows;
 use `mac_fast_api:cov_variant=stock`, `reuse`, or `combined` on macOS.
 `stock` versus `reuse` isolates report reuse; `reuse` versus `combined` measures
-the additional bitmap change. There is no bitmap-only variant or realpath patch.
+the additional bitmap change. There is no bitmap-only variant. On Windows,
+also hold the independent path switches below constant when comparing reports.
 
 Each loop copies the pinned `pytest-cov==7.1.0` and `coverage==7.17.2` into a
 fresh private overlay, validates source SHA-256 before/after patching, and checks
@@ -240,6 +241,52 @@ isolated report timings. Separate cold versus repeated loops and compare
 traced loops only with equally traced loops. Portable fixtures and real
 Python 3.13.17 pytest/xdist tests cover these overlays on Windows; native
 macOS execution still needs verification in the lab.
+
+### Windows-only path optimizations
+
+Windows defaults additionally enable `fast_api:cov_winabs=on` (coverage.py
+7.17.2 lazy two-hit leaf-directory lookup using `os.scandir`) and
+`fast_api:realpath_variant=exact` (CPython 3.13.17 single-call exact `realpath`).
+They are independent of `cov_variant`. Mac parameters/scripts are unchanged;
+the shared helper defaults both path optimizations to `off` for existing Mac calls.
+
+Keep all other settings identical and use these Windows overrides:
+
+```text
+# Prior coverage-only baseline
+fast_api:cov_variant=combined fast_api:cov_winabs=off fast_api:realpath_variant=off
+# Add only coverage path lookup
+fast_api:cov_variant=combined fast_api:cov_winabs=on fast_api:realpath_variant=off
+# Add only CPython realpath
+fast_api:cov_variant=combined fast_api:cov_winabs=off fast_api:realpath_variant=exact
+# Both path optimizations (defaults)
+fast_api:cov_variant=combined fast_api:cov_winabs=on fast_api:realpath_variant=exact
+# Stock realpath code with the same activation/receipt overhead as exact
+fast_api:cov_variant=combined fast_api:cov_winabs=off fast_api:realpath_variant=stock
+```
+
+For an entirely stock comparison also set `fast_api:cov_variant=stock` and
+both path switches to `off`. `realpath_variant=stock` loads verified original
+code rather than disabling the activation mechanism; use stock versus exact
+to isolate the code change from its receipt overhead.
+
+Only the per-run overlay is patched; neither the venv nor the installed Python
+standard library is modified. Preparation remains before trace/timing, on the
+workload volume, and cleanup remains after tracing and finalization. Prep stays
+Windows 12 / Mac 10. Unexpected source/code SHA-256 or interpreter versions fail
+explicitly. Realpath activation preserves the function object and verifies the
+venv executable identity in the controller, xdist workers and coverage-importing
+subprocesses. Finalization requires one controller, the complete configured
+worker set, and matching startup/completion receipts for observed telemetry
+children; it does not assume a fixed telemetry call count.
+
+Coverage receipts now include `files_variant`, `files_path`, `files_sha256` on
+both platforms. With realpath enabled, Windows receipts also contain
+`realpath_variant`, `realpath_code_sha256`, `realpath_source_sha256`,
+`realpath_workers`, and `realpath_telemetry_children`. Missing required process
+receipts or mismatched hashes fail the run rather than accepting a timing.
+These are opt-out lab experiments; measure full FastAPI gains on the DUT rather
+than assuming the research results apply to every system.
 
 ## Notes
 

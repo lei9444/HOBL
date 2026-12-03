@@ -136,6 +136,10 @@ if ($Case) {
     }
     function Invoke-FakePython {
         if ($args[0] -eq '-I') {
+            if ($args[[array]::IndexOf($args, '--cov-winabs') + 1] -ne $CovWinabs -or
+                $args[[array]::IndexOf($args, '--realpath-variant') + 1] -ne $RealpathVariant) {
+                throw 'Path variant options not passed to overlay preparation/finalization.'
+            }
             if ($args[3] -eq 'prepare') {
                 Record 'cov.prepare'
                 if (-not ([IO.Path]::GetFullPath($args[4]).StartsWith($workloadRoot + [IO.Path]::DirectorySeparatorChar))) {
@@ -210,6 +214,8 @@ if ($Case) {
     $workloadRoot = (New-Item -ItemType Directory -Path (Join-Path $Fixture 'workload volume') -Force).FullName
     $workload = @{ Venv = Join-Path $workloadRoot '.venv' }
     $CovVariant = 'combined'
+    $CovWinabs = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    $RealpathVariant = if ($Case -eq 'Default') { 'off' } elseif ($Case -eq 'SelectedSerial') { 'stock' } else { 'exact' }
     $LoopNum = 2
     $Workers = if ($Case -eq 'SelectedSerial') { '0' } else { 'auto' }
     $timeTraceFile = Join-Path $data 'result_time.trace'
@@ -225,6 +231,19 @@ function Assert([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw " ERROR - $Message" }
 }
 $pwsh = (Get-Process -Id $PID).Path
+$runnerParameters = (Get-Command (Join-Path $resources 'fast_api_run.ps1')).ScriptBlock.Ast.ParamBlock.Extent.Text
+$bindRunner = [scriptblock]::Create($runnerParameters + "`n[pscustomobject]@{ CovWinabs = `$CovWinabs; RealpathVariant = `$RealpathVariant }")
+$defaults = & $bindRunner
+Assert ($defaults.CovWinabs -eq 'on' -and $defaults.RealpathVariant -eq 'exact') 'Windows path defaults changed.'
+foreach ($options in @(@{CovWinabs='off'; RealpathVariant='stock'}, @{CovWinabs='on'; RealpathVariant='off'})) {
+    $bound = & $bindRunner @options
+    Assert ($bound.CovWinabs -eq $options.CovWinabs -and $bound.RealpathVariant -eq $options.RealpathVariant) 'Path overrides not bound.'
+}
+foreach ($options in @(@{CovWinabs='invalid'}, @{RealpathVariant='invalid'})) {
+    $rejected = $false
+    try { & $bindRunner @options | Out-Null } catch { $rejected = $true }
+    Assert $rejected 'Invalid path variant accepted by runner.'
+}
 $root = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('hobl-trace-tests-' + [guid]::NewGuid()))
 try {
     foreach ($caseName in @('PyenvInstalled', 'PyenvListed', 'PyenvCache', 'PyenvMalformedCache',

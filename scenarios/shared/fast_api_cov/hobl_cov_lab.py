@@ -7,6 +7,7 @@ import csv
 from datetime import datetime, timezone
 import hashlib
 from importlib.metadata import distribution
+from importlib.util import module_from_spec, spec_from_file_location
 import json
 import math
 import os
@@ -24,6 +25,10 @@ ENGINE_SHA256 = {
 SQLDATA_SHA256 = {
     "stock": "fd84fbd228966e363a0b0771c71c9630d8a8d47acebfa7dee781c3218882306e",
     "bitmap": "44f80a3a3bf8db35881f17dd71582a0a27a7050263d5f56586961988b070c768",
+}
+FILES_SHA256 = {
+    "stock": "ebe4741e0140c660b9ec355df59c3e715ef976a9bd17385ea4e61d212c058231",
+    "winabs": "491321df6e9271baf9fe40ae3204b5f3f1e871e8e5f28cf2aded84ea23b10524",
 }
 VARIANTS = {"stock": ("stock", "stock"), "reuse": ("reuse", "stock"), "combined": ("reuse", "bitmap")}
 TIMINGS = ("coverage_report_time_s", "coverage_bitmap_read_time_s")
@@ -53,14 +58,66 @@ def apply_delta(git, overlay, target, patch_name, strip):
                    cwd=overlay, input=delta.encode("utf-8"), check=True)
 
 
-def prepare(overlay):
+def realpath_helper():
+    # Runners use -I, so sibling helpers must not depend on sys.path.
+    spec = spec_from_file_location("hobl_realpath_lab", Path(__file__).with_name("hobl_realpath_lab.py"))
+    module = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def prepare_realpath(git, overlay, variant):
+    import marshal
+    import ntpath
+    from types import CodeType
+    realpath = realpath_helper()
+
+    realpath.check_runtime()
+    frozen = ntpath.realpath.__code__
+    source = Path(ntpath.__file__).resolve(strict=True)
+    check_source(source, realpath.SOURCE_SHA256["stock"])
+    root = overlay / "realpath"
+    root.mkdir()
+    (root / "receipts").mkdir()
+    target = root / "ntpath.py"
+    shutil.copyfile(source, target)
+
+    def function_code():
+        module = compile(target.read_bytes(), frozen.co_filename, "exec", dont_inherit=True, optimize=0)
+        code, = (value for value in module.co_consts if isinstance(value, CodeType)
+                 and value.co_name == "realpath" and "_getfinalpathname" in value.co_names)
+        return code
+
+    if (frozen.co_filename != "<frozen ntpath>" or function_code() != frozen
+            or realpath.digest(marshal.dumps(frozen, 2)) != realpath.CODE_SHA256["stock"]):
+        raise RuntimeError("Installed ntpath source does not match the original frozen realpath")
+    if variant == "exact":
+        apply_delta(git, root, target, "ntpath-313-realpath.patch", 2)
+    check_source(target, realpath.SOURCE_SHA256[variant])
+    payload = marshal.dumps(function_code(), 2)
+    if realpath.digest(payload) != realpath.CODE_SHA256[variant]:
+        raise RuntimeError("Prepared realpath code does not match its verified SHA-256")
+    (root / "code.bin").write_bytes(payload)
+    (root / "settings.json").write_text(json.dumps({"variant": variant, "python": sys.executable}), encoding="utf-8")
+    package = overlay / "coverage"
+    shutil.copyfile(Path(__file__).with_name("hobl_realpath_lab.py"), package / "_hobl_realpath_lab.py")
+    with (package / "__init__.py").open("a", encoding="utf-8") as stream:
+        stream.write("\nfrom . import _hobl_realpath_lab\n_hobl_realpath_lab.activate()\n")
+
+
+def prepare(overlay, cov_winabs="off", realpath_variant="off"):
     if overlay.name not in VARIANTS:
         raise ValueError(f"Unknown coverage lab variant: {overlay.name}")
+    if cov_winabs not in ("off", "on") or realpath_variant not in ("off", "stock", "exact"):
+        raise ValueError("Invalid Windows path optimization selection")
+    if (cov_winabs != "off" or realpath_variant != "off") and sys.platform != "win32":
+        raise ValueError("Path optimizations require Windows")
     report, reader = VARIANTS[overlay.name]
     pytest_cov = venv_package("pytest-cov", "pytest_cov", "7.1.0")
     coverage = venv_package("coverage", "coverage", "7.17.2")
     check_source(pytest_cov / "engine.py", ENGINE_SHA256["stock"])
     check_source(coverage / "sqldata.py", SQLDATA_SHA256["stock"])
+    check_source(coverage / "files.py", FILES_SHA256["stock"])
     git = shutil.which("git")
     if not git:
         raise FileNotFoundError("Git is required for the FastAPI coverage experiment")
@@ -73,25 +130,41 @@ def prepare(overlay):
         shutil.copytree(package, overlay / package.name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     engine = overlay / "pytest_cov" / "engine.py"
     sqldata = overlay / "coverage" / "sqldata.py"
+    files = overlay / "coverage" / "files.py"
     if report == "reuse":
         apply_delta(git, overlay, engine, "report-reuse.patch", 2)
     if reader == "bitmap":
         apply_delta(git, overlay, sqldata, "coverage-bitmap.patch", 1)
+    if cov_winabs == "on":
+        apply_delta(git, overlay, files, "coverage-winabs.patch", 1)
     check_source(engine, ENGINE_SHA256[report])
     check_source(sqldata, SQLDATA_SHA256[reader])
+    check_source(files, FILES_SHA256["winabs" if cov_winabs == "on" else "stock"])
+    if realpath_variant != "off":
+        prepare_realpath(git, overlay, realpath_variant)
+    (overlay / "settings.json").write_text(json.dumps(
+        {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant}), encoding="utf-8")
     shutil.copyfile(__file__, overlay / Path(__file__).name)
     (overlay / "source.txt").write_text(str(Path.cwd().resolve()), encoding="utf-8")
     print(f"Prepared {overlay.name} in {overlay} from {pytest_cov} and {coverage}")
 
 
-def identity(overlay):
+def identity(overlay, cov_winabs="off", realpath_variant="off"):
+    settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
+    if settings != {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant}:
+        raise ValueError("Overlay path settings do not match requested variants")
     report, reader = VARIANTS[overlay.name]
     engine = overlay / "pytest_cov" / "engine.py"
     sqldata = overlay / "coverage" / "sqldata.py"
+    files = overlay / "coverage" / "files.py"
+    files_variant = "winabs" if cov_winabs == "on" else "stock"
     return dict(variant=overlay.name, pytest_cov="7.1.0", report_variant=report,
                 engine_sha256=check_source(engine, ENGINE_SHA256[report]), engine_path=str(engine),
                 coverage_py="7.17.2", reader_variant=reader,
                 sqldata_sha256=check_source(sqldata, SQLDATA_SHA256[reader]), sqldata_path=str(sqldata),
+                cov_winabs=cov_winabs, files_variant=files_variant,
+                files_sha256=check_source(files, FILES_SHA256[files_variant]), files_path=str(files),
+                realpath_variant=realpath_variant,
                 python=sys.version.split()[0], python_executable=sys.executable)
 
 
@@ -132,10 +205,22 @@ def timed_report(controller, data_class, receipt, path):
 
 def pytest_sessionstart(session):
     """Receipt from the actual controller, not an independent preflight import."""
-    if hasattr(session.config, "workerinput") or os.environ.get("PYTEST_CURRENT_TEST"):
+    if os.environ.get("PYTEST_CURRENT_TEST"):
         return
     overlay = Path(__file__).resolve().parent
     if session.config.rootpath.resolve() != Path((overlay / "source.txt").read_text(encoding="utf-8")):
+        return
+    settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
+    files = Path(sys.modules["coverage.files"].__file__).resolve(strict=True)
+    if files != overlay / "coverage" / "files.py":
+        raise RuntimeError(f"pytest loaded {files}, not the requested overlay in {overlay}")
+    if settings["realpath_variant"] != "off":
+        experiment = sys.modules.get("coverage._hobl_realpath_lab")
+        if experiment is None:
+            raise RuntimeError("The requested realpath overlay did not activate")
+        experiment.record_pytest(session.config)
+    if hasattr(session.config, "workerinput"):
+        check_source(files, FILES_SHA256["winabs" if settings["cov_winabs"] == "on" else "stock"])
         return
     plugin = session.config.pluginmanager.getplugin("_cov")
     if plugin is None or plugin.cov_controller is None:
@@ -148,7 +233,11 @@ def pytest_sessionstart(session):
     sqldata = Path(data_module.__file__).resolve(strict=True)
     if sqldata != overlay / "coverage" / "sqldata.py":
         raise RuntimeError(f"pytest loaded {sqldata}, not the requested overlay in {overlay}")
-    receipt = identity(overlay)
+    receipt = identity(overlay, **settings)
+    if settings["realpath_variant"] != "off":
+        import marshal
+        import ntpath
+        receipt["realpath_code_sha256"] = hashlib.sha256(marshal.dumps(ntpath.realpath.__code__, 2)).hexdigest()
     path = overlay / "loaded.json"
     with path.open("x", encoding="utf-8") as stream:
         json.dump(receipt, stream)
@@ -156,14 +245,20 @@ def pytest_sessionstart(session):
     controller.summary = timed_report(controller, data_module.CoverageData, receipt, path)
 
 
-def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code):
-    expected = identity(overlay)
+def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, cov_winabs="off", realpath_variant="off"):
+    expected = identity(overlay, cov_winabs, realpath_variant)
     path = overlay / "loaded.json"
     if not path.is_file():
         raise ValueError("The pytest controller did not attest the requested coverage variant; see the test log")
     receipt = json.loads(path.read_text(encoding="utf-8"))
     if any(receipt.get(key) != value for key, value in expected.items()):
         raise ValueError("Controller coverage identity does not match the requested overlay")
+    if realpath_variant != "off":
+        realpath = realpath_helper()
+        verified = realpath.verify(overlay, realpath_variant, workers, expected["files_sha256"])
+        if receipt.get("realpath_code_sha256") != verified["realpath_code_sha256"]:
+            raise ValueError("Controller loaded receipt has mismatched realpath code")
+        receipt.update(verified)
     report, bitmap = (receipt.get(key) for key in TIMINGS)
     valid = (all(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
                  for value in (report, bitmap)) and 0 < bitmap <= report)
@@ -195,7 +290,8 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    commands.add_parser("prepare").add_argument("overlay", type=Path)
+    prep = commands.add_parser("prepare")
+    prep.add_argument("overlay", type=Path)
     result = commands.add_parser("finalize")
     result.add_argument("overlay", type=Path)
     result.add_argument("--metrics", type=Path, required=True)
@@ -204,12 +300,15 @@ if __name__ == "__main__":
     result.add_argument("--workers", required=True)
     result.add_argument("--loop", type=int, required=True)
     result.add_argument("--exit-code", type=int, required=True)
+    for command in (prep, result):
+        command.add_argument("--cov-winabs", choices=("off", "on"), default="off")
+        command.add_argument("--realpath-variant", choices=("off", "stock", "exact"), default="off")
     args = parser.parse_args()
     try:
         if args.action == "prepare":
-            prepare(args.overlay.resolve())
+            prepare(args.overlay.resolve(), args.cov_winabs, args.realpath_variant)
         else:
             finalize(args.overlay.resolve(), args.metrics, args.trials, args.receipt,
-                     args.workers, args.loop, args.exit_code)
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+                     args.workers, args.loop, args.exit_code, args.cov_winabs, args.realpath_variant)
+    except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f" ERROR - Coverage variant: {error}")

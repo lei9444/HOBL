@@ -1,0 +1,28 @@
+Experimental delta against CPython 3.13.17 Lib/ntpath.py (https://github.com/python/cpython).
+Copyright Python Software Foundation and contributors.
+Licensed under PSF-2.0: https://docs.python.org/3.13/license.html
+
+--- a/Lib/ntpath.py
++++ b/Lib/ntpath.py
+@@ -705,8 +705,11 @@
+             # abspath() is used instead of join(cwd, path), because the path
+             # can be relative to another drive (gh-102475).
+             path = abspath(path)
++        verified_path = None
+         try:
+-            path = _getfinalpathname(path)
++            resolved = _getfinalpathname(path)
++            verified_path = path
++            path = resolved
+             initial_winerror = 0
+         except ValueError as ex:
+             # gh-106242: Raised for embedded null characters
+@@ -736,7 +739,7 @@
+             if spath is not None:
+                 # Ensure that the non-prefixed path resolves to the same path
+                 try:
+-                    if _getfinalpathname(spath) == path:
++                    if spath == verified_path or _getfinalpathname(spath) == path:
+                         path = spath
+                 except ValueError:
+                     # Unexpected, as an invalid path should not have gained a

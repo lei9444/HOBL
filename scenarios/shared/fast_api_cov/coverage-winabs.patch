@@ -1,0 +1,138 @@
+Experimental delta against coverage.py 7.17.2 (https://github.com/coveragepy/coveragepy).
+Upstream source: Copyright 2001 Gareth Rees; Copyright 2004-2026 Ned Batchelder.
+Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+Upstream notices: https://github.com/coveragepy/coveragepy/blob/7.17.2/NOTICE.txt
+
+--- a/coverage/files.py
++++ b/coverage/files.py
+@@ -30,6 +30,7 @@
+     """Set the directory that `relative_filename` will be relative to."""
+     global RELATIVE_DIR, CANONICAL_FILENAME_CACHE
+ 
++    _clear_win_abs_caches()
+     # The current directory
+     abs_curdir = abs_file(os.curdir)
+     if not abs_curdir.endswith(os.sep):
+@@ -42,6 +43,7 @@
+     # Cache of results of calling the canonical_filename() method, to
+     # avoid duplicating work.
+     CANONICAL_FILENAME_CACHE = {}
++    _clear_win_abs_caches()
+ 
+ 
+ def relative_directory() -> str:
+@@ -153,9 +155,111 @@
+         return path
+ 
+ 
+-def abs_file(path: str) -> str:
+-    """Return the absolute normalized form of `path`."""
+-    return actual_path(os.path.abspath(os.path.realpath(path)))
++if env.WINDOWS:
++    import stat as _stat
++
++    _REPARSE_ATTR = _stat.FILE_ATTRIBUTE_REPARSE_POINT
++    _RESERVED_DOS_NAMES = frozenset({
++        "con", "prn", "aux", "nul",
++        *(f"com{i}" for i in range(1, 10)),
++        *(f"lpt{i}" for i in range(1, 10)),
++    })
++    _WIN_ABS_CACHE: dict[str, str] = {}
++    # Maps normcase(abs_dir) -> None (seen once) | (canon_dir, scandir_entries) | False (fallback only)
++    _WIN_LEAF_DIR_CACHE: dict[str, tuple[str, dict[str, tuple[str, bool] | None]] | bool | None] = {}
++
++    def _clear_win_abs_caches() -> None:
++        _WIN_ABS_CACHE.clear()
++        _WIN_LEAF_DIR_CACHE.clear()
++
++    def _abs_file_fallback(path: str) -> str:
++        return actual_path(os.path.abspath(os.path.realpath(path)))
++
++    def _build_leaf_dir_entry(head: str) -> tuple[str, dict[str, tuple[str, bool] | None]] | bool:
++        canon_dir = _abs_file_fallback(head)
++        if len(canon_dir) >= 248 or canon_dir.startswith("\\\\"):
++            return False
++        entries: dict[str, tuple[str, bool] | None] = {}
++        try:
++            with os.scandir(canon_dir) as it:
++                for entry in it:
++                    key = os.path.normcase(entry.name)
++                    if key in entries:
++                        entries[key] = None
++                        continue
++                    try:
++                        attrs = entry.stat(follow_symlinks=False).st_file_attributes
++                        is_reparse = bool(attrs & _REPARSE_ATTR)
++                    except OSError:
++                        is_reparse = True
++                    entries[key] = (entry.name, is_reparse)
++        except OSError:
++            return False
++        return (canon_dir, entries)
++
++    def abs_file(path: str) -> str:
++        """Return the absolute normalized form of `path`."""
++        abs_p = os.path.abspath(path)
++        cached = _WIN_ABS_CACHE.get(abs_p)
++        if cached is not None:
++            return cached
++
++        # Keep long paths, UNC, and device/extended prefixes on the stock fallback path.
++        if (
++            len(abs_p) >= 248
++            or len(abs_p) < 3
++            or abs_p[1:3] != ":\\"
++            or not abs_p[0].isascii()
++            or not abs_p[0].isalpha()
++        ):
++            return _abs_file_fallback(path)
++
++        head, tail = os.path.split(abs_p)
++        if (
++            not tail
++            or tail in (".", "..")
++            or tail.endswith((" ", "."))
++            or tail.split(".", 1)[0].lower() in _RESERVED_DOS_NAMES
++        ):
++            res = _abs_file_fallback(path)
++            _WIN_ABS_CACHE[abs_p] = res
++            _WIN_ABS_CACHE[res] = res
++            return res
++
++        head_key = os.path.normcase(head)
++        dir_state = _WIN_LEAF_DIR_CACHE.get(head_key, 0)
++        if dir_state == 0:
++            # First lookup in this directory: use stock path so single-file/temp dirs never pay scandir.
++            res = _abs_file_fallback(path)
++            if os.path.exists(res):
++                _WIN_LEAF_DIR_CACHE[head_key] = None
++                _WIN_ABS_CACHE[abs_p] = res
++                _WIN_ABS_CACHE[res] = res
++            return res
++        if dir_state is None:
++            # Second distinct lookup in this directory: resolve dir once and cache scandir entries.
++            dir_state = _build_leaf_dir_entry(head)
++            _WIN_LEAF_DIR_CACHE[head_key] = dir_state
++
++        if dir_state is not False:
++            canon_dir, entries = dir_state
++            info = entries.get(os.path.normcase(tail))
++            if info is not None and not info[1]:
++                res = os.path.join(canon_dir, info[0])
++                if len(res) < 248:
++                    _WIN_ABS_CACHE[abs_p] = res
++                    _WIN_ABS_CACHE[res] = res
++                    return res
++
++        # Reparse point, missing/new file, 8.3 short name, collision, or non-standard dir -> fallback.
++        return _abs_file_fallback(path)
++else:
++    def _clear_win_abs_caches() -> None:
++        pass
++
++    def abs_file(path: str) -> str:
++        """Return the absolute normalized form of `path`."""
++        return actual_path(os.path.abspath(os.path.realpath(path)))
+ 
+ 
+ def zip_location(filename: str) -> tuple[str, str] | None:

@@ -93,6 +93,7 @@ class TraceLoopTests(unittest.TestCase):
         self.assertEqual(len(runners), 5)
         self.assertTrue(all('-Workers auto' in command and '-TraceConfig' not in command for command in runners))
         self.assertTrue(all('-CovVariant combined' in command for command in runners))
+        self.assertTrue(all('-CovWinabs on -RealpathVariant exact' in command for command in runners))
         s.tearDown()
         self.assertEqual(len(self.commands('-stop')), 1)
         self.assertFalse(s.trace_started)
@@ -309,7 +310,8 @@ class TraceLoopTests(unittest.TestCase):
                     s._upload.reset_mock()
                     s._call.reset_mock()
                     s.setUp()
-                    for name in ('hobl_cov_lab.py', 'report-reuse.patch', 'coverage-bitmap.patch'):
+                    for name in ('hobl_cov_lab.py', 'report-reuse.patch', 'coverage-bitmap.patch',
+                                 'coverage-winabs.patch', 'ntpath-313-realpath.patch', 'hobl_realpath_lab.py'):
                         s._upload.assert_any_call(os.path.join('scenarios', 'shared', 'fast_api_cov', name),
                                                   s.target, check_modified=False)
                     for call in s._upload.call_args_list:
@@ -323,6 +325,28 @@ class TraceLoopTests(unittest.TestCase):
                         self.assertIn(f'-CovVariant {variant}', command)
                         self.assertIn(f'-LoopNum {loop}', command)
                     self.assertEqual(s.prep_version, '12')
+
+    def test_windows_path_switches_override_and_reject_invalid_values(self):
+        s = self.scenario
+        for winabs, realpath in (('off', 'off'), ('on', 'off'), ('off', 'exact'), ('on', 'exact'), ('off', 'stock')):
+            with self.subTest(winabs=winabs, realpath=realpath):
+                self.values.update({('fast_api', 'cov_winabs'): winabs, ('fast_api', 'realpath_variant'): realpath})
+                s._call.reset_mock()
+                s.setUp()
+                s.runTest()
+                for command in self.commands('fast_api_run.ps1'):
+                    self.assertIn(f'-CovWinabs {winabs} -RealpathVariant {realpath}', command)
+        for key in ('cov_winabs', 'realpath_variant'):
+            for value in ('', 'ON', 'invalid', 'off -OtherOption'):
+                with self.subTest(key=key, value=value):
+                    self.values.update({('fast_api', 'cov_winabs'): 'on', ('fast_api', 'realpath_variant'): 'exact',
+                                        ('fast_api', key): value, ('fast_api', 'workload_drive'): 'devdrive'})
+                    s._call.reset_mock()
+                    s._upload.reset_mock()
+                    with self.assertRaisesRegex(ValueError, key):
+                        s.setUp()
+                    s._call.assert_not_called()
+                    s._upload.assert_not_called()
 
     def test_invalid_cov_variant_fails_before_devdrive_or_upload(self):
         self.values['fast_api', 'workload_drive'] = 'devdrive'
