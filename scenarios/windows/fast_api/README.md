@@ -349,6 +349,19 @@ and `on` with other options fixed. Receipts add `cov_sqlite_keepopen`,
 Both stock/bitmap reader combinations have independently checked hashes.
 Mac helper default remains `off`; no re-prep or installed-package changes.
 
+### Windows parallel xdist startup
+
+`fast_api:xdist_parallel_start=on` (default) overlaps direct local worker process
+startup/bootstrap. Worker IDs, gateway registration, rsync and pytest hooks stay
+deterministic on the main thread. Single-worker, remote, `via` and `chdir` specs
+retain sequential setup; failed bootstrap cleans up its own and successful
+peer processes before propagating the error. Compare `off` and `on` with the
+same worker count and other settings. This copies pinned pytest-xdist 3.8.0
+into the private overlay only when enabled and attests the controller's actual
+`workermanage.py`. Trials include `xdist_parallel_start`,
+`xdist_workermanage_variant`, `xdist_workermanage_sha256`, and
+`xdist_workermanage_path`. Mac helper default is `off`; no re-prep is needed.
+
 ## Notes
 
 - Both platforms now use Python 3.13.17. Updating the host triggers one normal

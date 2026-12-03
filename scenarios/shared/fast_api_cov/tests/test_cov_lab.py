@@ -228,6 +228,32 @@ print("SQLITE_HANDLES_PASS")
                     baseline = snapshot if baseline is None else baseline
                     self.assertEqual(snapshot, baseline)
 
+    def test_xdist_parallel_start_fallback_order_and_error_cleanup(self):
+        overlay = self.make_overlay("combined", "startup-unit", xdist_parallel_start="on")
+        result = subprocess.run([sys.executable, "-B", ROOT / "tests" / "xdist_fixture.py", "-v"],
+                                cwd=self.root, env={**os.environ, "PYTHONPATH": str(overlay)},
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Ran 3 tests", result.stderr)
+
+    def test_xdist_parallel_start_real_workers_and_coverage_parity(self):
+        baseline = None
+        for enabled in ("off", "on"):
+            for workers in ("2", "4"):
+                with self.subTest(parallel=enabled, workers=workers):
+                    options = dict(xdist_parallel_start=enabled, cov_numbits="on", cov_sqlite_keepopen="on")
+                    overlay = self.make_overlay("combined", f"startup-{enabled}-{workers}", isolated_cli=True, **options)
+                    receipt, snapshot = self.small_trial(overlay, workers, **options)
+                    self.assertEqual(receipt["xdist_parallel_start"], enabled)
+                    if enabled == "on":
+                        self.assertEqual(receipt["xdist_workermanage_variant"], "parallel")
+                        self.assertEqual(receipt["xdist_workermanage_path"], str(overlay / "xdist" / "workermanage.py"))
+                        self.assertEqual(receipt["xdist_workermanage_sha256"], lab.WORKERMANAGE_SHA256["parallel"])
+                    else:
+                        self.assertFalse((overlay / "xdist").exists())
+                    baseline = snapshot if baseline is None else baseline
+                    self.assertEqual(snapshot, baseline)
+
     def test_exact_patches_and_native_extension_copy_for_all_variants(self):
         for variant in lab.VARIANTS:
             overlay = self.make_overlay(variant, variant)

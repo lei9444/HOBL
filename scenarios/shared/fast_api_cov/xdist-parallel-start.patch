@@ -1,0 +1,125 @@
+Experimental delta against pytest-xdist 3.8.0 (https://github.com/pytest-dev/pytest-xdist).
+
+The MIT License
+
+Copyright (c) 2010 Holger Krekel and others
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+--- a/xdist/workermanage.py
++++ b/xdist/workermanage.py
+@@ -1,6 +1,7 @@
+ from __future__ import annotations
+ 
+ from collections.abc import Sequence
++from concurrent.futures import ThreadPoolExecutor
+ import enum
+ import fnmatch
+ import os
+@@ -15,6 +16,7 @@
+ import warnings
+ 
+ import execnet
++from execnet import gateway_bootstrap, gateway_io
+ import pytest
+ 
+ from xdist.plugin import _sys_path
+@@ -95,7 +97,81 @@
+     ) -> list[WorkerController]:
+         self.config.hook.pytest_xdist_setupnodes(config=self.config, specs=self.specs)
+         self.trace("setting up nodes")
+-        return [self.setup_node(spec, putevent) for spec in self.specs]
++        if len(self.specs) <= 1 or any(
++            not spec.popen or spec.via or spec.chdir for spec in self.specs
++        ):
++            return [self.setup_node(spec, putevent) for spec in self.specs]
++
++        prepared_specs = []
++        for spec in self.specs:
++            if getattr(spec, "execmodel", None) != "main_thread_only":
++                spec = execnet.XSpec(f"execmodel=main_thread_only//{spec}")
++            self.group.allocate_id(spec)
++            prepared_specs.append(spec)
++
++        def spawn(spec: execnet.XSpec) -> execnet.Gateway:
++            io = gateway_io.create_io(spec, execmodel=self.group.execmodel)
++            gw = None
++            try:
++                gw = gateway_bootstrap.bootstrap(io, spec)
++                gw.spec = spec
++                if spec.nice or spec.env:
++                    channel = gw.remote_exec("""
++                        import os
++                        nice, env = channel.receive()
++                        if nice and hasattr(os, 'nice'):
++                            os.nice(nice)
++                        if env:
++                            os.environ.update(env)
++                    """)
++                    channel.send(((spec.nice and int(spec.nice)) or 0, spec.env))
++                    channel.waitclose()
++                gw._rinfo()
++                return gw
++            except BaseException:
++                io.kill()
++                io.wait()
++                if gw is not None:
++                    gw.join()
++                io.close_read()
++                io.close_write()
++                raise
++
++        futures = []
++        try:
++            with ThreadPoolExecutor(max_workers=len(prepared_specs)) as executor:
++                for spec in prepared_specs:
++                    futures.append(executor.submit(spawn, spec))
++            # Register and run pytest hooks only on the main thread, in spec order.
++            gateways = [future.result() for future in futures]
++            for gw in gateways:
++                self.group._register(gw)
++            nodes = []
++            for gw in gateways:
++                self.config.hook.pytest_xdist_newgateway(gateway=gw)
++                self.rsync_roots(gw)
++                node = WorkerController(self, gw, self.config, putevent)
++                gw.node = node  # type: ignore[attr-defined]
++                node.setup()
++                self.trace("started node %r" % node)
++                nodes.append(node)
++            return nodes
++        except BaseException:
++            # Failed spawn tasks clean up their own IO; reap every successful peer.
++            for future in futures:
++                if future.cancelled() or future.exception() is not None:
++                    continue
++                gw = future.result()
++                if hasattr(gw, "_group"):
++                    gw.exit()
++                gw._io.kill()
++                gw._io.wait()
++                gw.join()
++                gw._io.close_read()
++                gw._io.close_write()
++                if gw in self.group._gateways_to_join:
++                    self.group._gateways_to_join.remove(gw)
++            raise
+ 
+     def setup_node(
+         self,

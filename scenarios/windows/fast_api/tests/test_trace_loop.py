@@ -97,6 +97,7 @@ class TraceLoopTests(unittest.TestCase):
         self.assertTrue(all('-ProactorWakeup iocp' in command for command in runners))
         self.assertTrue(all('-CovNumbits on' in command for command in runners))
         self.assertTrue(all('-CovSqliteKeepopen on' in command for command in runners))
+        self.assertTrue(all('-XdistParallelStart on' in command for command in runners))
         s.tearDown()
         self.assertEqual(len(self.commands('-stop')), 1)
         self.assertFalse(s.trace_started)
@@ -316,7 +317,7 @@ class TraceLoopTests(unittest.TestCase):
                     for name in ('hobl_cov_lab.py', 'report-reuse.patch', 'coverage-bitmap.patch',
                                  'coverage-winabs.patch', 'ntpath-313-realpath.patch', 'hobl_realpath_lab.py',
                                  'proactor-313-iocp-wakeup.patch', 'hobl_proactor_lab.py', 'coverage-numbits.patch',
-                                 'coverage-sqlite-keepopen.patch'):
+                                 'coverage-sqlite-keepopen.patch', 'xdist-parallel-start.patch'):
                         s._upload.assert_any_call(os.path.join('scenarios', 'shared', 'fast_api_cov', name),
                                                   s.target, check_modified=False)
                     for call in s._upload.call_args_list:
@@ -408,6 +409,22 @@ class TraceLoopTests(unittest.TestCase):
             self.scenario._call.reset_mock()
             self.scenario._upload.reset_mock()
             with self.assertRaisesRegex(ValueError, 'cov_sqlite_keepopen'):
+                self.scenario.setUp()
+            self.scenario._call.assert_not_called()
+            self.scenario._upload.assert_not_called()
+
+    def test_parallel_start_switch_validation_and_forwarding(self):
+        for value in ('off', 'on'):
+            self.values['fast_api', 'xdist_parallel_start'] = value
+            self.scenario._call.reset_mock()
+            self.scenario.setUp()
+            self.scenario.runTest()
+            self.assertTrue(all(f'-XdistParallelStart {value}' in command for command in self.commands('fast_api_run.ps1')))
+        for value in ('', 'ON', 'invalid', 'off -OtherOption'):
+            self.values['fast_api', 'xdist_parallel_start'] = value
+            self.scenario._call.reset_mock()
+            self.scenario._upload.reset_mock()
+            with self.assertRaisesRegex(ValueError, 'xdist_parallel_start'):
                 self.scenario.setUp()
             self.scenario._call.assert_not_called()
             self.scenario._upload.assert_not_called()
