@@ -87,7 +87,7 @@ class CoverageOverlayTests(unittest.TestCase):
         from coverage import CoverageData
         data = CoverageData(basename=str(self.root / ".coverage"))
         data.read()
-        snapshot = {Path(file).name: (sorted(data.lines(file)), data.contexts_by_lineno(file))
+        snapshot = {Path(file).name: (sorted(data.lines(file)), {line: sorted(contexts) for line, contexts in data.contexts_by_lineno(file).items()})
                     for file in data.measured_files()}
         data.close(force=True)
         return json.loads(output.read_text()), snapshot
@@ -115,6 +115,118 @@ for a in values:
                                                                        lab.NUMBITS_SHA256[variant]))
             baseline = snapshot if baseline is None else baseline
             self.assertEqual(snapshot, baseline)
+
+    def test_sqlite_reuse_transactions_memory_save_combine_and_atexit(self):
+        overlay = self.make_overlay("combined", "sqlite-handles", cov_sqlite_keepopen="on")
+        code = r'''
+import atexit, os, sqlite3
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from coverage.sqlitedb import SqliteDb, _OPEN_DBS
+from coverage import CoverageData
+from coverage.data import combine_parallel_data
+from coverage.exceptions import DataError
+debug = SimpleNamespace(should=lambda _: False, write=lambda _: None)
+db = SqliteDb("raw.db", debug)
+with db:
+    db.execute_void("CREATE TABLE t (value)")
+    db.execute_void("pragma journal_mode=delete")
+    db.execute_void("INSERT INTO t VALUES (1)")
+connection = db.con
+with patch.object(db, "_connect", wraps=db._connect) as connect:
+    with db:
+        assert db.con is connection
+        with db:
+            assert db.con is connection
+        with db.execute("SELECT value FROM t") as cur:
+            assert cur.fetchall() == [(1,)]
+    assert connect.call_count == 1
+with sqlite3.connect("raw.db") as external:
+    assert external.execute("SELECT value FROM t").fetchall() == [(1,)]
+try:
+    with db:
+        db.execute_void("INSERT INTO t VALUES (2)")
+        raise ValueError("rollback")
+except ValueError:
+    pass
+assert db.con is None and db not in _OPEN_DBS
+with sqlite3.connect("raw.db") as external:
+    assert external.execute("SELECT value FROM t").fetchall() == [(1,)]
+memory = SqliteDb(":memory:", debug, no_disk=True)
+with memory:
+    memory.execute_void("CREATE TABLE t (value)")
+memory.close()
+assert memory.con is not None
+memory.close(force=True)
+assert memory.con is None
+data = CoverageData(basename="saved")
+data.set_context("one")
+data.add_lines({"subject.py": {1, 2}})
+data.write()
+assert not data._dbs
+os.rename("saved", "saved-moved")
+source = CoverageData(basename="saved-moved")
+source.read()
+target = CoverageData(basename="merged")
+target.update(source)
+assert not source._dbs
+Path("saved-moved").unlink()
+target.write()
+os.rename("merged", "merged-moved")
+# A merge error still releases the input handle.
+source = CoverageData(basename="source")
+source.add_lines({"subject.py": {1}})
+source.write()
+target = CoverageData(basename="target")
+with patch.object(source, "_connect", side_effect=DataError("read failure")):
+    try:
+        target.update(source)
+    except DataError:
+        pass
+assert not source._dbs
+Path("source").unlink()
+for i in range(2):
+    worker = CoverageData(basename=".coverage", suffix=f"worker{i}")
+    worker.set_context(f"worker{i}")
+    worker.add_lines({"subject.py": {i + 1}})
+    worker.write()
+merged = CoverageData(basename=".coverage")
+combine_parallel_data(merged)
+assert not list(Path(".").glob(".coverage.*"))
+assert set(merged.lines("subject.py")) == {1, 2}
+merged.write()
+os.rename(".coverage", "combined-moved")
+with db:
+    pass
+assert db.con is not None and db in _OPEN_DBS
+atexit._run_exitfuncs()
+assert db.con is None and not _OPEN_DBS
+print("SQLITE_HANDLES_PASS")
+'''
+        result = subprocess.run([sys.executable, "-B", "-c", code], cwd=self.root,
+                                env={**os.environ, "PYTHONPATH": str(overlay)}, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("SQLITE_HANDLES_PASS", result.stdout)
+
+    def test_sqlite_four_source_combinations_and_parallel_coverage_parity(self):
+        baseline = None
+        for variant in ("stock", "combined"):
+            for enabled in ("off", "on"):
+                with self.subTest(variant=variant, keepopen=enabled):
+                    options = dict(cov_sqlite_keepopen=enabled, cov_numbits="on")
+                    overlay = self.make_overlay(variant, variant + enabled, isolated_cli=True, **options)
+                    receipt, snapshot = self.small_trial(overlay, **options)
+                    kind = "keepopen" if enabled == "on" else "stock"
+                    self.assertEqual(receipt["sqlitedb_variant"], kind)
+                    self.assertEqual(receipt["sqlitedb_path"], str(overlay / "coverage" / "sqlitedb.py"))
+                    self.assertEqual(receipt["sqlitedb_sha256"], lab.check_source(
+                        overlay / "coverage" / "sqlitedb.py", lab.SQLITEDB_SHA256[kind]))
+                    key = lab.VARIANTS[variant][1] + ("+keepopen" if enabled == "on" else "")
+                    lab.check_source(overlay / "coverage" / "sqldata.py", lab.SQLDATA_SHA256[key])
+                    self.assertFalse(list(self.root.glob(".coverage.*")), "Worker data files not deleted after combine")
+                    baseline = snapshot if baseline is None else baseline
+                    self.assertEqual(snapshot, baseline)
 
     def test_exact_patches_and_native_extension_copy_for_all_variants(self):
         for variant in lab.VARIANTS:
@@ -191,7 +303,7 @@ for a in values:
                     from coverage import CoverageData
                     data = CoverageData(basename=str(self.root / ".coverage"))
                     data.read()
-                    snapshot = {Path(file).name: (sorted(data.lines(file)), data.contexts_by_lineno(file))
+                    snapshot = {Path(file).name: (sorted(data.lines(file)), {line: sorted(contexts) for line, contexts in data.contexts_by_lineno(file).items()})
                                 for file in data.measured_files()}
                     self.assertTrue(any("test_yes" in str(item) for item in snapshot.values()))
                     if baseline is None:
@@ -359,7 +471,7 @@ print("EARLY_TWO_MODULES_PASS")
                     from coverage import CoverageData
                     data = CoverageData(basename=str(self.root / ".coverage"))
                     data.read()
-                    snapshot = {Path(file).name: (sorted(data.lines(file)), data.contexts_by_lineno(file))
+                    snapshot = {Path(file).name: (sorted(data.lines(file)), {line: sorted(contexts) for line, contexts in data.contexts_by_lineno(file).items()})
                                 for file in data.measured_files()}
                     baseline = snapshot if baseline is None else baseline
                     self.assertEqual(snapshot, baseline)
@@ -535,7 +647,7 @@ print("EARLY_TWO_MODULES_PASS")
                     from coverage import CoverageData
                     data = CoverageData(basename=str(self.root / ".coverage"))
                     data.read()
-                    snapshot = {Path(file).name: (sorted(data.lines(file)), data.contexts_by_lineno(file))
+                    snapshot = {Path(file).name: (sorted(data.lines(file)), {line: sorted(contexts) for line, contexts in data.contexts_by_lineno(file).items()})
                                 for file in data.measured_files()}
                     if baseline is None:
                         baseline = snapshot

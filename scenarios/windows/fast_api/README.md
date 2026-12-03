@@ -337,6 +337,18 @@ Trials add `cov_numbits`, `numbits_variant`, `numbits_sha256`, and `numbits_path
 Mac calls default this helper option to `off`; no Mac files or prep versions
 change and no installed packages are edited.
 
+### Windows SQLite connection reuse
+
+`fast_api:cov_sqlite_keepopen=on` (default) retains coverage database connections
+across successful context-manager exits while preserving transaction commit/
+rollback. Errors close disk connections; save, combine inputs, reset and process
+exit release handles so Windows can rename/delete coverage files. In-memory
+databases retain their existing lifetime. Compare `fast_api:cov_sqlite_keepopen=off`
+and `on` with other options fixed. Receipts add `cov_sqlite_keepopen`,
+`sqlitedb_variant`, `sqlitedb_sha256`, `sqlitedb_path` and `sqldata_variant`.
+Both stock/bitmap reader combinations have independently checked hashes.
+Mac helper default remains `off`; no re-prep or installed-package changes.
+
 ## Notes
 
 - Both platforms now use Python 3.13.17. Updating the host triggers one normal

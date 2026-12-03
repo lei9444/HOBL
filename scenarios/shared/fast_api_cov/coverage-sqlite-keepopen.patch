@@ -1,0 +1,114 @@
+Experimental delta against coverage.py 7.17.2 (https://github.com/coveragepy/coveragepy).
+Upstream source: Copyright 2001 Gareth Rees; Copyright 2004-2026 Ned Batchelder.
+Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+Upstream notices: https://github.com/coveragepy/coveragepy/blob/7.17.2/NOTICE.txt
+
+--- a/coverage/sqlitedb.py
++++ b/coverage/sqlitedb.py
+@@ -7,11 +7,13 @@
+ 
+ from __future__ import annotations
+ 
++import atexit
+ import contextlib
+ import os
+ import pathlib
+ import re
+ import sqlite3
++import weakref
+ from collections.abc import Iterable, Iterator
+ from typing import Any, Never, cast
+ 
+@@ -19,6 +21,16 @@
+ from coverage.exceptions import DataError
+ from coverage.types import TDebugCtl
+ 
++_OPEN_DBS: weakref.WeakSet[SqliteDb] = weakref.WeakSet()
++
++
++def _close_open_dbs() -> None:
++    for db in list(_OPEN_DBS):
++        db.close(force=True)
++
++
++atexit.register(_close_open_dbs)
++
+ 
+ def read_only_uri(filename: str) -> str:
+     """Make a URI to open `filename` read-only.
+@@ -121,6 +133,7 @@
+         except sqlite3.Error as exc:
+             self._raise_data_error(f"Couldn't use data file {self.filename!r}", exc)
+ 
++        _OPEN_DBS.add(self)
+         if self.debug.should("sql"):
+             self.debug.write(f"Connected to {self.filename!r} as {self.con!r}")
+ 
+@@ -151,6 +164,7 @@
+                     self.debug.write(f"Closing {self.con!r} on {self.filename!r}")
+                 self.con.close()
+                 self.con = None
++                _OPEN_DBS.discard(self)
+ 
+     def __enter__(self) -> SqliteDb:
+         if self.nest == 0:
+@@ -165,8 +179,11 @@
+         if self.nest == 0:
+             try:
+                 assert self.con is not None
+-                self.con.__exit__(exc_type, exc_value, traceback)
+-                self.close()
++                try:
++                    self.con.__exit__(exc_type, exc_value, traceback)
++                finally:
++                    if exc_type is not None:
++                        self.close()
+             except Exception as exc:
+                 if self.debug.should("sql"):
+                     self.debug.write(f"EXCEPTION from __exit__: {exc_one_line(exc)}")
+--- a/coverage/sqldata.py
++++ b/coverage/sqldata.py
+@@ -770,13 +770,7 @@
+ 
+         # Force the database we're writing to to exist before we start nesting contexts.
+         self._start_using()
+-        other_data.read()
+-
+-        # Ensure other_data has a properly initialized database
+-        with other_data._connect():
+-            pass
+-
+-        with self._connect() as con:
++        with other_data._read_for_update(), self._connect() as con:
+             assert con.con is not None
+             # Use a deferred transaction, not IMMEDIATE: BEGIN IMMEDIATE asks for
+             # a write lock on every attached database, and SQLite before 3.34.0
+@@ -937,6 +931,19 @@
+             self._reset()
+             self.read()
+ 
++    @contextlib.contextmanager
++    def _read_for_update(self) -> Iterator[None]:
++        """Release combine inputs even if reading or merging fails."""
++        try:
++            self.read()
++            # Ensure the source has a properly initialized database.
++            with self._connect():
++                pass
++            yield
++        finally:
++            if not self._no_disk:
++                self.close()
++
+     def erase(self, parallel: bool = False) -> None:
+         """Erase the data in this object.
+ 
+@@ -998,6 +1005,8 @@
+             self._wrote_hash = True
+         else:
+             self._debug_dataio("Writing (no-op) data file", self._filename)
++            if not self._no_disk:
++                self.close()
+ 
+     def _start_using(self) -> None:
+         """Call this before using the database at all."""

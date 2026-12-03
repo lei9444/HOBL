@@ -25,6 +25,12 @@ ENGINE_SHA256 = {
 SQLDATA_SHA256 = {
     "stock": "fd84fbd228966e363a0b0771c71c9630d8a8d47acebfa7dee781c3218882306e",
     "bitmap": "44f80a3a3bf8db35881f17dd71582a0a27a7050263d5f56586961988b070c768",
+    "stock+keepopen": "b7de42b2c03e15258cf047839195ffde7e56f64e1f86ee20b17f89a8be83767e",
+    "bitmap+keepopen": "84f3580e501918465a69c59dd9a531dc24d2544fb61400f4bab1b42c908f13c7",
+}
+SQLITEDB_SHA256 = {
+    "stock": "a923cc0fedcd49e4ec13ab2560d4e7734003f6d916fc421d1ec316f6ea214038",
+    "keepopen": "81d803a46bf313f94115327f85c7add1d05d70de0cdb7f9ff955a281f055535d",
 }
 FILES_SHA256 = {
     "stock": "ebe4741e0140c660b9ec355df59c3e715ef976a9bd17385ea4e61d212c058231",
@@ -134,11 +140,13 @@ def prepare_proactor(git, overlay):
         encoding="utf-8")
 
 
-def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="off", cov_numbits="off"):
+def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="off", cov_numbits="off",
+            cov_sqlite_keepopen="off"):
     if overlay.name not in VARIANTS:
         raise ValueError(f"Unknown coverage lab variant: {overlay.name}")
     if (cov_winabs not in ("off", "on") or realpath_variant not in ("off", "stock", "exact")
-            or proactor_wakeup not in ("off", "iocp") or cov_numbits not in ("off", "on")):
+            or proactor_wakeup not in ("off", "iocp") or cov_numbits not in ("off", "on")
+            or cov_sqlite_keepopen not in ("off", "on")):
         raise ValueError("Invalid Windows path optimization selection")
     if (cov_winabs != "off" or realpath_variant != "off" or proactor_wakeup != "off") and sys.platform != "win32":
         raise ValueError("Path optimizations require Windows")
@@ -149,6 +157,7 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
     check_source(coverage / "sqldata.py", SQLDATA_SHA256["stock"])
     check_source(coverage / "files.py", FILES_SHA256["stock"])
     check_source(coverage / "numbits.py", NUMBITS_SHA256["stock"])
+    check_source(coverage / "sqlitedb.py", SQLITEDB_SHA256["stock"])
     git = shutil.which("git")
     if not git:
         raise FileNotFoundError("Git is required for the FastAPI coverage experiment")
@@ -163,6 +172,7 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
     sqldata = overlay / "coverage" / "sqldata.py"
     files = overlay / "coverage" / "files.py"
     numbits = overlay / "coverage" / "numbits.py"
+    sqlitedb = overlay / "coverage" / "sqlitedb.py"
     if report == "reuse":
         apply_delta(git, overlay, engine, "report-reuse.patch", 2)
     if reader == "bitmap":
@@ -171,8 +181,12 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
         apply_delta(git, overlay, files, "coverage-winabs.patch", 1)
     if cov_numbits == "on":
         apply_delta(git, overlay, numbits, "coverage-numbits.patch", 1)
+    if cov_sqlite_keepopen == "on":
+        sqldata.write_bytes(sqldata.read_bytes().replace(b"\r\n", b"\n"))
+        apply_delta(git, overlay, sqlitedb, "coverage-sqlite-keepopen.patch", 1)
     check_source(engine, ENGINE_SHA256[report])
-    check_source(sqldata, SQLDATA_SHA256[reader])
+    check_source(sqldata, SQLDATA_SHA256[reader + ("+keepopen" if cov_sqlite_keepopen == "on" else "")])
+    check_source(sqlitedb, SQLITEDB_SHA256["keepopen" if cov_sqlite_keepopen == "on" else "stock"])
     check_source(files, FILES_SHA256["winabs" if cov_winabs == "on" else "stock"])
     check_source(numbits, NUMBITS_SHA256["int_or" if cov_numbits == "on" else "stock"])
     if realpath_variant != "off":
@@ -181,16 +195,17 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
         prepare_proactor(git, overlay)
     (overlay / "settings.json").write_text(json.dumps(
         {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup,
-         "cov_numbits": cov_numbits}), encoding="utf-8")
+         "cov_numbits": cov_numbits, "cov_sqlite_keepopen": cov_sqlite_keepopen}), encoding="utf-8")
     shutil.copyfile(__file__, overlay / Path(__file__).name)
     (overlay / "source.txt").write_text(str(Path.cwd().resolve()), encoding="utf-8")
     print(f"Prepared {overlay.name} in {overlay} from {pytest_cov} and {coverage}")
 
 
-def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="off", cov_numbits="off"):
+def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="off", cov_numbits="off",
+             cov_sqlite_keepopen="off"):
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
     if settings != {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup,
-                    "cov_numbits": cov_numbits}:
+                    "cov_numbits": cov_numbits, "cov_sqlite_keepopen": cov_sqlite_keepopen}:
         raise ValueError("Overlay path settings do not match requested variants")
     report, reader = VARIANTS[overlay.name]
     engine = overlay / "pytest_cov" / "engine.py"
@@ -199,10 +214,16 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
     files_variant = "winabs" if cov_winabs == "on" else "stock"
     numbits = overlay / "coverage" / "numbits.py"
     numbits_variant = "int_or" if cov_numbits == "on" else "stock"
+    sqldata_variant = reader + ("+keepopen" if cov_sqlite_keepopen == "on" else "")
+    sqlitedb = overlay / "coverage" / "sqlitedb.py"
+    sqlitedb_variant = "keepopen" if cov_sqlite_keepopen == "on" else "stock"
     return dict(variant=overlay.name, pytest_cov="7.1.0", report_variant=report,
                 engine_sha256=check_source(engine, ENGINE_SHA256[report]), engine_path=str(engine),
                 coverage_py="7.17.2", reader_variant=reader,
-                sqldata_sha256=check_source(sqldata, SQLDATA_SHA256[reader]), sqldata_path=str(sqldata),
+                sqldata_sha256=check_source(sqldata, SQLDATA_SHA256[sqldata_variant]), sqldata_path=str(sqldata),
+                sqldata_variant=sqldata_variant, cov_sqlite_keepopen=cov_sqlite_keepopen,
+                sqlitedb_variant=sqlitedb_variant, sqlitedb_sha256=check_source(sqlitedb, SQLITEDB_SHA256[sqlitedb_variant]),
+                sqlitedb_path=str(sqlitedb),
                 cov_winabs=cov_winabs, files_variant=files_variant,
                 files_sha256=check_source(files, FILES_SHA256[files_variant]), files_path=str(files),
                 realpath_variant=realpath_variant, proactor_wakeup=proactor_wakeup,
@@ -258,6 +279,14 @@ def pytest_sessionstart(session):
     if numbits != overlay / "coverage" / "numbits.py":
         raise RuntimeError(f"pytest loaded {numbits}, not the requested overlay in {overlay}")
     check_source(numbits, NUMBITS_SHA256["int_or" if settings["cov_numbits"] == "on" else "stock"])
+    for module_name, hashes, variant in (
+        ("sqlitedb", SQLITEDB_SHA256, "keepopen" if settings["cov_sqlite_keepopen"] == "on" else "stock"),
+        ("sqldata", SQLDATA_SHA256, VARIANTS[overlay.name][1] + ("+keepopen" if settings["cov_sqlite_keepopen"] == "on" else "")),
+    ):
+        module_path = Path(sys.modules["coverage." + module_name].__file__).resolve(strict=True)
+        if module_path != overlay / "coverage" / (module_name + ".py"):
+            raise RuntimeError(f"pytest loaded {module_path}, not the requested overlay in {overlay}")
+        check_source(module_path, hashes[variant])
     if settings["proactor_wakeup"] != "off":
         proactor = sys.modules.get("_hobl_proactor_lab")
         if proactor is None:
@@ -298,8 +327,8 @@ def pytest_sessionstart(session):
 
 
 def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, cov_winabs="off", realpath_variant="off",
-             proactor_wakeup="off", cov_numbits="off"):
-    expected = identity(overlay, cov_winabs, realpath_variant, proactor_wakeup, cov_numbits)
+             proactor_wakeup="off", cov_numbits="off", cov_sqlite_keepopen="off"):
+    expected = identity(overlay, cov_winabs, realpath_variant, proactor_wakeup, cov_numbits, cov_sqlite_keepopen)
     path = overlay / "loaded.json"
     if not path.is_file():
         raise ValueError("The pytest controller did not attest the requested coverage variant; see the test log")
@@ -370,13 +399,15 @@ if __name__ == "__main__":
         command.add_argument("--realpath-variant", choices=("off", "stock", "exact"), default="off")
         command.add_argument("--proactor-wakeup", choices=("off", "iocp"), default="off")
         command.add_argument("--cov-numbits", choices=("off", "on"), default="off")
+        command.add_argument("--cov-sqlite-keepopen", choices=("off", "on"), default="off")
     args = parser.parse_args()
     try:
         if args.action == "prepare":
-            prepare(args.overlay.resolve(), args.cov_winabs, args.realpath_variant, args.proactor_wakeup, args.cov_numbits)
+            prepare(args.overlay.resolve(), args.cov_winabs, args.realpath_variant, args.proactor_wakeup, args.cov_numbits,
+                    args.cov_sqlite_keepopen)
         else:
             finalize(args.overlay.resolve(), args.metrics, args.trials, args.receipt,
                      args.workers, args.loop, args.exit_code, args.cov_winabs, args.realpath_variant, args.proactor_wakeup,
-                     args.cov_numbits)
+                     args.cov_numbits, args.cov_sqlite_keepopen)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f" ERROR - Coverage variant: {error}")
