@@ -36,6 +36,12 @@ SQLITEDB_SHA256 = {
 WORKERMANAGE_SHA256 = {
     "stock": "efbca7d514fb94bd16ef566862a435dc7a541cb1ffd1d3826fc0cf2026fca3de",
     "parallel": "a7060165eb67677450ec1cadf5315f23dcf434054ec6bf6344e3c776a2a87711",
+    "early_exit": "a3bca52422d8794ad39c433b711f531226ad93d9cac8653c6e01c0c00a87bf6e",
+    "parallel+early_exit": "abd8e376f0895b6a7f9d6590e2651bbe7ebfe60fb388fe5dbf7eecd3b6b21712",
+}
+DSESSION_SHA256 = {
+    "stock": "1b78c9e7efe0a1884048e075608fffac56c2c8c5a8e3f9e6a96d9f5137bb387e",
+    "early_exit": "f66efd77c53103887b10c2193c62397ce20475ae65198a37a370a9c788734414",
 }
 FILES_SHA256 = {
     "stock": "ebe4741e0140c660b9ec355df59c3e715ef976a9bd17385ea4e61d212c058231",
@@ -145,13 +151,19 @@ def prepare_proactor(git, overlay):
         encoding="utf-8")
 
 
+def xdist_manager_variant(parallel, early_exit):
+    parts = (["parallel"] if parallel == "on" else []) + (["early_exit"] if early_exit == "on" else [])
+    return "+".join(parts) or "stock"
+
+
 def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="off", cov_numbits="off",
-            cov_sqlite_keepopen="off", xdist_parallel_start="off"):
+            cov_sqlite_keepopen="off", xdist_parallel_start="off", xdist_early_exit="off"):
     if overlay.name not in VARIANTS:
         raise ValueError(f"Unknown coverage lab variant: {overlay.name}")
     if (cov_winabs not in ("off", "on") or realpath_variant not in ("off", "stock", "exact")
             or proactor_wakeup not in ("off", "iocp") or cov_numbits not in ("off", "on")
-            or cov_sqlite_keepopen not in ("off", "on") or xdist_parallel_start not in ("off", "on")):
+            or cov_sqlite_keepopen not in ("off", "on") or xdist_parallel_start not in ("off", "on")
+            or xdist_early_exit not in ("off", "on")):
         raise ValueError("Invalid Windows path optimization selection")
     if (cov_winabs != "off" or realpath_variant != "off" or proactor_wakeup != "off") and sys.platform != "win32":
         raise ValueError("Path optimizations require Windows")
@@ -173,13 +185,20 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
     overlay.mkdir()  # Never reuse compiled bytecode or an earlier run's receipt.
     for package in (pytest_cov, coverage):
         shutil.copytree(package, overlay / package.name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    if xdist_parallel_start == "on":
+    if xdist_parallel_start == "on" or xdist_early_exit == "on":
         xdist = venv_package("pytest-xdist", "xdist", "3.8.0")
         check_source(xdist / "workermanage.py", WORKERMANAGE_SHA256["stock"])
+        check_source(xdist / "dsession.py", DSESSION_SHA256["stock"])
         shutil.copytree(xdist, overlay / "xdist", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         manager = overlay / "xdist" / "workermanage.py"
-        apply_delta(git, overlay, manager, "xdist-parallel-start.patch", 1)
-        check_source(manager, WORKERMANAGE_SHA256["parallel"])
+        dsession = overlay / "xdist" / "dsession.py"
+        manager.write_bytes(manager.read_bytes().replace(b"\r\n", b"\n"))
+        if xdist_parallel_start == "on":
+            apply_delta(git, overlay, manager, "xdist-parallel-start.patch", 1)
+        if xdist_early_exit == "on":
+            apply_delta(git, overlay, dsession, "xdist-early-exit.patch", 1)
+        check_source(manager, WORKERMANAGE_SHA256[xdist_manager_variant(xdist_parallel_start, xdist_early_exit)])
+        check_source(dsession, DSESSION_SHA256["early_exit" if xdist_early_exit == "on" else "stock"])
     engine = overlay / "pytest_cov" / "engine.py"
     sqldata = overlay / "coverage" / "sqldata.py"
     files = overlay / "coverage" / "files.py"
@@ -208,18 +227,18 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
     (overlay / "settings.json").write_text(json.dumps(
         {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup,
          "cov_numbits": cov_numbits, "cov_sqlite_keepopen": cov_sqlite_keepopen,
-         "xdist_parallel_start": xdist_parallel_start}), encoding="utf-8")
+         "xdist_parallel_start": xdist_parallel_start, "xdist_early_exit": xdist_early_exit}), encoding="utf-8")
     shutil.copyfile(__file__, overlay / Path(__file__).name)
     (overlay / "source.txt").write_text(str(Path.cwd().resolve()), encoding="utf-8")
     print(f"Prepared {overlay.name} in {overlay} from {pytest_cov} and {coverage}")
 
 
 def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="off", cov_numbits="off",
-             cov_sqlite_keepopen="off", xdist_parallel_start="off"):
+             cov_sqlite_keepopen="off", xdist_parallel_start="off", xdist_early_exit="off"):
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
     if settings != {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup,
                     "cov_numbits": cov_numbits, "cov_sqlite_keepopen": cov_sqlite_keepopen,
-                    "xdist_parallel_start": xdist_parallel_start}:
+                    "xdist_parallel_start": xdist_parallel_start, "xdist_early_exit": xdist_early_exit}:
         raise ValueError("Overlay path settings do not match requested variants")
     report, reader = VARIANTS[overlay.name]
     engine = overlay / "pytest_cov" / "engine.py"
@@ -244,11 +263,16 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
                 cov_numbits=cov_numbits, numbits_variant=numbits_variant,
                 numbits_sha256=check_source(numbits, NUMBITS_SHA256[numbits_variant]), numbits_path=str(numbits),
                 python=sys.version.split()[0], python_executable=sys.executable,
-                xdist_parallel_start=xdist_parallel_start)
-    if xdist_parallel_start == "on":
+                xdist_parallel_start=xdist_parallel_start, xdist_early_exit=xdist_early_exit)
+    if xdist_parallel_start == "on" or xdist_early_exit == "on":
         manager = overlay / "xdist" / "workermanage.py"
-        result.update(xdist_workermanage_variant="parallel", xdist_workermanage_path=str(manager),
-                      xdist_workermanage_sha256=check_source(manager, WORKERMANAGE_SHA256["parallel"]))
+        kind = xdist_manager_variant(xdist_parallel_start, xdist_early_exit)
+        dsession = overlay / "xdist" / "dsession.py"
+        dsession_kind = "early_exit" if xdist_early_exit == "on" else "stock"
+        result.update(xdist_workermanage_variant=kind, xdist_workermanage_path=str(manager),
+                      xdist_workermanage_sha256=check_source(manager, WORKERMANAGE_SHA256[kind]),
+                      xdist_dsession_variant=dsession_kind, xdist_dsession_path=str(dsession),
+                      xdist_dsession_sha256=check_source(dsession, DSESSION_SHA256[dsession_kind]))
     return result
 
 
@@ -323,11 +347,15 @@ def pytest_sessionstart(session):
     if hasattr(session.config, "workerinput"):
         check_source(files, FILES_SHA256["winabs" if settings["cov_winabs"] == "on" else "stock"])
         return
-    if settings["xdist_parallel_start"] == "on":
-        manager = Path(import_module("xdist.workermanage").__file__).resolve(strict=True)
-        if manager != overlay / "xdist" / "workermanage.py":
-            raise RuntimeError(f"pytest loaded {manager}, not the requested xdist overlay")
-        check_source(manager, WORKERMANAGE_SHA256["parallel"])
+    if settings["xdist_parallel_start"] == "on" or settings["xdist_early_exit"] == "on":
+        for module_name, hashes, kind in (
+            ("workermanage", WORKERMANAGE_SHA256, xdist_manager_variant(settings["xdist_parallel_start"], settings["xdist_early_exit"])),
+            ("dsession", DSESSION_SHA256, "early_exit" if settings["xdist_early_exit"] == "on" else "stock"),
+        ):
+            module_path = Path(import_module("xdist." + module_name).__file__).resolve(strict=True)
+            if module_path != overlay / "xdist" / (module_name + ".py"):
+                raise RuntimeError(f"pytest loaded {module_path}, not the requested xdist overlay")
+            check_source(module_path, hashes[kind])
     plugin = session.config.pluginmanager.getplugin("_cov")
     if plugin is None or plugin.cov_controller is None:
         raise RuntimeError("The coverage variant requires an active pytest-cov controller")
@@ -352,9 +380,9 @@ def pytest_sessionstart(session):
 
 
 def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, cov_winabs="off", realpath_variant="off",
-             proactor_wakeup="off", cov_numbits="off", cov_sqlite_keepopen="off", xdist_parallel_start="off"):
+             proactor_wakeup="off", cov_numbits="off", cov_sqlite_keepopen="off", xdist_parallel_start="off", xdist_early_exit="off"):
     expected = identity(overlay, cov_winabs, realpath_variant, proactor_wakeup, cov_numbits, cov_sqlite_keepopen,
-                        xdist_parallel_start)
+                        xdist_parallel_start, xdist_early_exit)
     path = overlay / "loaded.json"
     if not path.is_file():
         raise ValueError("The pytest controller did not attest the requested coverage variant; see the test log")
@@ -427,14 +455,15 @@ if __name__ == "__main__":
         command.add_argument("--cov-numbits", choices=("off", "on"), default="off")
         command.add_argument("--cov-sqlite-keepopen", choices=("off", "on"), default="off")
         command.add_argument("--xdist-parallel-start", choices=("off", "on"), default="off")
+        command.add_argument("--xdist-early-exit", choices=("off", "on"), default="off")
     args = parser.parse_args()
     try:
         if args.action == "prepare":
             prepare(args.overlay.resolve(), args.cov_winabs, args.realpath_variant, args.proactor_wakeup, args.cov_numbits,
-                    args.cov_sqlite_keepopen, args.xdist_parallel_start)
+                    args.cov_sqlite_keepopen, args.xdist_parallel_start, args.xdist_early_exit)
         else:
             finalize(args.overlay.resolve(), args.metrics, args.trials, args.receipt,
                      args.workers, args.loop, args.exit_code, args.cov_winabs, args.realpath_variant, args.proactor_wakeup,
-                     args.cov_numbits, args.cov_sqlite_keepopen, args.xdist_parallel_start)
+                     args.cov_numbits, args.cov_sqlite_keepopen, args.xdist_parallel_start, args.xdist_early_exit)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f" ERROR - Coverage variant: {error}")

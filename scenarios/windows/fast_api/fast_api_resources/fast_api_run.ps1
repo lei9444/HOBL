@@ -16,6 +16,7 @@ param(
     [ValidateSet('off', 'on')][string]$CovNumbits = "on",
     [ValidateSet('off', 'on')][string]$CovSqliteKeepopen = "on",
     [ValidateSet('off', 'on')][string]$XdistParallelStart = "on",
+    [ValidateSet('off', 'on')][string]$XdistEarlyExit = "on",
     [ValidateRange(1, 2147483647)][int]$LoopNum = 1
 )
 # Require PowerShell > 7
@@ -389,7 +390,7 @@ try {
     & $venvPython -I -B $coverageHelper prepare $overlay --cov-winabs $CovWinabs.ToLowerInvariant() `
         --realpath-variant $RealpathVariant.ToLowerInvariant() --proactor-wakeup $ProactorWakeup.ToLowerInvariant() `
         --cov-numbits $CovNumbits.ToLowerInvariant() --cov-sqlite-keepopen $CovSqliteKeepopen.ToLowerInvariant() `
-        --xdist-parallel-start $XdistParallelStart.ToLowerInvariant() 2>&1 | log
+        --xdist-parallel-start $XdistParallelStart.ToLowerInvariant() --xdist-early-exit $XdistEarlyExit.ToLowerInvariant() 2>&1 | log
     if ($LASTEXITCODE -ne 0) { throw " ERROR - Could not prepare coverage variant '$CovVariant'; refusing to run." }
     "Building FastAPI..." | log
     Write-RunPhaseMarker "phase.run_prep.end"
@@ -470,6 +471,7 @@ test_time,$testTime
         --cov-numbits $CovNumbits.ToLowerInvariant() `
         --cov-sqlite-keepopen $CovSqliteKeepopen.ToLowerInvariant() `
         --xdist-parallel-start $XdistParallelStart.ToLowerInvariant() `
+        --xdist-early-exit $XdistEarlyExit.ToLowerInvariant() `
         --trials (Join-Path $latestLogDir "fast_api_cov_trials.jsonl") `
         --receipt (Join-Path $LOG_DIR "fast_api_cov_receipt.json") --workers $Workers --loop $LoopNum --exit-code $testExitCode 2>&1 | log
     if ($LASTEXITCODE -ne 0) {

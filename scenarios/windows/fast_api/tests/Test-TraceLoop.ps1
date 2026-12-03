@@ -141,7 +141,8 @@ if ($Case) {
                 $args[[array]::IndexOf($args, '--proactor-wakeup') + 1] -ne $ProactorWakeup -or
                 $args[[array]::IndexOf($args, '--cov-numbits') + 1] -ne $CovNumbits -or
                 $args[[array]::IndexOf($args, '--cov-sqlite-keepopen') + 1] -ne $CovSqliteKeepopen -or
-                $args[[array]::IndexOf($args, '--xdist-parallel-start') + 1] -ne $XdistParallelStart) {
+                $args[[array]::IndexOf($args, '--xdist-parallel-start') + 1] -ne $XdistParallelStart -or
+                $args[[array]::IndexOf($args, '--xdist-early-exit') + 1] -ne $XdistEarlyExit) {
                 throw 'Path variant options not passed to overlay preparation/finalization.'
             }
             if ($args[3] -eq 'prepare') {
@@ -224,6 +225,7 @@ if ($Case) {
     $CovNumbits = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $CovSqliteKeepopen = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $XdistParallelStart = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    $XdistEarlyExit = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $LoopNum = 2
     $Workers = if ($Case -eq 'SelectedSerial') { '0' } else { 'auto' }
     $timeTraceFile = Join-Path $data 'result_time.trace'
@@ -251,11 +253,13 @@ $bindSqlite = [scriptblock]::Create($runnerParameters + "`n`$CovSqliteKeepopen")
 Assert ((& $bindSqlite) -eq 'on' -and (& $bindSqlite -CovSqliteKeepopen off) -eq 'off') 'SQLite defaults/override changed.'
 $bindStartup = [scriptblock]::Create($runnerParameters + "`n`$XdistParallelStart")
 Assert ((& $bindStartup) -eq 'on' -and (& $bindStartup -XdistParallelStart off) -eq 'off') 'Startup defaults/override changed.'
+$bindEarly = [scriptblock]::Create($runnerParameters + "`n`$XdistEarlyExit")
+Assert ((& $bindEarly) -eq 'on' -and (& $bindEarly -XdistEarlyExit off) -eq 'off') 'Early exit defaults/override changed.'
 foreach ($options in @(@{CovWinabs='off'; RealpathVariant='stock'}, @{CovWinabs='on'; RealpathVariant='off'})) {
     $bound = & $bindRunner @options
     Assert ($bound.CovWinabs -eq $options.CovWinabs -and $bound.RealpathVariant -eq $options.RealpathVariant) 'Path overrides not bound.'
 }
-foreach ($options in @(@{CovWinabs='invalid'}, @{RealpathVariant='invalid'}, @{ProactorWakeup='invalid'}, @{CovNumbits='invalid'}, @{CovSqliteKeepopen='invalid'}, @{XdistParallelStart='invalid'})) {
+foreach ($options in @(@{CovWinabs='invalid'}, @{RealpathVariant='invalid'}, @{ProactorWakeup='invalid'}, @{CovNumbits='invalid'}, @{CovSqliteKeepopen='invalid'}, @{XdistParallelStart='invalid'}, @{XdistEarlyExit='invalid'})) {
     $rejected = $false
     try { & $bindRunner @options | Out-Null } catch { $rejected = $true }
     Assert $rejected 'Invalid path variant accepted by runner.'

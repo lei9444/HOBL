@@ -234,7 +234,7 @@ print("SQLITE_HANDLES_PASS")
                                 cwd=self.root, env={**os.environ, "PYTHONPATH": str(overlay)},
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Ran 3 tests", result.stderr)
+        self.assertIn("Ran 6 tests", result.stderr)
 
     def test_xdist_parallel_start_real_workers_and_coverage_parity(self):
         baseline = None
@@ -253,6 +253,45 @@ print("SQLITE_HANDLES_PASS")
                         self.assertFalse((overlay / "xdist").exists())
                     baseline = snapshot if baseline is None else baseline
                     self.assertEqual(snapshot, baseline)
+
+    def test_early_exit_reaps_and_wraps_sessionfinish_independent_of_parallel_start(self):
+        for parallel in ("off", "on"):
+            with self.subTest(parallel=parallel):
+                overlay = self.make_overlay("combined", "teardown-unit-" + parallel,
+                                            xdist_parallel_start=parallel, xdist_early_exit="on")
+                result = subprocess.run([sys.executable, "-B", ROOT / "tests" / "xdist_fixture.py", "-v"],
+                                        cwd=self.root, env={**os.environ, "PYTHONPATH": str(overlay)},
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("Ran 6 tests", result.stderr)
+
+    def test_xdist_four_combinations_and_all_optimizations_keep_coverage(self):
+        baseline = None
+        for parallel in ("off", "on"):
+            for early in ("off", "on"):
+                with self.subTest(parallel=parallel, early=early):
+                    options = dict(xdist_parallel_start=parallel, xdist_early_exit=early,
+                                   cov_numbits="on", cov_sqlite_keepopen="on")
+                    overlay = self.make_overlay("combined", f"both-{parallel}-{early}", isolated_cli=True, **options)
+                    receipt, snapshot = self.small_trial(overlay, "4", **options)
+                    self.assertEqual(receipt["xdist_early_exit"], early)
+                    if parallel == "on" or early == "on":
+                        kind = lab.xdist_manager_variant(parallel, early)
+                        self.assertEqual(receipt["xdist_workermanage_variant"], kind)
+                        self.assertEqual(receipt["xdist_workermanage_sha256"], lab.WORKERMANAGE_SHA256[kind])
+                        dkind = "early_exit" if early == "on" else "stock"
+                        self.assertEqual(receipt["xdist_dsession_variant"], dkind)
+                        self.assertEqual(receipt["xdist_dsession_sha256"], lab.DSESSION_SHA256[dkind])
+                    baseline = snapshot if baseline is None else baseline
+                    self.assertEqual(snapshot, baseline)
+        if sys.platform == "win32" and sys.version_info[:3] == (3, 13, 17):
+            options.update(cov_winabs="on", realpath_variant="exact", proactor_wakeup="iocp")
+            overlay = self.make_overlay("combined", "all-optimizations", isolated_cli=True, **options)
+            receipt, snapshot = self.small_trial(overlay, "4", **options)
+            self.assertEqual(snapshot, baseline)
+            self.assertEqual(receipt["realpath_workers"], 4)
+            self.assertEqual(receipt["proactor_workers"], 4)
+            self.assertEqual(receipt["xdist_workermanage_variant"], "parallel+early_exit")
 
     def test_exact_patches_and_native_extension_copy_for_all_variants(self):
         for variant in lab.VARIANTS:

@@ -9,9 +9,13 @@ import unittest
 from unittest.mock import Mock, patch
 
 import execnet
+import pluggy
+import pytest
+from xdist.dsession import DSession
 from xdist import workermanage as wm
 
 
+@unittest.skipUnless(hasattr(wm, "ThreadPoolExecutor"), "Parallel startup overlay not enabled")
 class ParallelStartupTests(unittest.TestCase):
     def manager(self, specs):
         manager = wm.NodeManager.__new__(wm.NodeManager)
@@ -100,6 +104,75 @@ class ParallelStartupTests(unittest.TestCase):
         self.assertEqual(len(manager.group), 0)
         self.assertFalse(manager.group._gateways_to_join)
         manager.config.hook.pytest_xdist_newgateway.assert_not_called()
+
+@unittest.skipUnless(hasattr(wm.NodeManager, "signal_teardown"), "Early teardown overlay not enabled")
+class EarlyExitTests(unittest.TestCase):
+    def test_early_signal_empty_group_reaps_all_real_processes(self):
+        manager = wm.NodeManager.__new__(wm.NodeManager)
+        manager.group = execnet.Group(execmodel="main_thread_only")
+        self.addCleanup(manager.teardown_nodes)
+        gateways = [manager.group.makegateway("popen") for _ in range(3)]
+        for gateway in gateways:
+            gateway._rinfo()
+        processes = [gateway._io.popen for gateway in gateways]
+        self.assertTrue(all(process.poll() is None for process in processes))
+        manager.signal_teardown()
+        self.assertEqual(len(manager.group), 0)
+        self.assertEqual(manager.group._gateways_to_join, gateways)
+        manager.teardown_nodes()
+        self.assertFalse(manager.group._gateways_to_join)
+        self.assertTrue(all(process.poll() is not None for process in processes))
+        manager.teardown_nodes()  # Idempotent after the queue is drained.
+
+    def test_signal_skips_via_and_does_not_wait(self):
+        manager = wm.NodeManager.__new__(wm.NodeManager)
+        direct = SimpleNamespace(spec=SimpleNamespace(via=None), exit=Mock())
+        via = SimpleNamespace(spec=SimpleNamespace(via="proxy"), exit=Mock())
+        manager.group = [direct, via]
+        manager.signal_teardown()
+        direct.exit.assert_called_once_with()
+        via.exit.assert_not_called()
+
+    def test_sessionfinish_wraps_report_and_cleans_up_on_exception(self):
+        events = []
+        class Spec:
+            @pytest.hookspec
+            def pytest_sessionfinish(self):
+                """Finish session."""
+        class Session:
+            pytest_sessionfinish = DSession.pytest_sessionfinish
+        class Report:
+            @pytest.hookimpl
+            def pytest_sessionfinish(self):
+                events.append("report")
+                if fail:
+                    raise ValueError("report failed")
+        session = Session()
+        session.nodemanager = SimpleNamespace(signal_teardown=lambda: events.append("signal"),
+                                              teardown_nodes=lambda: events.append("reap"))
+        manager = pluggy.PluginManager("pytest")
+        manager.add_hookspecs(Spec)
+        manager.register(session)
+        manager.register(Report())
+        for fail in (False, True):
+            events.clear()
+            session._session = object()
+            if fail:
+                with self.assertRaisesRegex(ValueError, "report failed"):
+                    manager.hook.pytest_sessionfinish()
+            else:
+                manager.hook.pytest_sessionfinish()
+            self.assertEqual(events, ["signal", "report", "reap"])
+            self.assertIsNone(session._session)
+        session.nodemanager.teardown_nodes = Mock(side_effect=RuntimeError("reap failed"))
+        fail = False
+        session._session = object()
+        with self.assertRaisesRegex(RuntimeError, "reap failed"):
+            manager.hook.pytest_sessionfinish()
+        self.assertIsNone(session._session)
+        del session.nodemanager
+        manager.hook.pytest_sessionfinish()  # Session setup failed before a node manager existed.
+        self.assertIsNone(session._session)
 
 
 if __name__ == "__main__":

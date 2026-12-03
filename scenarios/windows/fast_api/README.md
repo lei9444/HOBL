@@ -268,6 +268,8 @@ fast_api:cov_variant=combined fast_api:cov_winabs=off fast_api:realpath_variant=
 
 For an entirely stock comparison also set `fast_api:cov_variant=stock`,
 `fast_api:proactor_wakeup=off`, and both path switches to `off`.
+Also disable `cov_numbits`, `cov_sqlite_keepopen`, `xdist_parallel_start`, and
+`xdist_early_exit` using the comparison block below.
 `realpath_variant=stock` loads verified original
 code rather than disabling the activation mechanism; use stock versus exact
 to isolate the code change from its receipt overhead.
@@ -357,10 +359,40 @@ deterministic on the main thread. Single-worker, remote, `via` and `chdir` specs
 retain sequential setup; failed bootstrap cleans up its own and successful
 peer processes before propagating the error. Compare `off` and `on` with the
 same worker count and other settings. This copies pinned pytest-xdist 3.8.0
-into the private overlay only when enabled and attests the controller's actual
+into the private overlay when either xdist experiment is enabled and attests the controller's actual
 `workermanage.py`. Trials include `xdist_parallel_start`,
 `xdist_workermanage_variant`, `xdist_workermanage_sha256`, and
 `xdist_workermanage_path`. Mac helper default is `off`; no re-prep is needed.
+
+### Windows overlapped xdist teardown
+
+`fast_api:xdist_early_exit=on` (default) sends nonblocking exit requests to
+direct gateways at the start of sessionfinish, overlaps worker exit with
+reporting, then joins/reaps all gateways in `finally`, including gateways
+already unregistered from the group. The patch is pure xdist and has no
+pytest-cov dependency. It also cleans up if another sessionfinish hook fails.
+`xdist_early_exit=off` keeps the original teardown. Both startup/teardown
+switches work independently; all four `workermanage.py` combinations and
+stock/patched `dsession.py` have verified source hashes. Trials add
+`xdist_early_exit`, `xdist_dsession_variant`, `xdist_dsession_sha256`, and
+`xdist_dsession_path`. All-off uses the installed xdist; enabling either switch
+copies xdist into the private overlay. Mac helper defaults both switches off.
+
+For four-step Windows A/B comparisons, keep the earlier coverage/path/IOCP,
+drive, loops, worker count and tracing settings fixed, and change only these:
+
+```text
+fast_api:cov_numbits=off fast_api:cov_sqlite_keepopen=off fast_api:xdist_parallel_start=off fast_api:xdist_early_exit=off
+fast_api:cov_numbits=on fast_api:cov_sqlite_keepopen=off fast_api:xdist_parallel_start=off fast_api:xdist_early_exit=off
+fast_api:cov_numbits=on fast_api:cov_sqlite_keepopen=on fast_api:xdist_parallel_start=off fast_api:xdist_early_exit=off
+fast_api:cov_numbits=on fast_api:cov_sqlite_keepopen=on fast_api:xdist_parallel_start=on fast_api:xdist_early_exit=off
+fast_api:cov_numbits=on fast_api:cov_sqlite_keepopen=on fast_api:xdist_parallel_start=on fast_api:xdist_early_exit=on
+```
+
+All four default to `on` for Windows profiles. No re-prep is required; overlays,
+hash checks and receipts preserve existing timing/coverage semantics and never
+modify the installed venv. Compare full FastAPI wall time on the DUT and retain
+cold/repeated run distinctions rather than inferring gains from fixture timings.
 
 ## Notes
 

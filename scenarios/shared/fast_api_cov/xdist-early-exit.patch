@@ -1,0 +1,79 @@
+Experimental delta against pytest-xdist 3.8.0 (https://github.com/pytest-dev/pytest-xdist).
+
+The MIT License
+
+Copyright (c) 2010 Holger Krekel and others
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+--- a/xdist/workermanage.py
++++ b/xdist/workermanage.py
+@@ -116,8 +116,28 @@
+         self.trace("started node %r" % node)
+         return node
+ 
++    def signal_teardown(self) -> None:
++        for gw in list(self.group):
++            if not gw.spec.via:
++                gw.exit()
++
+     def teardown_nodes(self) -> None:
+         self.group.terminate(self.EXIT_TIMEOUT)
++        # Group.terminate skips its join queue when early exits emptied the group.
++        pending = list(self.group._gateways_to_join)
++        if pending:
++            from execnet.multi import safe_terminate
++
++            def join_wait(gw: execnet.Gateway) -> None:
++                gw.join()
++                gw._io.wait()
++
++            safe_terminate(
++                self.group.execmodel,
++                self.EXIT_TIMEOUT,
++                [(lambda gw=gw: join_wait(gw), gw._io.kill) for gw in pending],
++            )
++            self.group._gateways_to_join[:] = []
+ 
+     def _gettxspecs(self) -> list[execnet.XSpec]:
+         return [execnet.XSpec(x) for x in parse_tx_spec_config(self.config)]
+--- a/xdist/dsession.py
++++ b/xdist/dsession.py
+@@ -94,10 +94,17 @@
+-    @pytest.hookimpl
++    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+     def pytest_sessionfinish(self) -> None:
+         """Shutdown all nodes."""
+         nm = getattr(self, "nodemanager", None)  # if not fully initialized
+-        if nm is not None:
+-            nm.teardown_nodes()
+-        self._session = None
++        try:
++            if nm is not None:
++                nm.signal_teardown()
++            yield
++        finally:
++            try:
++                if nm is not None:
++                    nm.teardown_nodes()
++            finally:
++                self._session = None
+ 
+     @pytest.hookimpl
+     def pytest_collection(self) -> bool:
