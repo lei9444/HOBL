@@ -13,6 +13,7 @@ param(
     [ValidateSet('off', 'on')][string]$CovWinabs = "on",
     [ValidateSet('off', 'stock', 'exact')][string]$RealpathVariant = "exact",
     [ValidateSet('off', 'iocp')][string]$ProactorWakeup = "iocp",
+    [ValidateSet('off', 'on')][string]$CovNumbits = "on",
     [ValidateRange(1, 2147483647)][int]$LoopNum = 1
 )
 # Require PowerShell > 7
@@ -384,7 +385,8 @@ $savedPythonPath = $env:PYTHONPATH
 New-Item -ItemType Directory -Path $labRoot -ErrorAction Stop | Out-Null
 try {
     & $venvPython -I -B $coverageHelper prepare $overlay --cov-winabs $CovWinabs.ToLowerInvariant() `
-        --realpath-variant $RealpathVariant.ToLowerInvariant() --proactor-wakeup $ProactorWakeup.ToLowerInvariant() 2>&1 | log
+        --realpath-variant $RealpathVariant.ToLowerInvariant() --proactor-wakeup $ProactorWakeup.ToLowerInvariant() `
+        --cov-numbits $CovNumbits.ToLowerInvariant() 2>&1 | log
     if ($LASTEXITCODE -ne 0) { throw " ERROR - Could not prepare coverage variant '$CovVariant'; refusing to run." }
     "Building FastAPI..." | log
     Write-RunPhaseMarker "phase.run_prep.end"
@@ -462,6 +464,7 @@ test_time,$testTime
     & $venvPython -I -B $coverageHelper finalize $overlay --metrics $METRICS_FILE `
         --cov-winabs $CovWinabs.ToLowerInvariant() --realpath-variant $RealpathVariant.ToLowerInvariant() `
         --proactor-wakeup $ProactorWakeup.ToLowerInvariant() `
+        --cov-numbits $CovNumbits.ToLowerInvariant() `
         --trials (Join-Path $latestLogDir "fast_api_cov_trials.jsonl") `
         --receipt (Join-Path $LOG_DIR "fast_api_cov_receipt.json") --workers $Workers --loop $LoopNum --exit-code $testExitCode 2>&1 | log
     if ($LASTEXITCODE -ne 0) {

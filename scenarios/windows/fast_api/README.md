@@ -326,6 +326,17 @@ Missing report timings remain `timing_error`; failed verification never creates
 success-shaped worker counts. Zero-exit runs still enforce all checks strictly.
 Use `pytest_exit_code` and these diagnostic fields when comparing trials.
 
+### Windows bitmap union
+
+`fast_api:cov_numbits=on` (default) replaces coverage 7.17.2's byte-wise bitmap
+union with integer OR while preserving byte length, including trailing zeros.
+Compare `fast_api:cov_numbits=off` against `fast_api:cov_numbits=on` with all
+other switches/workers/loops fixed. The private overlay checks source SHA-256
+before and after patching and attests the loaded module in controller/workers.
+Trials add `cov_numbits`, `numbits_variant`, `numbits_sha256`, and `numbits_path`.
+Mac calls default this helper option to `off`; no Mac files or prep versions
+change and no installed packages are edited.
+
 ## Notes
 
 - Both platforms now use Python 3.13.17. Updating the host triggers one normal

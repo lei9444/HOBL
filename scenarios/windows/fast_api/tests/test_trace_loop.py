@@ -95,6 +95,7 @@ class TraceLoopTests(unittest.TestCase):
         self.assertTrue(all('-CovVariant combined' in command for command in runners))
         self.assertTrue(all('-CovWinabs on -RealpathVariant exact' in command for command in runners))
         self.assertTrue(all('-ProactorWakeup iocp' in command for command in runners))
+        self.assertTrue(all('-CovNumbits on' in command for command in runners))
         s.tearDown()
         self.assertEqual(len(self.commands('-stop')), 1)
         self.assertFalse(s.trace_started)
@@ -313,7 +314,7 @@ class TraceLoopTests(unittest.TestCase):
                     s.setUp()
                     for name in ('hobl_cov_lab.py', 'report-reuse.patch', 'coverage-bitmap.patch',
                                  'coverage-winabs.patch', 'ntpath-313-realpath.patch', 'hobl_realpath_lab.py',
-                                 'proactor-313-iocp-wakeup.patch', 'hobl_proactor_lab.py'):
+                                 'proactor-313-iocp-wakeup.patch', 'hobl_proactor_lab.py', 'coverage-numbits.patch'):
                         s._upload.assert_any_call(os.path.join('scenarios', 'shared', 'fast_api_cov', name),
                                                   s.target, check_modified=False)
                     for call in s._upload.call_args_list:
@@ -376,6 +377,22 @@ class TraceLoopTests(unittest.TestCase):
                 self.scenario.setUp()
         self.scenario._call.assert_not_called()
         self.scenario._upload.assert_not_called()
+
+    def test_numbits_switch_validation_and_forwarding(self):
+        for value in ('off', 'on'):
+            self.values['fast_api', 'cov_numbits'] = value
+            self.scenario._call.reset_mock()
+            self.scenario.setUp()
+            self.scenario.runTest()
+            self.assertTrue(all(f'-CovNumbits {value}' in command for command in self.commands('fast_api_run.ps1')))
+        for value in ('', 'ON', 'invalid', 'off -OtherOption'):
+            self.values['fast_api', 'cov_numbits'] = value
+            self.scenario._call.reset_mock()
+            self.scenario._upload.reset_mock()
+            with self.assertRaisesRegex(ValueError, 'cov_numbits'):
+                self.scenario.setUp()
+            self.scenario._call.assert_not_called()
+            self.scenario._upload.assert_not_called()
 
     def test_python_pins_and_venv_guard_reject_old_interpreter(self):
         resources = Path(__file__).parents[1] / 'fast_api_resources'

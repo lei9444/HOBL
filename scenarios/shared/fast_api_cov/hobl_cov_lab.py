@@ -30,6 +30,10 @@ FILES_SHA256 = {
     "stock": "ebe4741e0140c660b9ec355df59c3e715ef976a9bd17385ea4e61d212c058231",
     "winabs": "491321df6e9271baf9fe40ae3204b5f3f1e871e8e5f28cf2aded84ea23b10524",
 }
+NUMBITS_SHA256 = {
+    "stock": "f9fc2e82d8bad8b5378a1e6316270c051fb63ba86e8fbf49c49a358dd3ac653c",
+    "int_or": "9bad73fc535c9cf585673228ba2f62ca1bce940f6de38455e4a60104a5408d7b",
+}
 VARIANTS = {"stock": ("stock", "stock"), "reuse": ("reuse", "stock"), "combined": ("reuse", "bitmap")}
 TIMINGS = ("coverage_report_time_s", "coverage_bitmap_read_time_s")
 
@@ -130,11 +134,11 @@ def prepare_proactor(git, overlay):
         encoding="utf-8")
 
 
-def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="off"):
+def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="off", cov_numbits="off"):
     if overlay.name not in VARIANTS:
         raise ValueError(f"Unknown coverage lab variant: {overlay.name}")
     if (cov_winabs not in ("off", "on") or realpath_variant not in ("off", "stock", "exact")
-            or proactor_wakeup not in ("off", "iocp")):
+            or proactor_wakeup not in ("off", "iocp") or cov_numbits not in ("off", "on")):
         raise ValueError("Invalid Windows path optimization selection")
     if (cov_winabs != "off" or realpath_variant != "off" or proactor_wakeup != "off") and sys.platform != "win32":
         raise ValueError("Path optimizations require Windows")
@@ -144,6 +148,7 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
     check_source(pytest_cov / "engine.py", ENGINE_SHA256["stock"])
     check_source(coverage / "sqldata.py", SQLDATA_SHA256["stock"])
     check_source(coverage / "files.py", FILES_SHA256["stock"])
+    check_source(coverage / "numbits.py", NUMBITS_SHA256["stock"])
     git = shutil.which("git")
     if not git:
         raise FileNotFoundError("Git is required for the FastAPI coverage experiment")
@@ -157,35 +162,43 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
     engine = overlay / "pytest_cov" / "engine.py"
     sqldata = overlay / "coverage" / "sqldata.py"
     files = overlay / "coverage" / "files.py"
+    numbits = overlay / "coverage" / "numbits.py"
     if report == "reuse":
         apply_delta(git, overlay, engine, "report-reuse.patch", 2)
     if reader == "bitmap":
         apply_delta(git, overlay, sqldata, "coverage-bitmap.patch", 1)
     if cov_winabs == "on":
         apply_delta(git, overlay, files, "coverage-winabs.patch", 1)
+    if cov_numbits == "on":
+        apply_delta(git, overlay, numbits, "coverage-numbits.patch", 1)
     check_source(engine, ENGINE_SHA256[report])
     check_source(sqldata, SQLDATA_SHA256[reader])
     check_source(files, FILES_SHA256["winabs" if cov_winabs == "on" else "stock"])
+    check_source(numbits, NUMBITS_SHA256["int_or" if cov_numbits == "on" else "stock"])
     if realpath_variant != "off":
         prepare_realpath(git, overlay, realpath_variant)
     if proactor_wakeup == "iocp":
         prepare_proactor(git, overlay)
     (overlay / "settings.json").write_text(json.dumps(
-        {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup}), encoding="utf-8")
+        {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup,
+         "cov_numbits": cov_numbits}), encoding="utf-8")
     shutil.copyfile(__file__, overlay / Path(__file__).name)
     (overlay / "source.txt").write_text(str(Path.cwd().resolve()), encoding="utf-8")
     print(f"Prepared {overlay.name} in {overlay} from {pytest_cov} and {coverage}")
 
 
-def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="off"):
+def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="off", cov_numbits="off"):
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
-    if settings != {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup}:
+    if settings != {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup,
+                    "cov_numbits": cov_numbits}:
         raise ValueError("Overlay path settings do not match requested variants")
     report, reader = VARIANTS[overlay.name]
     engine = overlay / "pytest_cov" / "engine.py"
     sqldata = overlay / "coverage" / "sqldata.py"
     files = overlay / "coverage" / "files.py"
     files_variant = "winabs" if cov_winabs == "on" else "stock"
+    numbits = overlay / "coverage" / "numbits.py"
+    numbits_variant = "int_or" if cov_numbits == "on" else "stock"
     return dict(variant=overlay.name, pytest_cov="7.1.0", report_variant=report,
                 engine_sha256=check_source(engine, ENGINE_SHA256[report]), engine_path=str(engine),
                 coverage_py="7.17.2", reader_variant=reader,
@@ -193,6 +206,8 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
                 cov_winabs=cov_winabs, files_variant=files_variant,
                 files_sha256=check_source(files, FILES_SHA256[files_variant]), files_path=str(files),
                 realpath_variant=realpath_variant, proactor_wakeup=proactor_wakeup,
+                cov_numbits=cov_numbits, numbits_variant=numbits_variant,
+                numbits_sha256=check_source(numbits, NUMBITS_SHA256[numbits_variant]), numbits_path=str(numbits),
                 python=sys.version.split()[0], python_executable=sys.executable)
 
 
@@ -239,6 +254,10 @@ def pytest_sessionstart(session):
     if session.config.rootpath.resolve() != Path((overlay / "source.txt").read_text(encoding="utf-8")):
         return
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
+    numbits = Path(sys.modules["coverage.numbits"].__file__).resolve(strict=True)
+    if numbits != overlay / "coverage" / "numbits.py":
+        raise RuntimeError(f"pytest loaded {numbits}, not the requested overlay in {overlay}")
+    check_source(numbits, NUMBITS_SHA256["int_or" if settings["cov_numbits"] == "on" else "stock"])
     if settings["proactor_wakeup"] != "off":
         proactor = sys.modules.get("_hobl_proactor_lab")
         if proactor is None:
@@ -279,8 +298,8 @@ def pytest_sessionstart(session):
 
 
 def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, cov_winabs="off", realpath_variant="off",
-             proactor_wakeup="off"):
-    expected = identity(overlay, cov_winabs, realpath_variant, proactor_wakeup)
+             proactor_wakeup="off", cov_numbits="off"):
+    expected = identity(overlay, cov_winabs, realpath_variant, proactor_wakeup, cov_numbits)
     path = overlay / "loaded.json"
     if not path.is_file():
         raise ValueError("The pytest controller did not attest the requested coverage variant; see the test log")
@@ -350,12 +369,14 @@ if __name__ == "__main__":
         command.add_argument("--cov-winabs", choices=("off", "on"), default="off")
         command.add_argument("--realpath-variant", choices=("off", "stock", "exact"), default="off")
         command.add_argument("--proactor-wakeup", choices=("off", "iocp"), default="off")
+        command.add_argument("--cov-numbits", choices=("off", "on"), default="off")
     args = parser.parse_args()
     try:
         if args.action == "prepare":
-            prepare(args.overlay.resolve(), args.cov_winabs, args.realpath_variant, args.proactor_wakeup)
+            prepare(args.overlay.resolve(), args.cov_winabs, args.realpath_variant, args.proactor_wakeup, args.cov_numbits)
         else:
             finalize(args.overlay.resolve(), args.metrics, args.trials, args.receipt,
-                     args.workers, args.loop, args.exit_code, args.cov_winabs, args.realpath_variant, args.proactor_wakeup)
+                     args.workers, args.loop, args.exit_code, args.cov_winabs, args.realpath_variant, args.proactor_wakeup,
+                     args.cov_numbits)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f" ERROR - Coverage variant: {error}")

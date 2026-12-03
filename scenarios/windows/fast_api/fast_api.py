@@ -32,6 +32,7 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'cov_winabs', 'on', desc="Windows coverage abs_file optimization.", valOptions=['off', 'on'])
     Params.setDefault(module, 'realpath_variant', 'exact', desc="Windows CPython 3.13.17 realpath implementation.", valOptions=['off', 'stock', 'exact'])
     Params.setDefault(module, 'proactor_wakeup', 'iocp', desc="Windows CPython 3.13.17 Proactor wakeup implementation.", valOptions=['off', 'iocp'])
+    Params.setDefault(module, 'cov_numbits', 'on', desc="Coverage integer bitmap union.", valOptions=['off', 'on'])
 
 
     def setUp(self):
@@ -55,6 +56,9 @@ class FastApi(core.app_scenario.Scenario):
         self.proactor_wakeup = Params.get(self.module, 'proactor_wakeup')
         if self.proactor_wakeup not in ('off', 'iocp'):
             raise ValueError(f"{self.module}:proactor_wakeup must be 'off' or 'iocp'.")
+        self.cov_numbits = Params.get(self.module, 'cov_numbits')
+        if self.cov_numbits not in ('off', 'on'):
+            raise ValueError(f"{self.module}:cov_numbits must be 'off' or 'on'.")
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -124,7 +128,7 @@ class FastApi(core.app_scenario.Scenario):
             self._upload(os.path.join(source, name), self.target, check_modified=False)
         for name in ("hobl_cov_lab.py", "report-reuse.patch", "coverage-bitmap.patch",
                      "coverage-winabs.patch", "ntpath-313-realpath.patch", "hobl_realpath_lab.py",
-                     "proactor-313-iocp-wakeup.patch", "hobl_proactor_lab.py"):
+                     "proactor-313-iocp-wakeup.patch", "hobl_proactor_lab.py", "coverage-numbits.patch"):
             self._upload(os.path.join("scenarios", "shared", "fast_api_cov", name), self.target, check_modified=False)
 
         if needs_prep:
@@ -183,7 +187,7 @@ class FastApi(core.app_scenario.Scenario):
                 self._call(["pwsh", f'-File "{self.target}\\{self.module}_run.ps1" -startTime {start_time}'
                             f' -Workers {self.workers} -LoopNum {i + 1} -CovVariant {self.cov_variant}'
                             f' -CovWinabs {self.cov_winabs} -RealpathVariant {self.realpath_variant}'
-                            f' -ProactorWakeup {self.proactor_wakeup}{self.drive_arg}{trace_arg}'], timeout=3600)
+                            f' -ProactorWakeup {self.proactor_wakeup} -CovNumbits {self.cov_numbits}{self.drive_arg}{trace_arg}'], timeout=3600)
             except Exception:
                 try:
                     self._cleanup_selected_trace()

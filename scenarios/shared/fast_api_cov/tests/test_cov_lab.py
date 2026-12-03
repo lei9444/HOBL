@@ -41,7 +41,7 @@ class CoverageOverlayTests(unittest.TestCase):
                        and "__pycache__" not in path.parts}
 
     def make_overlay(self, variant, label="run", cov_winabs="off", realpath_variant="off", isolated_cli=False,
-                     proactor_wakeup="off"):
+                     proactor_wakeup="off", **options):
         parent = self.root / ("cov-lab-" + label)
         parent.mkdir()
         overlay = parent / variant
@@ -50,6 +50,8 @@ class CoverageOverlayTests(unittest.TestCase):
             argv = [str(ROOT / "hobl_cov_lab.py"), "prepare", str(overlay),
                     "--cov-winabs", cov_winabs, "--realpath-variant", realpath_variant,
                     "--proactor-wakeup", proactor_wakeup]
+            for name, value in options.items():
+                argv.extend(["--" + name.replace("_", "-"), value])
             code = ("import sys, runpy\nfrom unittest.mock import patch\n"
                     f"sys.argv = {argv!r}\n"
                     "with patch('subprocess.check_output', return_value='5add7a458d629b07311d48261f696b5ac2bb9a5f'):\n"
@@ -58,8 +60,61 @@ class CoverageOverlayTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         else:
             with patch.object(lab.subprocess, "check_output", return_value="5add7a458d629b07311d48261f696b5ac2bb9a5f\n"):
-                lab.prepare(overlay, cov_winabs, realpath_variant, proactor_wakeup)
+                lab.prepare(overlay, cov_winabs, realpath_variant, proactor_wakeup, **options)
         return overlay
+
+    def small_trial(self, overlay, workers="2", **options):
+        (self.root / "subject.py").write_text("def answer(value):\n    return 40 + value\n", encoding="utf-8")
+        (self.root / "test_subject.py").write_text(
+            "from subject import answer\n"
+            "def test_one(): assert answer(1) == 41\n"
+            "def test_two(): assert answer(2) == 42\n", encoding="utf-8")
+        (self.root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+        (self.root / ".coveragerc").write_text("[run]\nsource = subject\n", encoding="utf-8")
+        env = {**os.environ, "PYTHONPATH": str(overlay) + os.pathsep + str(self.root),
+               "PYTEST_PLUGINS": "hobl_cov_lab", "PYTHONDONTWRITEBYTECODE": "1"}
+        env.pop("PYTEST_CURRENT_TEST", None)
+        result = subprocess.run([sys.executable, "-m", "pytest", "-n", workers, "--dist",
+                                 "no" if workers == "0" else "loadgroup", "--cov", "--cov-context=test",
+                                 "--cov-report=term", "test_subject.py"], cwd=self.root, env=env,
+                                capture_output=True, text=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("2 passed", result.stdout)
+        metrics = self.root / "metrics.csv"
+        metrics.write_text("scenario_runtime,3\nbuild_time,1\ntest_time,2\n", encoding="utf-8")
+        output = self.root / "trial.json"
+        lab.finalize(overlay, metrics, self.root / "trials.jsonl", output, workers, 1, 0, **options)
+        from coverage import CoverageData
+        data = CoverageData(basename=str(self.root / ".coverage"))
+        data.read()
+        snapshot = {Path(file).name: (sorted(data.lines(file)), data.contexts_by_lineno(file))
+                    for file in data.measured_files()}
+        data.close(force=True)
+        return json.loads(output.read_text()), snapshot
+
+    def test_numbits_union_preserves_bytes_and_parallel_context_coverage(self):
+        baseline = None
+        for enabled in ("off", "on"):
+            overlay = self.make_overlay("combined", enabled, isolated_cli=True, cov_numbits=enabled)
+            code = r'''
+from itertools import zip_longest
+from coverage.numbits import numbits_union
+values = [b"", b"\x00", b"\x00\x00", b"\x01", b"\xff", b"\x00\x80", bytes(range(256))]
+for a in values:
+    for b in values:
+        assert numbits_union(a, b) == bytes(x | y for x, y in zip_longest(a, b, fillvalue=0))
+'''
+            result = subprocess.run([sys.executable, "-B", "-c", code], env={**os.environ, "PYTHONPATH": str(overlay)},
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            receipt, snapshot = self.small_trial(overlay, cov_numbits=enabled)
+            variant = "int_or" if enabled == "on" else "stock"
+            self.assertEqual(receipt["numbits_variant"], variant)
+            self.assertEqual(receipt["numbits_path"], str(overlay / "coverage" / "numbits.py"))
+            self.assertEqual(receipt["numbits_sha256"], lab.check_source(overlay / "coverage" / "numbits.py",
+                                                                       lab.NUMBITS_SHA256[variant]))
+            baseline = snapshot if baseline is None else baseline
+            self.assertEqual(snapshot, baseline)
 
     def test_exact_patches_and_native_extension_copy_for_all_variants(self):
         for variant in lab.VARIANTS:

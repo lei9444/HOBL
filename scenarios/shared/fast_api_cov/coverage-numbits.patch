@@ -1,0 +1,22 @@
+Experimental delta against coverage.py 7.17.2 (https://github.com/coveragepy/coveragepy).
+Upstream source: Copyright 2001 Gareth Rees; Copyright 2004-2026 Ned Batchelder.
+Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+Upstream notices: https://github.com/coveragepy/coveragepy/blob/7.17.2/NOTICE.txt
+
+--- a/coverage/numbits.py
++++ b/coverage/numbits.py
+@@ -69,8 +69,12 @@
+     Returns:
+         A new numbits, the union of `numbits1` and `numbits2`.
+     """
+-    byte_pairs = zip_longest(numbits1, numbits2, fillvalue=0)
+-    return bytes(b1 | b2 for b1, b2 in byte_pairs)
++    if not numbits1:
++        return numbits2
++    if not numbits2:
++        return numbits1
++    combined = int.from_bytes(numbits1, "little") | int.from_bytes(numbits2, "little")
++    return combined.to_bytes(max(len(numbits1), len(numbits2)), "little")
+ 
+ 
+ def numbits_intersection(numbits1: bytes, numbits2: bytes) -> bytes:
