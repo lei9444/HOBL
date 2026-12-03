@@ -58,9 +58,9 @@ def apply_delta(git, overlay, target, patch_name, strip):
                    cwd=overlay, input=delta.encode("utf-8"), check=True)
 
 
-def realpath_helper():
+def load_helper(name):
     # Runners use -I, so sibling helpers must not depend on sys.path.
-    spec = spec_from_file_location("hobl_realpath_lab", Path(__file__).with_name("hobl_realpath_lab.py"))
+    spec = spec_from_file_location(name, Path(__file__).with_name(name + ".py"))
     module = module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -70,7 +70,7 @@ def prepare_realpath(git, overlay, variant):
     import marshal
     import ntpath
     from types import CodeType
-    realpath = realpath_helper()
+    realpath = load_helper("hobl_realpath_lab")
 
     realpath.check_runtime()
     frozen = ntpath.realpath.__code__
@@ -105,12 +105,38 @@ def prepare_realpath(git, overlay, variant):
         stream.write("\nfrom . import _hobl_realpath_lab\n_hobl_realpath_lab.activate()\n")
 
 
-def prepare(overlay, cov_winabs="off", realpath_variant="off"):
+def prepare_proactor(git, overlay):
+    import sysconfig
+    helper = load_helper("hobl_proactor_lab")
+    helper.check_runtime()
+    source = Path(sysconfig.get_path("stdlib")) / "asyncio"
+    root = overlay / "proactor"
+    root.mkdir()
+    (root / "receipts").mkdir()
+    for name, digest in helper.STOCK_SHA256.items():
+        check_source(source / name, digest)
+        shutil.copyfile(source / name, root / name)
+        (root / name).write_bytes((root / name).read_bytes().replace(b"\r\n", b"\n"))
+    apply_delta(git, root, root / "windows_events.py", "proactor-313-iocp-wakeup.patch", 3)
+    for name, digest in helper.IOCP_SHA256.items():
+        check_source(root / name, digest)
+    (root / "settings.json").write_text(json.dumps(
+        {"variant": "iocp", "python": sys.executable, "hashes": helper.IOCP_SHA256}), encoding="utf-8")
+    shutil.copyfile(Path(__file__).with_name("hobl_proactor_lab.py"), overlay / "_hobl_proactor_lab.py")
+    # site normally prints and suppresses Exception; turn activation failures into a fatal startup error.
+    (overlay / "sitecustomize.py").write_text(
+        "try:\n    import _hobl_proactor_lab\n    _hobl_proactor_lab.activate()\n"
+        "except Exception as error:\n    raise SystemExit(' ERROR - IOCP startup activation: ' + str(error)) from error\n",
+        encoding="utf-8")
+
+
+def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="off"):
     if overlay.name not in VARIANTS:
         raise ValueError(f"Unknown coverage lab variant: {overlay.name}")
-    if cov_winabs not in ("off", "on") or realpath_variant not in ("off", "stock", "exact"):
+    if (cov_winabs not in ("off", "on") or realpath_variant not in ("off", "stock", "exact")
+            or proactor_wakeup not in ("off", "iocp")):
         raise ValueError("Invalid Windows path optimization selection")
-    if (cov_winabs != "off" or realpath_variant != "off") and sys.platform != "win32":
+    if (cov_winabs != "off" or realpath_variant != "off" or proactor_wakeup != "off") and sys.platform != "win32":
         raise ValueError("Path optimizations require Windows")
     report, reader = VARIANTS[overlay.name]
     pytest_cov = venv_package("pytest-cov", "pytest_cov", "7.1.0")
@@ -142,16 +168,18 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off"):
     check_source(files, FILES_SHA256["winabs" if cov_winabs == "on" else "stock"])
     if realpath_variant != "off":
         prepare_realpath(git, overlay, realpath_variant)
+    if proactor_wakeup == "iocp":
+        prepare_proactor(git, overlay)
     (overlay / "settings.json").write_text(json.dumps(
-        {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant}), encoding="utf-8")
+        {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup}), encoding="utf-8")
     shutil.copyfile(__file__, overlay / Path(__file__).name)
     (overlay / "source.txt").write_text(str(Path.cwd().resolve()), encoding="utf-8")
     print(f"Prepared {overlay.name} in {overlay} from {pytest_cov} and {coverage}")
 
 
-def identity(overlay, cov_winabs="off", realpath_variant="off"):
+def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="off"):
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
-    if settings != {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant}:
+    if settings != {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup}:
         raise ValueError("Overlay path settings do not match requested variants")
     report, reader = VARIANTS[overlay.name]
     engine = overlay / "pytest_cov" / "engine.py"
@@ -164,7 +192,7 @@ def identity(overlay, cov_winabs="off", realpath_variant="off"):
                 sqldata_sha256=check_source(sqldata, SQLDATA_SHA256[reader]), sqldata_path=str(sqldata),
                 cov_winabs=cov_winabs, files_variant=files_variant,
                 files_sha256=check_source(files, FILES_SHA256[files_variant]), files_path=str(files),
-                realpath_variant=realpath_variant,
+                realpath_variant=realpath_variant, proactor_wakeup=proactor_wakeup,
                 python=sys.version.split()[0], python_executable=sys.executable)
 
 
@@ -211,6 +239,11 @@ def pytest_sessionstart(session):
     if session.config.rootpath.resolve() != Path((overlay / "source.txt").read_text(encoding="utf-8")):
         return
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
+    if settings["proactor_wakeup"] != "off":
+        proactor = sys.modules.get("_hobl_proactor_lab")
+        if proactor is None:
+            raise RuntimeError("IOCP startup activation is missing; sitecustomize did not run")
+        proactor.record_pytest(session.config)
     files = Path(sys.modules["coverage.files"].__file__).resolve(strict=True)
     if files != overlay / "coverage" / "files.py":
         raise RuntimeError(f"pytest loaded {files}, not the requested overlay in {overlay}")
@@ -245,8 +278,9 @@ def pytest_sessionstart(session):
     controller.summary = timed_report(controller, data_module.CoverageData, receipt, path)
 
 
-def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, cov_winabs="off", realpath_variant="off"):
-    expected = identity(overlay, cov_winabs, realpath_variant)
+def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, cov_winabs="off", realpath_variant="off",
+             proactor_wakeup="off"):
+    expected = identity(overlay, cov_winabs, realpath_variant, proactor_wakeup)
     path = overlay / "loaded.json"
     if not path.is_file():
         raise ValueError("The pytest controller did not attest the requested coverage variant; see the test log")
@@ -254,11 +288,23 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
     if any(receipt.get(key) != value for key, value in expected.items()):
         raise ValueError("Controller coverage identity does not match the requested overlay")
     if realpath_variant != "off":
-        realpath = realpath_helper()
-        verified = realpath.verify(overlay, realpath_variant, workers, expected["files_sha256"])
-        if receipt.get("realpath_code_sha256") != verified["realpath_code_sha256"]:
-            raise ValueError("Controller loaded receipt has mismatched realpath code")
-        receipt.update(verified)
+        try:
+            realpath = load_helper("hobl_realpath_lab")
+            verified = realpath.verify(overlay, realpath_variant, workers, expected["files_sha256"])
+            if receipt.get("realpath_code_sha256") != verified["realpath_code_sha256"]:
+                raise ValueError("Controller loaded receipt has mismatched realpath code")
+            receipt.update(verified)
+        except (OSError, ValueError, KeyError, RuntimeError) as error:
+            if exit_code == 0:
+                raise
+            receipt["realpath_verify_error"] = str(error)
+    if proactor_wakeup != "off":
+        try:
+            receipt.update(load_helper("hobl_proactor_lab").verify(overlay, workers))
+        except (OSError, ValueError, KeyError, RuntimeError) as error:
+            if exit_code == 0:
+                raise
+            receipt["proactor_verify_error"] = str(error)
     report, bitmap = (receipt.get(key) for key in TIMINGS)
     valid = (all(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
                  for value in (report, bitmap)) and 0 < bitmap <= report)
@@ -303,12 +349,13 @@ if __name__ == "__main__":
     for command in (prep, result):
         command.add_argument("--cov-winabs", choices=("off", "on"), default="off")
         command.add_argument("--realpath-variant", choices=("off", "stock", "exact"), default="off")
+        command.add_argument("--proactor-wakeup", choices=("off", "iocp"), default="off")
     args = parser.parse_args()
     try:
         if args.action == "prepare":
-            prepare(args.overlay.resolve(), args.cov_winabs, args.realpath_variant)
+            prepare(args.overlay.resolve(), args.cov_winabs, args.realpath_variant, args.proactor_wakeup)
         else:
             finalize(args.overlay.resolve(), args.metrics, args.trials, args.receipt,
-                     args.workers, args.loop, args.exit_code, args.cov_winabs, args.realpath_variant)
+                     args.workers, args.loop, args.exit_code, args.cov_winabs, args.realpath_variant, args.proactor_wakeup)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f" ERROR - Coverage variant: {error}")

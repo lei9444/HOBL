@@ -211,7 +211,7 @@ Use `fast_api:cov_variant=stock`, `reuse`, or `combined` on Windows;
 use `mac_fast_api:cov_variant=stock`, `reuse`, or `combined` on macOS.
 `stock` versus `reuse` isolates report reuse; `reuse` versus `combined` measures
 the additional bitmap change. There is no bitmap-only variant. On Windows,
-also hold the independent path switches below constant when comparing reports.
+also hold the independent path and Proactor switches below constant when comparing reports.
 
 Each loop copies the pinned `pytest-cov==7.1.0` and `coverage==7.17.2` into a
 fresh private overlay, validates source SHA-256 before/after patching, and checks
@@ -250,7 +250,8 @@ Windows defaults additionally enable `fast_api:cov_winabs=on` (coverage.py
 They are independent of `cov_variant`. Mac parameters/scripts are unchanged;
 the shared helper defaults both path optimizations to `off` for existing Mac calls.
 
-Keep all other settings identical and use these Windows overrides:
+Keep all other settings identical (including `proactor_wakeup`) and use these
+Windows overrides:
 
 ```text
 # Prior coverage-only baseline
@@ -265,8 +266,9 @@ fast_api:cov_variant=combined fast_api:cov_winabs=on fast_api:realpath_variant=e
 fast_api:cov_variant=combined fast_api:cov_winabs=off fast_api:realpath_variant=stock
 ```
 
-For an entirely stock comparison also set `fast_api:cov_variant=stock` and
-both path switches to `off`. `realpath_variant=stock` loads verified original
+For an entirely stock comparison also set `fast_api:cov_variant=stock`,
+`fast_api:proactor_wakeup=off`, and both path switches to `off`.
+`realpath_variant=stock` loads verified original
 code rather than disabling the activation mechanism; use stock versus exact
 to isolate the code change from its receipt overhead.
 
@@ -287,6 +289,42 @@ both platforms. With realpath enabled, Windows receipts also contain
 receipts or mismatched hashes fail the run rather than accepting a timing.
 These are opt-out lab experiments; measure full FastAPI gains on the DUT rather
 than assuming the research results apply to every system.
+
+### Windows-only IOCP wakeup
+
+Windows also defaults to `fast_api:proactor_wakeup=iocp`. This Python 3.13.17
+experiment posts coalesced IOCP completion packets for cross-thread Proactor
+wakeups instead of creating a loopback TCP self-pipe for every background loop.
+Main-thread signal delivery retains a wakeup fd, using connected loopback UDP
+(IPv4, then IPv6, then the stock socketpair fallback). Custom proactors without
+the native wakeup method retain their stock behavior. If UDP is unavailable,
+the main-thread fallback can still create TCP `TIME_WAIT` entries.
+
+Hold all other settings constant to isolate the change:
+
+```text
+fast_api:cov_variant=combined fast_api:cov_winabs=on fast_api:realpath_variant=exact fast_api:proactor_wakeup=off
+fast_api:cov_variant=combined fast_api:cov_winabs=on fast_api:realpath_variant=exact fast_api:proactor_wakeup=iocp
+```
+
+The overlay verifies the stock and patched SHA-256s of only
+`asyncio/windows_events.py` and `asyncio/proactor_events.py`. Its private
+`sitecustomize.py` activates a two-module import finder before pytest/anyio,
+including workers and Python subprocesses; the rest of asyncio stays in the
+standard library. Helper preparation/finalization run with `-I` and are not
+activated. No installed Python/venv files are changed, no re-prep is needed,
+and Mac scripts/parameters remain unchanged (shared helper default: `off`).
+Preparation and cleanup stay outside the measured workload and selected capture.
+
+Trial receipts add `proactor_wakeup`, `proactor_windows_events_sha256`,
+`proactor_events_sha256`, `proactor_workers`, and `proactor_processes`. Successful
+pytest runs require matching startup/completion and controller/worker receipts.
+For a failed pytest run (for example a crashed/replaced xdist worker), incomplete
+or mismatched process verification is retained as `realpath_verify_error` /
+`proactor_verify_error` in the failed trial instead of hiding the pytest failure.
+Missing report timings remain `timing_error`; failed verification never creates
+success-shaped worker counts. Zero-exit runs still enforce all checks strictly.
+Use `pytest_exit_code` and these diagnostic fields when comparing trials.
 
 ## Notes
 

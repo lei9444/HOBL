@@ -40,14 +40,16 @@ class CoverageOverlayTests(unittest.TestCase):
                        for package in self.source_packages for path in package.rglob("*") if path.is_file()
                        and "__pycache__" not in path.parts}
 
-    def make_overlay(self, variant, label="run", cov_winabs="off", realpath_variant="off", isolated_cli=False):
+    def make_overlay(self, variant, label="run", cov_winabs="off", realpath_variant="off", isolated_cli=False,
+                     proactor_wakeup="off"):
         parent = self.root / ("cov-lab-" + label)
         parent.mkdir()
         overlay = parent / variant
         # A tiny repository-shaped fixture stands in for the release's 4791 tests.
         if isolated_cli:
             argv = [str(ROOT / "hobl_cov_lab.py"), "prepare", str(overlay),
-                    "--cov-winabs", cov_winabs, "--realpath-variant", realpath_variant]
+                    "--cov-winabs", cov_winabs, "--realpath-variant", realpath_variant,
+                    "--proactor-wakeup", proactor_wakeup]
             code = ("import sys, runpy\nfrom unittest.mock import patch\n"
                     f"sys.argv = {argv!r}\n"
                     "with patch('subprocess.check_output', return_value='5add7a458d629b07311d48261f696b5ac2bb9a5f'):\n"
@@ -56,7 +58,7 @@ class CoverageOverlayTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         else:
             with patch.object(lab.subprocess, "check_output", return_value="5add7a458d629b07311d48261f696b5ac2bb9a5f\n"):
-                lab.prepare(overlay, cov_winabs, realpath_variant)
+                lab.prepare(overlay, cov_winabs, realpath_variant, proactor_wakeup)
         return overlay
 
     def test_exact_patches_and_native_extension_copy_for_all_variants(self):
@@ -195,9 +197,203 @@ class CoverageOverlayTests(unittest.TestCase):
             for winabs, realpath in (("on", "off"), ("off", "exact"), ("off", "stock")):
                 with self.subTest(winabs=winabs, realpath=realpath), self.assertRaisesRegex(ValueError, "Windows"):
                     lab.prepare(self.root / "combined", winabs, realpath)
+            with self.assertRaisesRegex(ValueError, "Windows"):
+                lab.prepare(self.root / "combined", proactor_wakeup="iocp")
             overlay = self.make_overlay("stock")
         self.assertEqual(lab.identity(overlay)["files_variant"], "stock")
         self.assertFalse((overlay / "realpath").exists())
+        self.assertFalse((overlay / "sitecustomize.py").exists())
+
+    @unittest.skipUnless(sys.platform == "win32" and sys.version_info[:3] == (3, 13, 17), "Requires Windows CPython 3.13.17")
+    def test_native_iocp_wakeup_concurrency_signals_fallback_and_time_wait(self):
+        overlay = self.make_overlay("combined", "iocp-native", isolated_cli=True, proactor_wakeup="iocp")
+        result = subprocess.run([sys.executable, "-B", ROOT / "tests" / "proactor_fixture.py", "-v"],
+                                cwd=self.root, env={**os.environ, "PYTHONPATH": str(overlay)},
+                                capture_output=True, text=True, timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Ran 8 tests", result.stderr)
+
+    @unittest.skipUnless(sys.platform == "win32" and sys.version_info[:3] == (3, 13, 17), "Requires Windows CPython 3.13.17")
+    def test_iocp_startup_uses_only_two_modules_and_fails_closed(self):
+        overlay = self.make_overlay("combined", "iocp-imports", isolated_cli=True, proactor_wakeup="iocp")
+        code = r'''
+import sys, pathlib
+assert "_hobl_proactor_lab" in sys.modules
+assert "asyncio" not in sys.modules
+import anyio
+import asyncio, asyncio.windows_events, asyncio.proactor_events, asyncio.base_events
+import _hobl_proactor_lab as experiment
+root = pathlib.Path(experiment.__file__).parent
+assert pathlib.Path(asyncio.windows_events.__file__).parent == root / "proactor"
+assert pathlib.Path(asyncio.proactor_events.__file__).parent == root / "proactor"
+assert not pathlib.Path(asyncio.base_events.__file__).is_relative_to(root)
+assert experiment.loaded_identity(required=True)["asyncio_loaded"]
+assert experiment.ProactorFinder().find_spec("asyncio.base_events") is None
+print("EARLY_TWO_MODULES_PASS")
+'''
+        env = {**os.environ, "PYTHONPATH": str(overlay)}
+        result = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("EARLY_TWO_MODULES_PASS", result.stdout)
+        # Isolated helper execution must not activate the overlay at all.
+        result = subprocess.run([sys.executable, "-I", "-B", "-c",
+                                 "import sys; assert '_hobl_proactor_lab' not in sys.modules"],
+                                env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        late = (
+            "import asyncio, importlib.util; "
+            f"spec = importlib.util.spec_from_file_location('late', {str(overlay / '_hobl_proactor_lab.py')!r}); "
+            "module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module); module.activate()"
+        )
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", late], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("before importing asyncio", result.stderr)
+        target = overlay / "proactor" / "windows_events.py"
+        target.write_bytes(target.read_bytes() + b"\n# tampered\n")
+        result = subprocess.run([sys.executable, "-B", "-c", "print('MUST_NOT_RUN')"], env=env,
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("MUST_NOT_RUN", result.stdout)
+        self.assertIn("IOCP startup activation", result.stderr)
+
+    @unittest.skipUnless(sys.platform == "win32" and sys.version_info[:3] == (3, 13, 17), "Requires Windows CPython 3.13.17")
+    def test_real_pytest_iocp_matrix_and_failed_finalize_diagnostics(self):
+        import hobl_proactor_lab as proactor
+        import sysconfig
+        original_stdlib = {name: hashlib.sha256((Path(sysconfig.get_path("stdlib")) / "asyncio" / name).read_bytes()).hexdigest()
+                           for name in proactor.STOCK_SHA256}
+        (self.root / "tests" / "test_telemetry").mkdir(parents=True)
+        (self.root / "tests" / "__init__.py").touch()
+        (self.root / "tests" / "test_telemetry" / "__init__.py").touch()
+        (self.root / "tests" / "test_telemetry" / "_subprocess.py").write_text(
+            "import os, sys\n"
+            "if os.environ['EXPECT_IOCP'] == 'iocp':\n"
+            "    assert '_hobl_proactor_lab' in sys.modules\n"
+            "    assert 'asyncio' not in sys.modules\n"
+            "import anyio, asyncio, coverage\n"
+            "assert hasattr(asyncio.windows_events.IocpProactor, 'wakeup') == (os.environ['EXPECT_IOCP'] == 'iocp')\n",
+            encoding="utf-8")
+        (self.root / "subject.py").write_text("def answer():\n    return 42\n", encoding="utf-8")
+        (self.root / "tests" / "test_subject.py").write_text(
+            "import os, subprocess, sys, asyncio, anyio\nfrom subject import answer\n"
+            "def test_loop():\n"
+            "    assert hasattr(asyncio.windows_events.IocpProactor, 'wakeup') == (os.environ['EXPECT_IOCP'] == 'iocp')\n"
+            "    assert anyio.run(run_answer) == 42\n"
+            "async def run_answer(): return answer()\n"
+            "def test_child():\n"
+            "    subprocess.run([sys.executable, '-m', 'tests.test_telemetry._subprocess'], check=True)\n",
+            encoding="utf-8")
+        (self.root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+        (self.root / ".coveragerc").write_text("[run]\nsource = subject\n", encoding="utf-8")
+        baseline = None
+        for workers in ("0", "2"):
+            for winabs, realpath, wakeup in (("off", "off", "off"), ("off", "off", "iocp"),
+                                            ("on", "exact", "off"), ("on", "exact", "iocp")):
+                with self.subTest(workers=workers, winabs=winabs, realpath=realpath, wakeup=wakeup):
+                    overlay = self.make_overlay("combined", f"iocp-{workers}-{winabs}-{wakeup}", winabs, realpath,
+                                                isolated_cli=True, proactor_wakeup=wakeup)
+                    env = {**os.environ, "PYTHONPATH": str(overlay) + os.pathsep + str(self.root),
+                           "PYTEST_PLUGINS": "hobl_cov_lab", "PYTHONDONTWRITEBYTECODE": "1", "EXPECT_IOCP": wakeup}
+                    env.pop("PYTEST_CURRENT_TEST", None)
+                    result = subprocess.run([sys.executable, "-m", "pytest", "-n", workers, "--dist",
+                                             "no" if workers == "0" else "loadgroup", "--cov", "--cov-context=test",
+                                             "--cov-report=term", "tests"], cwd=self.root, env=env,
+                                            capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn("2 passed", result.stdout)
+                    from coverage import CoverageData
+                    data = CoverageData(basename=str(self.root / ".coverage"))
+                    data.read()
+                    snapshot = {Path(file).name: (sorted(data.lines(file)), data.contexts_by_lineno(file))
+                                for file in data.measured_files()}
+                    baseline = snapshot if baseline is None else baseline
+                    self.assertEqual(snapshot, baseline)
+                    metrics, receipt, trials = (self.root / name for name in ("metrics.csv", "receipt.json", "trials.jsonl"))
+                    metrics.write_text("scenario_runtime,3\nbuild_time,1\ntest_time,2\n", encoding="utf-8")
+                    args = [sys.executable, "-I", "-B", ROOT / "hobl_cov_lab.py", "finalize", overlay,
+                            "--metrics", metrics, "--trials", trials, "--receipt", receipt,
+                            "--workers", workers, "--loop", "2", "--exit-code", "0",
+                            "--cov-winabs", winabs, "--realpath-variant", realpath, "--proactor-wakeup", wakeup]
+                    result = subprocess.run(args, capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    saved = json.loads(receipt.read_text())
+                    self.assertEqual(saved["proactor_wakeup"], wakeup)
+                    if wakeup == "iocp":
+                        self.assertEqual(saved["proactor_windows_events_sha256"], proactor.IOCP_SHA256["windows_events.py"])
+                        self.assertEqual(saved["proactor_events_sha256"], proactor.IOCP_SHA256["proactor_events.py"])
+                        self.assertEqual(saved["proactor_workers"], int(workers))
+                        self.assertGreaterEqual(saved["proactor_processes"], int(workers) + 2)
+                        self.assertEqual(proactor.verify(overlay, "auto")["proactor_workers"], int(workers))
+                        rows = [(path, json.loads(path.read_text())) for path in (overlay / "proactor" / "receipts").glob("*.json")]
+                        self.assertTrue(all(not row["asyncio_loaded"] for _, row in rows if row["role"] == "activation"))
+                        self.assertTrue(all(row["asyncio_loaded"] for _, row in rows if row["role"] in ("worker", "controller")))
+                        for path, row in rows:
+                            content = path.read_bytes()
+                            path.unlink()
+                            try:
+                                with self.assertRaises(ValueError):
+                                    proactor.verify(overlay, workers)
+                            finally:
+                                path.write_bytes(content)
+                        controller_path, controller = next((path, row) for path, row in rows if row["role"] == "controller")
+                        content = controller_path.read_bytes()
+                        for field in ("proactor_windows_events_sha256", "proactor_events_sha256"):
+                            controller_path.write_text(json.dumps(dict(controller, **{field: "tampered"})), encoding="utf-8")
+                            try:
+                                with self.assertRaisesRegex(ValueError, "identity"):
+                                    proactor.verify(overlay, workers)
+                            finally:
+                                controller_path.write_bytes(content)
+                    if wakeup == "iocp" and realpath == "exact":
+                        # Simulate both worker replacement/incomplete shutdown, without losing the pytest failure.
+                        (overlay / "proactor" / "receipts" / "broken.json").write_text("{}", encoding="utf-8")
+                        children = [path for path in (overlay / "realpath" / "receipts").glob("*.json")
+                                    if json.loads(path.read_text())["role"] == "child"]
+                        self.assertTrue(children)
+                        children[0].unlink()
+                        with self.assertRaises(ValueError):
+                            lab.finalize(overlay, metrics, trials, receipt, workers, 2, 0, winabs, realpath, wakeup)
+                        lab.finalize(overlay, metrics, trials, receipt, workers, 2, 7, winabs, realpath, wakeup)
+                        failed = json.loads(receipt.read_text())
+                        self.assertEqual(failed["pytest_exit_code"], 7)
+                        self.assertIn("realpath_verify_error", failed)
+                        self.assertIn("proactor_verify_error", failed)
+                        self.assertNotIn("proactor_workers", failed)  # No success-shaped fallback.
+        self.assertTrue(all(hashlib.sha256(path.read_bytes()).hexdigest() == digest for path, digest in self.before.items()))
+        for name, digest in original_stdlib.items():
+            self.assertEqual(hashlib.sha256((Path(sysconfig.get_path("stdlib")) / "asyncio" / name).read_bytes()).hexdigest(), digest)
+
+    @unittest.skipUnless(sys.platform == "win32" and sys.version_info[:3] == (3, 13, 17), "Requires Windows CPython 3.13.17")
+    def test_worker_crash_writes_diagnostic_trial_without_masking_pytest_failure(self):
+        overlay = self.make_overlay("combined", "iocp-crash", "on", "exact", isolated_cli=True, proactor_wakeup="iocp")
+        (self.root / "subject.py").write_text("def answer():\n    return 42\n", encoding="utf-8")
+        (self.root / "test_subject.py").write_text(
+            "import os\nfrom subject import answer\n"
+            "def test_crash():\n    assert answer() == 42\n    os._exit(1)\n"
+            "def test_works(): assert answer() == 42\n", encoding="utf-8")
+        (self.root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+        (self.root / ".coveragerc").write_text("[run]\nsource = subject\n", encoding="utf-8")
+        env = {**os.environ, "PYTHONPATH": str(overlay) + os.pathsep + str(self.root),
+               "PYTEST_PLUGINS": "hobl_cov_lab", "PYTHONDONTWRITEBYTECODE": "1"}
+        env.pop("PYTEST_CURRENT_TEST", None)
+        result = subprocess.run([sys.executable, "-m", "pytest", "-n", "2", "--dist", "loadgroup",
+                                 "--cov", "--cov-context=test", "--cov-report=term", "test_subject.py"],
+                                cwd=self.root, env=env, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("crashed", result.stdout + result.stderr)
+        self.assertTrue((overlay / "loaded.json").is_file(), result.stdout + result.stderr)
+        metrics = self.root / "metrics.csv"
+        metrics.write_text("scenario_runtime,3\nbuild_time,1\ntest_time,2\n", encoding="utf-8")
+        args = (overlay, metrics, self.root / "trials.jsonl", self.root / "receipt.json", "2", 1)
+        with self.assertRaises(ValueError):
+            lab.finalize(*args, 0, "on", "exact", "iocp")
+        lab.finalize(*args, result.returncode, "on", "exact", "iocp")
+        failed = json.loads((self.root / "receipt.json").read_text())
+        self.assertEqual(failed["pytest_exit_code"], result.returncode)
+        self.assertIn("realpath_verify_error", failed)
+        self.assertIn("proactor_verify_error", failed)
+        self.assertNotIn("realpath_workers", failed)
+        self.assertNotIn("proactor_workers", failed)
 
     @unittest.skipUnless(sys.platform == "win32" and sys.version_info[:3] == (3, 13, 17), "Requires Windows CPython 3.13.17")
     def test_staged_runtime_venv_launcher_identity_with_xdist_and_telemetry(self):

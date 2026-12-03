@@ -94,6 +94,7 @@ class TraceLoopTests(unittest.TestCase):
         self.assertTrue(all('-Workers auto' in command and '-TraceConfig' not in command for command in runners))
         self.assertTrue(all('-CovVariant combined' in command for command in runners))
         self.assertTrue(all('-CovWinabs on -RealpathVariant exact' in command for command in runners))
+        self.assertTrue(all('-ProactorWakeup iocp' in command for command in runners))
         s.tearDown()
         self.assertEqual(len(self.commands('-stop')), 1)
         self.assertFalse(s.trace_started)
@@ -311,7 +312,8 @@ class TraceLoopTests(unittest.TestCase):
                     s._call.reset_mock()
                     s.setUp()
                     for name in ('hobl_cov_lab.py', 'report-reuse.patch', 'coverage-bitmap.patch',
-                                 'coverage-winabs.patch', 'ntpath-313-realpath.patch', 'hobl_realpath_lab.py'):
+                                 'coverage-winabs.patch', 'ntpath-313-realpath.patch', 'hobl_realpath_lab.py',
+                                 'proactor-313-iocp-wakeup.patch', 'hobl_proactor_lab.py'):
                         s._upload.assert_any_call(os.path.join('scenarios', 'shared', 'fast_api_cov', name),
                                                   s.target, check_modified=False)
                     for call in s._upload.call_args_list:
@@ -347,6 +349,24 @@ class TraceLoopTests(unittest.TestCase):
                         s.setUp()
                     s._call.assert_not_called()
                     s._upload.assert_not_called()
+
+    def test_proactor_switch_validation_and_forwarding(self):
+        s = self.scenario
+        for value in ('off', 'iocp'):
+            self.values['fast_api', 'proactor_wakeup'] = value
+            s._call.reset_mock()
+            s.setUp()
+            s.runTest()
+            self.assertTrue(all(f'-ProactorWakeup {value}' in command for command in self.commands('fast_api_run.ps1')))
+        for value in ('', 'IOCP', 'invalid', 'off -OtherOption'):
+            self.values['fast_api', 'proactor_wakeup'] = value
+            self.values['fast_api', 'workload_drive'] = 'devdrive'
+            s._call.reset_mock()
+            s._upload.reset_mock()
+            with self.assertRaisesRegex(ValueError, 'proactor_wakeup'):
+                s.setUp()
+            s._call.assert_not_called()
+            s._upload.assert_not_called()
 
     def test_invalid_cov_variant_fails_before_devdrive_or_upload(self):
         self.values['fast_api', 'workload_drive'] = 'devdrive'
