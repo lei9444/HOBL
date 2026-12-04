@@ -444,9 +444,14 @@ fast_api:platform_nowmi=on
 ```
 
 The startup hook composes with `proactor_wakeup=off|iocp` and intercepts only
-`platform`, before pytest/anyio can import it. Late activation or changed source
-fails explicitly. Controller, worker and subprocess receipts attest the loaded
-module, interpreter identity, source hash and absence of `_wmi`. A successful
+`platform`. The patched file lives directly at the overlay root, so coverage's
+`a1_coverage.pth` can find it through `PYTHONPATH` before `sitecustomize` when
+`patch = subprocess, _exit` starts worker/child coverage. Metadata and process
+receipts live separately under `_platform_lab`. An already-loaded module is
+accepted only from that exact overlay path, with matching attested source and
+compiled function code; stdlib/foreign modules, changed source, or stale/tampered
+bytecode fail explicitly. Controller, worker and subprocess receipts attest the
+loaded module, interpreter identity, source hash and absence of `_wmi`. A successful
 `on` trial fails verification if fallback actually loads WMI; a failed pytest
 trial preserves the reason in `platform_verify_error`. Final trial fields include
 `platform_nowmi`, `platform_sha256`, `platform_path`, `platform_workers`,

@@ -8,10 +8,12 @@ import importlib.util
 import io
 import itertools
 import json
+import marshal
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import struct
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -566,8 +568,8 @@ print(json.dumps({"values": values, "wmi_loaded": "_wmi" in sys.modules}))
                 self.assertEqual(actual["values"], baseline["values"])
                 self.assertEqual(actual["wmi_loaded"], platform == "off")
                 if platform == "on":
-                    lab.check_source(overlay / "platform" / "platform.py", platform_helper.NOWMI_SHA256)
-                    rows = [json.loads(path.read_text()) for path in (overlay / "platform" / "receipts").glob("*.json")]
+                    lab.check_source(overlay / "platform.py", platform_helper.NOWMI_SHA256)
+                    rows = [json.loads(path.read_text()) for path in (overlay / "_platform_lab" / "receipts").glob("*.json")]
                     self.assertEqual({row["role"] for row in rows}, {"activation", "complete"})
                     self.assertTrue(all(not row["wmi_loaded"] for row in rows))
                 if proactor == "off" and platform == "off":
@@ -592,19 +594,71 @@ print(json.dumps({"values": values, "wmi_loaded": "_wmi" in sys.modules}))
         overlay = self.make_overlay("combined", "platform-fail-closed", isolated_cli=True, platform_nowmi="on")
         late = (
             "import platform, importlib.util; "
+            "import sys; sys.modules.pop('_wmi', None); "
             f"spec = importlib.util.spec_from_file_location('late', {str(overlay / '_hobl_platform_lab.py')!r}); "
             "module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module); module.activate()"
         )
         result = subprocess.run([sys.executable, "-I", "-B", "-c", late], capture_output=True, text=True, timeout=30)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("before importing platform", result.stderr)
-        target = overlay / "platform" / "platform.py"
+        self.assertIn("not loaded from the verified registry overlay", result.stderr)
+        target = overlay / "platform.py"
         target.write_bytes(target.read_bytes() + b"\n# modified\n")
         result = subprocess.run([sys.executable, "-B", "-c", "print('MUST_NOT_RUN')"],
                                 env={**os.environ, "PYTHONPATH": str(overlay)}, capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertNotIn("MUST_NOT_RUN", result.stdout)
         self.assertIn("Platform startup activation", result.stderr)
+
+    @unittest.skipUnless(sys.platform == "win32" and sys.version_info[:3] == (3, 13, 17), "Requires Windows CPython 3.13.17")
+    def test_platform_preloaded_source_loader_accepts_only_matching_bytecode(self):
+        overlay = self.make_overlay("combined", "platform-preloaded-bytecode", isolated_cli=True, platform_nowmi="on")
+        target = overlay / "platform.py"
+        content = target.read_bytes()
+        code = (
+            "import sys, importlib.machinery; "
+            f"sys.path.insert(0, {str(overlay)!r}); "
+            "import platform; "
+            "assert type(platform.__loader__) is importlib.machinery.SourceFileLoader; "
+            "assert '_wmi' not in sys.modules; "
+            "import _hobl_platform_lab as helper; helper.activate(); "
+            "assert helper.loaded_identity(required=True)['platform_loaded']; print('ATTESTED')"
+        )
+        cache = Path(importlib.util.cache_from_source(str(target)))
+        cache.parent.mkdir()
+        original_code = compile(content, str(target), "exec", dont_inherit=True)
+        header = importlib.util.MAGIC_NUMBER + struct.pack("<III", 0, int(target.stat().st_mtime), len(content))
+        cache.write_bytes(header + marshal.dumps(original_code))
+        accepted = subprocess.run([sys.executable, "-I", "-B", "-c", code], capture_output=True, text=True, timeout=30)
+        self.assertEqual(accepted.returncode, 0, accepted.stderr)
+        self.assertIn("ATTESTED", accepted.stdout)
+        # Source and pyc timestamp/size remain valid; only bytecode changes.
+        replacements = (
+            (b"return f'{major}.{minor}.{build}',", b"return 'wrong-version',"),
+            (b"return architecture", b"return 'wrong-architecture'"),
+            (b"return f'{ident}, {vendor}'", b"return 'wrong-processor'"),
+        )
+        for old, new in replacements:
+            with self.subTest(tampered_function=old):
+                self.assertIn(old, content)
+                tampered = compile(content.replace(old, new), str(target), "exec", dont_inherit=True)
+                cache.write_bytes(header + marshal.dumps(tampered))
+                result = subprocess.run([sys.executable, "-I", "-B", "-c", code],
+                                        capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("ATTESTED", result.stdout)
+                self.assertIn("bytecode does not match", result.stderr)
+                self.assertEqual(target.read_bytes(), content)
+        source = target.read_text(encoding="utf-8")
+        fixture = self.root / "coverage-startup.ini"
+        fixture.write_text("[run]\nsource = subject\n", encoding="utf-8")
+        # Exercise the actual a1_coverage.pth order with timestamp-valid stale code.
+        env = {**os.environ, "PYTHONPATH": str(overlay), "COVERAGE_PROCESS_START": str(fixture)}
+        result = subprocess.run([sys.executable, "-B", "-c", "print('MUST_NOT_RUN')"],
+                                cwd=self.root, env=env, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("MUST_NOT_RUN", result.stdout)
+        self.assertIn("bytecode does not match", result.stderr)
+        self.assertEqual(target.read_text(encoding="utf-8"), source)
 
     @unittest.skipUnless(sys.platform == "win32" and sys.version_info[:3] == (3, 13, 17), "Requires Windows CPython 3.13.17")
     def test_platform_pytest_workers_children_composition_and_receipts(self):
@@ -616,10 +670,14 @@ print(json.dumps({"values": values, "wmi_loaded": "_wmi" in sys.modules}))
             "import os, sys\n"
             "assert ('_hobl_platform_lab' in sys.modules) == (os.environ['EXPECT_PLATFORM'] == 'on')\n"
             "assert ('_hobl_proactor_lab' in sys.modules) == (os.environ['EXPECT_PROACTOR'] == 'iocp')\n"
-            "assert 'platform' not in sys.modules\n"
+            "assert os.environ.get('COVERAGE_PROCESS_CONFIG')\n"
+            "assert 'coverage' in sys.modules and 'platform' in sys.modules\n"
             "import platform, asyncio, coverage\n"
             "platform.uname(); platform.processor(); platform.win32_ver()\n"
-            "if os.environ['EXPECT_PLATFORM'] == 'on': assert '_wmi' not in sys.modules\n"
+            "if os.environ['EXPECT_PLATFORM'] == 'on':\n"
+            "    assert '_wmi' not in sys.modules\n"
+            "    from importlib.machinery import SourceFileLoader\n"
+            "    assert type(platform.__loader__) is SourceFileLoader\n"
         )
         (self.root / "tests" / "test_telemetry" / "_subprocess.py").write_text(child, encoding="utf-8")
         (self.root / "subject.py").write_text("def answer():\n    return 42\n", encoding="utf-8")
@@ -632,12 +690,19 @@ print(json.dumps({"values": values, "wmi_loaded": "_wmi" in sys.modules}))
             "        assert '_wmi' not in sys.modules\n"
             "        import _hobl_platform_lab as helper\n"
             "        assert helper.loaded_identity(required=True)['platform_loaded']\n"
+            "        from importlib.machinery import SourceFileLoader\n"
+            "        if os.environ.get('PYTEST_XDIST_WORKER'):\n"
+            "            assert type(platform.__loader__) is SourceFileLoader\n"
             "    assert hasattr(asyncio.windows_events.IocpProactor, 'wakeup') == (os.environ['EXPECT_PROACTOR'] == 'iocp')\n"
             "def test_child():\n"
             "    subprocess.run([sys.executable, '-m', 'tests.test_telemetry._subprocess'], check=True)\n",
             encoding="utf-8")
         (self.root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
-        (self.root / ".coveragerc").write_text("[run]\nsource = subject\n", encoding="utf-8")
+        (self.root / ".coveragerc").write_text(
+            "[run]\nsource = subject\npatch =\n    subprocess\n    _exit\n", encoding="utf-8")
+        import sysconfig
+        startup_pth = Path(sysconfig.get_path("purelib")) / "a1_coverage.pth"
+        self.assertIn("COVERAGE_PROCESS_CONFIG", startup_pth.read_text())
         baseline = None
         cases = [(proactor, platform, False, "2") for proactor, platform in itertools.product(("off", "iocp"), ("off", "on"))]
         cases.extend([("iocp", "on", True, "2"), ("off", "on", False, "0")])
@@ -679,13 +744,20 @@ print(json.dumps({"values": values, "wmi_loaded": "_wmi" in sys.modules}))
                 self.assertEqual(receipt["platform_nowmi"], platform)
                 if platform == "on":
                     self.assertEqual(receipt["platform_sha256"], platform_helper.NOWMI_SHA256)
+                    self.assertEqual(receipt["platform_path"], str(overlay / "platform.py"))
                     self.assertEqual(receipt["platform_workers"], int(workers))
                     self.assertGreaterEqual(receipt["platform_processes"], int(workers) + 2)
                     self.assertEqual(receipt["platform_telemetry_children"], 1)
                     self.assertIs(receipt["platform_wmi_loaded"], False)
                     self.assertEqual(platform_helper.verify(overlay, "auto")["platform_workers"], int(workers))
                     entries = [(p, p.read_bytes(), json.loads(p.read_text()))
-                               for p in (overlay / "platform" / "receipts").glob("*.json")]
+                               for p in (overlay / "_platform_lab" / "receipts").glob("*.json")]
+                    activation = {row["activation"]: row for _, _, row in entries if row["role"] == "activation"}
+                    controller = next(row for _, _, row in entries if row["role"] == "controller")
+                    self.assertFalse(activation[controller["activation"]]["platform_loaded"])
+                    workers_and_children = [row for _, _, row in entries if row["role"] == "worker" or row["telemetry"]]
+                    self.assertTrue(workers_and_children)
+                    self.assertTrue(all(activation[row["activation"]]["platform_loaded"] for row in workers_and_children))
                     for path, content, row in entries:
                         self.assertFalse(row["wmi_loaded"])
                         path.unlink()
@@ -702,7 +774,7 @@ print(json.dumps({"values": values, "wmi_loaded": "_wmi" in sys.modules}))
                                 lab.finalize(overlay, metrics, trials, receipt_file, workers, 2, 0, **options)
                         finally:
                             path.write_bytes(content)
-                    target = overlay / "platform" / "platform.py"
+                    target = overlay / "platform.py"
                     original = target.read_bytes()
                     target.write_bytes(original + b"\n# changed\n")
                     try:
@@ -720,7 +792,8 @@ print(json.dumps({"values": values, "wmi_loaded": "_wmi" in sys.modules}))
                     finally:
                         path.write_bytes(content)
                 else:
-                    self.assertFalse((overlay / "platform").exists())
+                    self.assertFalse((overlay / "platform.py").exists())
+                    self.assertFalse((overlay / "_platform_lab").exists())
                     self.assertNotIn("platform_sha256", receipt)
                 if proactor == "iocp":
                     self.assertEqual(receipt["proactor_workers"], int(workers))

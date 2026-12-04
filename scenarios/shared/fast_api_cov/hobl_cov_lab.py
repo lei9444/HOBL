@@ -160,12 +160,14 @@ def prepare_platform(git, overlay):
     helper.check_runtime()
     source = Path(sysconfig.get_path("stdlib")) / "platform.py"
     check_source(source, helper.STOCK_SHA256)
-    root = overlay / "platform"
+    root = overlay / "_platform_lab"
     root.mkdir()
     (root / "receipts").mkdir()
-    target = root / "platform.py"
+    # coverage's .pth startup runs before sitecustomize, so PYTHONPATH must find
+    # the patched module directly, without waiting for our finder.
+    target = overlay / "platform.py"
     shutil.copyfile(source, target)
-    apply_delta(git, root, target, "platform-313-nowmi.patch", 2)
+    apply_delta(git, overlay, target, "platform-313-nowmi.patch", 2)
     check_source(target, helper.NOWMI_SHA256)
     (root / "settings.json").write_text(json.dumps(
         {"variant": "on", "python": sys.executable, "sha256": helper.NOWMI_SHA256}), encoding="utf-8")
