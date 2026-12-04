@@ -100,9 +100,14 @@ function Invoke-HoblTrace {
             throw " ERROR - Trace is not recording ($state): $($Config.Instance)"
         }
         try {
-            Invoke-HoblWpr -Arguments (@('-stop', $etlPath, '-compress') + $instanceArgs) -LogPath $wprLog
+            Invoke-HoblWpr -Arguments (@('-stop', $etlPath, '-compress', '-skipPdbGen') + $instanceArgs) -LogPath $wprLog
             if (-not (Test-Path -LiteralPath $etlPath -PathType Leaf)) {
                 throw " ERROR - WPR did not save the selected-loop ETL at $etlPath."
+            }
+            # NGEN PDB sidecars can exceed MAX_PATH after copying to the results share.
+            $pdbSidecar = "$etlPath.NGENPDB"
+            if (Test-Path -LiteralPath $pdbSidecar) {
+                Remove-Item -LiteralPath $pdbSidecar -Recurse -Force -ErrorAction Stop
             }
             $nextState = if ($Action -eq 'Abort') { 'Aborted' } else { 'Stopped' }
             Set-Content -LiteralPath $statePath -Value $nextState -ErrorAction Stop

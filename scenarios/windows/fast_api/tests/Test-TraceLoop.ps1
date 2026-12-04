@@ -187,10 +187,18 @@ if ($Case) {
         if ($Arguments[0] -eq '-start') {
             if ($Arguments -notcontains $config.Profiles[-1]) { throw 'Custom profile path was split.' }
             if ($Case -eq 'StartFailure') { throw 'injected start failure' }
+            $pdbDir = Join-Path $config.Directory 'fast_api.etl.NGENPDB'
+            New-Item -ItemType Directory -Path $pdbDir -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $pdbDir 'pre-existing.pdb') -Value 'old sidecar'
+            Set-Content -LiteralPath (Join-Path $config.Directory 'unrelated.pdb') -Value 'preserve'
         }
         if ($Arguments[0] -eq '-stop') {
+            if ($Arguments -notcontains '-skipPdbGen') { throw 'WPR stop can generate long NGENPDB sidecars.' }
             if ($Case -in @('StopFailure', 'StopCancelFailure')) { throw 'injected stop failure' }
             Set-Content -LiteralPath $Arguments[1] -Value 'selected ETL fixture'
+            $longDir = Join-Path "$($Arguments[1]).NGENPDB" (('n' * 120) + '\' + ('p' * 120))
+            New-Item -ItemType Directory -Path $longDir -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $longDir 'spurious.pdb') -Value 'new sidecar'
         }
         if ($Arguments[0] -eq '-cancel' -and $Case -eq 'StopCancelFailure') { throw 'injected cancel failure' }
     }
@@ -346,6 +354,11 @@ try {
             default { 'Stopped' }
         }
         Assert ($state -eq $expectedState) "$caseName left state $state instead of $expectedState."
+        if ($state -in @('Stopped', 'Aborted') -and $caseName -ne 'AbortBeforeStart') {
+            Assert (-not (Test-Path -LiteralPath (Join-Path $selected 'fast_api.etl.NGENPDB'))) 'Long NGENPDB sidecar was retained.'
+            Assert ((Get-Content -LiteralPath (Join-Path $selected 'unrelated.pdb') -Raw).Trim() -eq 'preserve') 'Unrelated PDB was removed.'
+            Assert (Test-Path -LiteralPath (Join-Path $selected 'fast_api.etl')) 'ETL was removed with its sidecar.'
+        }
         if ($caseName -eq 'AbortBeforeStart') {
             Assert ($events.Count -eq 0) 'Timed-out runner started a late recorder.'
             continue

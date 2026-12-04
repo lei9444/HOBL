@@ -132,6 +132,10 @@ Normal result collection returns a distinct directory
 `trace_state.txt`. Later loops cannot overwrite these files. The selected ETL is
 also copied to the usual `<testname>.etl` for tool compatibility; the top-level
 FastAPI logs/CSV retain their usual latest-completed-loop behavior.
+Selected-loop capture disables WPR's dynamic NGEN/embedded PDB generation and
+removes any remaining `fast_api.etl.NGENPDB` sidecar before returning results.
+This avoids deeply nested sidecar paths exceeding MAX_PATH on the results share;
+the ETL itself is retained.
 
 Build/Test failures still fail the run and save the partial trace when possible;
 artifacts for phases that did not finish may be absent. Capture start/save
