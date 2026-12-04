@@ -273,7 +273,7 @@ fast_api:cov_variant=combined fast_api:cov_winabs=off fast_api:realpath_variant=
 For an entirely stock comparison also set `fast_api:cov_variant=stock`,
 `fast_api:proactor_wakeup=off`, and both path switches to `off`.
 Also disable `cov_numbits`, `cov_sqlite_keepopen`, `xdist_parallel_start`, and
-`xdist_early_exit` using the comparison block below.
+`xdist_early_exit` using the comparison block below, and set `cov_buffered_lines=off`.
 `realpath_variant=stock` loads verified original
 code rather than disabling the activation mechanism; use stock versus exact
 to isolate the code change from its receipt overhead.
@@ -383,7 +383,7 @@ stock/patched `dsession.py` have verified source hashes. Trials add
 copies xdist into the private overlay. Mac helper defaults both switches off.
 
 For four-step Windows A/B comparisons, keep the earlier coverage/path/IOCP,
-drive, loops, worker count and tracing settings fixed, and change only these:
+buffered-lines, drive, loops, worker count and tracing settings fixed, and change only these:
 
 ```text
 fast_api:cov_numbits=off fast_api:cov_sqlite_keepopen=off fast_api:xdist_parallel_start=off fast_api:xdist_early_exit=off
@@ -397,6 +397,35 @@ All four default to `on` for Windows profiles. No re-prep is required; overlays,
 hash checks and receipts preserve existing timing/coverage semantics and never
 modify the installed venv. Compare full FastAPI wall time on the DUT and retain
 cold/repeated run distinctions rather than inferring gains from fixture timings.
+
+### Windows buffered coverage lines
+
+`fast_api:cov_buffered_lines=on` (default) avoids copying/clearing empty collector
+sets and batches non-empty `add_lines` data by context/file in memory. Read/query,
+combine and save boundaries flush pending lines; save flushes before computing
+the content-derived filename. Existing contexts are unioned, erase discards
+pending data, and read-only/line-versus-arc conflicts still fail immediately.
+Branch tracing keeps its original storage path and only skips empty snapshots.
+Pending contexts use additional memory until a flush, and unsaved data in an
+abruptly killed worker is not durable; inspect failed-trial diagnostics.
+
+Keep the prior optimized settings identical and compare:
+
+```text
+fast_api:cov_buffered_lines=off
+fast_api:cov_buffered_lines=on
+```
+
+The private overlay attests `collector.py` and all eight combinations of the
+stock/bitmap reader, stock/keepopen database, and stock/buffered data writer.
+Trials add `cov_buffered_lines`, `collector_variant`, `collector_sha256`,
+`collector_path`; `sqldata_variant` includes `+buffered` when enabled.
+All three `sqldata.py` patches compose in any order. The runner still performs
+the complete tests and `--cov-context=test` coverage workload with unchanged
+timing boundaries. No re-prep, installed venv edits or Mac scenario changes are
+required; the shared helper defaults this option to `off` for Mac callers.
+Measure full FastAPI wall time on the lab DUT; local fixture parity does not
+establish a speedup on another machine.
 
 ## Notes
 

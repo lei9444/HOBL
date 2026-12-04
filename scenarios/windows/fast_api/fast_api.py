@@ -36,6 +36,7 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'cov_sqlite_keepopen', 'on', desc="Reuse coverage SQLite connections.", valOptions=['off', 'on'])
     Params.setDefault(module, 'xdist_parallel_start', 'on', desc="Start direct local xdist gateways in parallel.", valOptions=['off', 'on'])
     Params.setDefault(module, 'xdist_early_exit', 'on', desc="Overlap xdist worker exit with session-finish reporting.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'cov_buffered_lines', 'on', desc="Buffer coverage line contexts and skip empty collector sets.", valOptions=['off', 'on'])
 
 
     def setUp(self):
@@ -71,6 +72,9 @@ class FastApi(core.app_scenario.Scenario):
         self.xdist_early_exit = Params.get(self.module, 'xdist_early_exit')
         if self.xdist_early_exit not in ('off', 'on'):
             raise ValueError(f"{self.module}:xdist_early_exit must be 'off' or 'on'.")
+        self.cov_buffered_lines = Params.get(self.module, 'cov_buffered_lines')
+        if self.cov_buffered_lines not in ('off', 'on'):
+            raise ValueError(f"{self.module}:cov_buffered_lines must be 'off' or 'on'.")
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -141,7 +145,8 @@ class FastApi(core.app_scenario.Scenario):
         for name in ("hobl_cov_lab.py", "report-reuse.patch", "coverage-bitmap.patch",
                      "coverage-winabs.patch", "ntpath-313-realpath.patch", "hobl_realpath_lab.py",
                      "proactor-313-iocp-wakeup.patch", "hobl_proactor_lab.py", "coverage-numbits.patch",
-                     "coverage-sqlite-keepopen.patch", "xdist-parallel-start.patch", "xdist-early-exit.patch"):
+                     "coverage-sqlite-keepopen.patch", "xdist-parallel-start.patch", "xdist-early-exit.patch",
+                     "coverage-buffered-lines.patch"):
             self._upload(os.path.join("scenarios", "shared", "fast_api_cov", name), self.target, check_modified=False)
 
         if needs_prep:
@@ -202,7 +207,8 @@ class FastApi(core.app_scenario.Scenario):
                             f' -CovWinabs {self.cov_winabs} -RealpathVariant {self.realpath_variant}'
                             f' -ProactorWakeup {self.proactor_wakeup} -CovNumbits {self.cov_numbits}'
                             f' -CovSqliteKeepopen {self.cov_sqlite_keepopen} -XdistParallelStart {self.xdist_parallel_start}'
-                            f' -XdistEarlyExit {self.xdist_early_exit}{self.drive_arg}{trace_arg}'], timeout=3600)
+                            f' -XdistEarlyExit {self.xdist_early_exit} -CovBufferedLines {self.cov_buffered_lines}'
+                            f'{self.drive_arg}{trace_arg}'], timeout=3600)
             except Exception:
                 try:
                     self._cleanup_selected_trace()

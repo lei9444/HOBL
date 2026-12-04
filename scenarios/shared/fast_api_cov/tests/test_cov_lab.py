@@ -6,6 +6,7 @@ import csv
 import hashlib
 import importlib.util
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -227,6 +228,89 @@ print("SQLITE_HANDLES_PASS")
                     self.assertFalse(list(self.root.glob(".coverage.*")), "Worker data files not deleted after combine")
                     baseline = snapshot if baseline is None else baseline
                     self.assertEqual(snapshot, baseline)
+
+    def test_buffered_collector_and_data_lifecycle_with_each_sqlite_mode(self):
+        for keepopen in ("off", "on"):
+            with self.subTest(keepopen=keepopen):
+                overlay = self.make_overlay("combined", "buffered-unit-" + keepopen, cov_sqlite_keepopen=keepopen,
+                                            cov_buffered_lines="on")
+                result = subprocess.run([sys.executable, "-B", ROOT / "tests" / "buffered_fixture.py", "-v"],
+                                        cwd=self.root, env={**os.environ, "PYTHONPATH": str(overlay)},
+                                        capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("Ran 10 tests", result.stderr)
+
+    def test_buffered_patch_all_eight_combinations_apply_in_any_order(self):
+        source = self.source_packages[1]
+        for bitmap, keepopen, buffered in itertools.product((False, True), repeat=3):
+            names = (["coverage-bitmap.patch"] if bitmap else []) + (
+                ["coverage-sqlite-keepopen.patch"] if keepopen else []) + (
+                ["coverage-buffered-lines.patch"] if buffered else [])
+            kind = ("bitmap" if bitmap else "stock") + ("+keepopen" if keepopen else "") + ("+buffered" if buffered else "")
+            for index, order in enumerate(itertools.permutations(names)):
+                with self.subTest(variant=kind, order=order):
+                    folder = self.root / f"composition-{kind}-{index}"
+                    (folder / "coverage").mkdir(parents=True)
+                    for name in ("sqldata.py", "sqlitedb.py", "collector.py"):
+                        (folder / "coverage" / name).write_bytes((source / name).read_bytes().replace(b"\r\n", b"\n"))
+                    for name in order:
+                        subprocess.run([shutil.which("git"), "-c", "core.autocrlf=false", "apply", "--no-index", "-p1", "-"],
+                                       cwd=folder, input=(ROOT / name).read_text(encoding="utf-8").encode(), check=True,
+                                       capture_output=True)
+                    lab.check_source(folder / "coverage" / "sqldata.py", lab.SQLDATA_SHA256[kind])
+                    lab.check_source(folder / "coverage" / "collector.py", lab.COLLECTOR_SHA256["buffered" if buffered else "stock"])
+
+    def test_buffered_lines_eight_variants_and_all_optimizations_keep_context_coverage(self):
+        baseline = None
+        for variant, keepopen, buffered in itertools.product(("stock", "combined"), ("off", "on"), ("off", "on")):
+            with self.subTest(variant=variant, keepopen=keepopen, buffered=buffered):
+                options = dict(cov_sqlite_keepopen=keepopen, cov_buffered_lines=buffered)
+                overlay = self.make_overlay(variant, f"buffered-{variant}-{keepopen}-{buffered}", isolated_cli=True, **options)
+                receipt, snapshot = self.small_trial(overlay, "2", **options)
+                kind = "buffered" if buffered == "on" else "stock"
+                self.assertEqual(receipt["cov_buffered_lines"], buffered)
+                self.assertEqual(receipt["collector_variant"], kind)
+                self.assertEqual(receipt["collector_path"], str(overlay / "coverage" / "collector.py"))
+                self.assertEqual(receipt["collector_sha256"], lab.check_source(
+                    overlay / "coverage" / "collector.py", lab.COLLECTOR_SHA256[kind]))
+                baseline = snapshot if baseline is None else baseline
+                self.assertEqual(snapshot, baseline)
+        if sys.platform == "win32" and sys.version_info[:3] == (3, 13, 17):
+            options.update(cov_winabs="on", realpath_variant="exact", proactor_wakeup="iocp", cov_numbits="on",
+                           xdist_parallel_start="on", xdist_early_exit="on")
+            overlay = self.make_overlay("combined", "all-with-buffered", isolated_cli=True, **options)
+            receipt, snapshot = self.small_trial(overlay, "2", **options)
+            self.assertEqual(snapshot, baseline)
+            self.assertEqual(receipt["realpath_workers"], 2)
+            self.assertEqual(receipt["proactor_workers"], 2)
+            self.assertEqual(receipt["sqldata_variant"], "bitmap+keepopen+buffered")
+
+    def test_buffered_attestation_rejects_wrong_loaded_receipts_and_changed_sources(self):
+        overlay = self.make_overlay("combined", "buffered-attestation", cov_buffered_lines="on")
+        metrics = self.root / "metrics.csv"
+        metrics.write_text("scenario_runtime,3\nbuild_time,1\ntest_time,2\n", encoding="utf-8")
+        receipt = dict(lab.identity(overlay, cov_buffered_lines="on"),
+                       coverage_report_time_s=0.2, coverage_bitmap_read_time_s=0.1)
+        trials = self.root / "trials.jsonl"
+        output = self.root / "receipt.json"
+        for key, value in (("collector_variant", "stock"), ("collector_sha256", "bad"), ("collector_path", "elsewhere")):
+            with self.subTest(key=key):
+                (overlay / "loaded.json").write_text(json.dumps(dict(receipt, **{key: value})), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "identity"):
+                    lab.finalize(overlay, metrics, trials, output, "2", 1, 0, cov_buffered_lines="on")
+        (overlay / "loaded.json").write_text(json.dumps(receipt), encoding="utf-8")
+        for name in ("collector.py", "sqldata.py"):
+            with self.subTest(source=name):
+                path = overlay / "coverage" / name
+                before = path.read_bytes()
+                path.write_bytes(before + b"\n# changed after preparation\n")
+                try:
+                    with self.assertRaisesRegex(ValueError, "SHA-256"):
+                        lab.finalize(overlay, metrics, trials, output, "2", 1, 0, cov_buffered_lines="on")
+                finally:
+                    path.write_bytes(before)
+        self.assertFalse(trials.exists())
+        self.assertFalse(output.exists())
 
     def test_xdist_parallel_start_fallback_order_and_error_cleanup(self):
         overlay = self.make_overlay("combined", "startup-unit", xdist_parallel_start="on")

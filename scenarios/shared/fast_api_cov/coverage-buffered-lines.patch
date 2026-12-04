@@ -1,0 +1,242 @@
+Experimental delta against coverage.py 7.17.2 (https://github.com/coveragepy/coveragepy).
+Upstream source: Copyright 2001 Gareth Rees; Copyright 2004-2026 Ned Batchelder.
+Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+Upstream notices: https://github.com/coveragepy/coveragepy/blob/7.17.2/NOTICE.txt
+
+--- a/coverage/collector.py
++++ b/coverage/collector.py
+@@ -185,7 +185,8 @@
+         # when we are called as part of switch_context.
+         with self.data_lock or contextlib.nullcontext():
+             for d in self.data.values():
+-                d.clear()
++                if d:
++                    d.clear()
+ 
+         for tracer in self.tracers:
+             tracer.reset_activity()
+@@ -464,6 +465,8 @@
+                 packed_data = cast(dict[str, set[int]], self.data)
+ 
+                 for fname, packeds in packed_data.copy().items():
++                    if not packeds:
++                        continue
+                     tuples = []
+                     for packed in packeds.copy():
+                         l1 = packed & 0xFFFFFFF
+@@ -479,21 +482,25 @@
+                 arc_data = {
+                     fname: arcs.copy()
+                     for fname, arcs in cast(dict[str, set[TArc]], self.data).copy().items()
++                    if arcs
+                 }
+             self.covdata.add_arcs(self.mapped_file_dict(arc_data))
+         else:
+             line_data = {
+                 fname: linenos.copy()
+                 for fname, linenos in cast(dict[str, set[int]], self.data).copy().items()
++                if linenos
+             }
+-            self.covdata.add_lines(self.mapped_file_dict(line_data))
++            if line_data:
++                self.covdata.add_lines(self.mapped_file_dict(line_data))
+ 
+-        file_tracers = {
+-            self.cached_mapped_file(k): v
+-            for k, v in self.file_tracers.items()
+-            if v not in self.disabled_plugins
+-        }
+-        self.covdata.add_file_tracers(file_tracers)
++        if self.file_tracers:
++            file_tracers = {
++                self.cached_mapped_file(k): v
++                for k, v in self.file_tracers.items()
++                if v not in self.disabled_plugins
++            }
++            self.covdata.add_file_tracers(file_tracers)
+ 
+         self._clear_data()
+         return True
+--- a/coverage/sqldata.py
++++ b/coverage/sqldata.py
+@@ -281,6 +281,7 @@
+         self._current_context: str | None = None
+         self._current_context_id: int | None = None
+         self._query_context_ids: list[int] | None = None
++        self._pending_lines: dict[str, dict[str, set[int]]] = {}
+ 
+     __repr__ = auto_repr
+ 
+@@ -301,6 +302,7 @@
+ 
+     def _reset(self) -> None:
+         """Reset our attributes."""
++        self._pending_lines = {}
+         self.close(force=True)
+         self._file_map = {}
+         self._have_used = False
+@@ -419,12 +421,80 @@
++    @_locked
++    def _flush_pending_lines(self) -> None:
++        """Write buffered contexts together, without recursively flushing."""
++        if self._pid != os.getpid():
++            self._start_using()
++            return
++        if not self._pending_lines:
++            return
++        pending = self._pending_lines
++        self._pending_lines = {}
++        self._start_using()
++        self._choose_lines_or_arcs(lines=True)
++        try:
++            with self._connect() as con:
++                if self._has_arcs:
++                    raise DataError("Can't add line measurements to existing branch data")
++                con.execute_void(
++                    "INSERT OR IGNORE INTO meta (key, value) VALUES ('has_arcs', '0')"
++                )
++                filenames = {name for fmap in pending.values() for name in fmap}
++                new_files = [(name,) for name in filenames if name not in self._file_map]
++                if new_files:
++                    con.executemany_void("INSERT OR IGNORE INTO file (path) VALUES (?)", new_files)
++                    with con.execute("SELECT id, path FROM file") as cur:
++                        self._file_map.update({path: file_id for file_id, path in cur})
++                with con.execute("SELECT context, id FROM context") as cur:
++                    ctx_map = dict(cur)
++                existing_contexts = set(ctx_map)
++                new_contexts = [(context,) for context in pending if context not in ctx_map]
++                if new_contexts:
++                    con.executemany_void(
++                        "INSERT OR IGNORE INTO context (context) VALUES (?)", new_contexts
++                    )
++                    with con.execute("SELECT context, id FROM context") as cur:
++                        ctx_map = dict(cur)
++                rows = []
++                for context, fmap in pending.items():
++                    context_id = ctx_map[context]
++                    existing = {}
++                    if context in existing_contexts:
++                        with con.execute(
++                            "SELECT file_id, numbits FROM line_bits WHERE context_id = ?",
++                            (context_id,),
++                        ) as cur:
++                            existing = dict(cur)
++                    for filename, linenos in fmap.items():
++                        bits = nums_to_numbits(linenos)
++                        self._hasher.update(filename)
++                        self._hasher.update(bits)
++                        file_id = self._file_map[filename]
++                        if file_id in existing:
++                            bits = numbits_union(bits, existing[file_id])
++                        rows.append((file_id, context_id, bits))
++                con.executemany_void(
++                    "INSERT OR REPLACE INTO line_bits (file_id, context_id, numbits) VALUES (?, ?, ?)",
++                    rows,
++                )
++        except BaseException:
++            for context, fmap in pending.items():
++                buffered = self._pending_lines.setdefault(context, {})
++                for filename, linenos in fmap.items():
++                    buffered.setdefault(filename, set()).update(linenos)
++            raise
++
+     def _connect(self) -> SqliteDb:
+         """Get the SqliteDb object to use."""
++        if self._pending_lines:
++            self._flush_pending_lines()
+         if threading.get_ident() not in self._dbs:
+             self._reap_dead_thread_dbs()
+             self._open_db()
+         return self._dbs[threading.get_ident()]
+ 
+     def __bool__(self) -> bool:
++        if self._pending_lines:
++            self._flush_pending_lines()
+         if threading.get_ident() not in self._dbs and not os.path.exists(self._filename):
+             return False
+         try:
+             with self._connect() as con:
+@@ -574,30 +644,18 @@
+             if self._debug.should("dataop2"):
+                 for filename, linenos in sorted(line_data.items()):
+                     self._debug.write(f"  {filename}: {linenos}")
++        if self._read_only:
++            raise DataError("Can't add to read-only data")
++        if self._has_arcs:
++            raise DataError("Can't add line measurements to existing branch data")
+         self._start_using()
+-        self._choose_lines_or_arcs(lines=True)
+         if not line_data:
++            self._choose_lines_or_arcs(lines=True)
+             return
+-        with self._connect() as con:
+-            self._set_context_id()
+-            for filename, linenos in line_data.items():
+-                self._hasher.update(filename)
+-                line_bits = nums_to_numbits(linenos)
+-                self._hasher.update(line_bits)
+-                file_id = self._file_id(filename, add=True)
+-                query = "SELECT numbits FROM line_bits WHERE file_id = ? AND context_id = ?"
+-                with con.execute(query, (file_id, self._current_context_id)) as cur:
+-                    existing = list(cur)
+-                if existing:
+-                    line_bits = numbits_union(line_bits, existing[0][0])
+-
+-                con.execute_void(
+-                    """
+-                    INSERT OR REPLACE INTO line_bits
+-                    (file_id, context_id, numbits) VALUES (?, ?, ?)
+-                    """,
+-                    (file_id, self._current_context_id, line_bits),
+-                )
++        buffered = self._pending_lines.setdefault(self._current_context or "", {})
++        for filename, linenos in line_data.items():
++            buffered.setdefault(filename, set()).update(linenos)
++        self._has_lines = True
+ 
+     @_locked
+     def add_arcs(self, arc_data: Mapping[str, Collection[TArc]]) -> None:
+@@ -750,6 +807,10 @@
+         directly from the test suite.
+ 
+         """
++        if self._pending_lines:
++            self._flush_pending_lines()
++        if other_data._pending_lines:
++            other_data._flush_pending_lines()
+         if self._debug.should("dataop"):
+             other_filename = getattr(other_data, "_filename", "???")
+             self._debug.write(f"Updating with data from {other_filename!r}")
+@@ -960,5 +1022,7 @@
+     def read(self) -> None:
+         """Start using an existing data file."""
++        if self._pending_lines:
++            self._flush_pending_lines()
+         if os.path.exists(self._filename):
+             with self._connect():
+                 self._have_used = True
+@@ -970,5 +1034,7 @@
+     def write(self) -> None:
+         """Ensure the data is written to the data file."""
++        if self._pending_lines:
++            self._flush_pending_lines()
+         unhashed_filename = None
+         if self._our_suffix and not self._wrote_hash:
+             unhashed_filename = self._filename
+@@ -1013,5 +1079,7 @@
+     def has_arcs(self) -> bool:
+         """Does the database have arcs (True) or lines (False)."""
++        if self._pending_lines:
++            self._flush_pending_lines()
+         return bool(self._has_arcs)
+ 
+     def measured_files(self) -> set[str]:
+@@ -1021,6 +1088,8 @@
+         arcs for that file are present in the data.
+ 
+         """
++        if self._pending_lines:
++            self._flush_pending_lines()
+         return set(self._file_map)
+ 
+     def measured_contexts(self) -> set[str]:
