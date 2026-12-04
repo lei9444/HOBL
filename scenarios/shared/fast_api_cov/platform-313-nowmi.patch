@@ -1,0 +1,100 @@
+Experimental delta against CPython 3.13.17 Lib/platform.py (https://github.com/python/cpython).
+Copyright Python Software Foundation and contributors.
+Licensed under PSF-2.0: https://docs.python.org/3.13/license.html
+
+--- a/Lib/platform.py
++++ b/Lib/platform.py
+@@ -119,10 +119,8 @@
+ import sys
+ import functools
+ import itertools
+-try:
+-    import _wmi
+-except ImportError:
+-    _wmi = None
++_wmi = None
++_wmi_initialized = False
+ 
+ ### Globals & Constants
+ 
+@@ -319,7 +317,13 @@
+ 
+ 
+ def _wmi_query(table, *keys):
+-    global _wmi
++    global _wmi, _wmi_initialized
++    if not _wmi_initialized:
++        try:
++            import _wmi
++        except ImportError:
++            _wmi = None
++        _wmi_initialized = True
+     if not _wmi:
+         raise OSError("not supported")
+     table = {
+@@ -386,7 +390,27 @@
+     return None
+ 
+ def _win32_ver(version, csd, ptype):
+-    # Try using WMI first, as this is the canonical source of data
++    try:
++        import winreg
++        cvkey = r'SOFTWARE\Microsoft\Windows NT\CurrentVersion'
++        access = winreg.KEY_READ | winreg.KEY_WOW64_64KEY
++        with winreg.OpenKeyEx(winreg.HKEY_LOCAL_MACHINE, cvkey, 0, access) as key:
++            major = int(winreg.QueryValueEx(key, 'CurrentMajorVersionNumber')[0])
++            minor = int(winreg.QueryValueEx(key, 'CurrentMinorVersionNumber')[0])
++            build = int(winreg.QueryValueEx(key, 'CurrentBuildNumber')[0])
++            current_type = ptype
++            try:
++                current_type = winreg.QueryValueEx(key, 'CurrentType')[0]
++            except OSError:
++                pass
++        winver = sys.getwindowsversion()
++        spmajor, spminor = winver.service_pack_major, winver.service_pack_minor
++        service_pack = f'SP{spmajor}.{spminor}' if spminor else f'SP{spmajor}'
++        return f'{major}.{minor}.{build}', service_pack, current_type, winver.product_type == 1
++    except (ImportError, OSError, ValueError):
++        pass
++
++    # WMI remains the fallback if registry information is unavailable.
+     try:
+         (version, product_type, ptype, spmajor, spminor)  = _wmi_query(
+             'OS',
+@@ -835,6 +859,17 @@
+ 
+ 
+ def _get_machine_win32():
++    try:
++        import winreg
++        envkey = r'SYSTEM\CurrentControlSet\Control\Session Manager\Environment'
++        access = winreg.KEY_READ | winreg.KEY_WOW64_64KEY
++        with winreg.OpenKeyEx(winreg.HKEY_LOCAL_MACHINE, envkey, 0, access) as key:
++            architecture = winreg.QueryValueEx(key, 'PROCESSOR_ARCHITECTURE')[0]
++        if architecture:
++            return architecture
++    except (ImportError, OSError, ValueError):
++        pass
++
+     # Try to use the PROCESSOR_* environment variables
+     # available on Win XP and later; see
+     # http://support.microsoft.com/kb/888731 and
+@@ -869,6 +904,18 @@
+         return func() or ''
+ 
+     def get_win32():
++        try:
++            import winreg
++            cpukey = r'HARDWARE\DESCRIPTION\System\CentralProcessor\0'
++            access = winreg.KEY_READ | winreg.KEY_WOW64_64KEY
++            with winreg.OpenKeyEx(winreg.HKEY_LOCAL_MACHINE, cpukey, 0, access) as key:
++                ident = winreg.QueryValueEx(key, 'Identifier')[0]
++                vendor = winreg.QueryValueEx(key, 'VendorIdentifier')[0]
++            if ident and vendor:
++                return f'{ident}, {vendor}'
++        except (ImportError, OSError, ValueError):
++            pass
++
+         try:
+             manufacturer, caption = _wmi_query('CPU', 'Manufacturer', 'Caption')
+         except OSError:

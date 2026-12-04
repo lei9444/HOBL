@@ -215,7 +215,7 @@ Use `fast_api:cov_variant=stock`, `reuse`, or `combined` on Windows;
 use `mac_fast_api:cov_variant=stock`, `reuse`, or `combined` on macOS.
 `stock` versus `reuse` isolates report reuse; `reuse` versus `combined` measures
 the additional bitmap change. There is no bitmap-only variant. On Windows,
-also hold the independent path and Proactor switches below constant when comparing reports.
+also hold the independent path, Proactor and platform switches below constant when comparing reports.
 
 Each loop copies the pinned `pytest-cov==7.1.0` and `coverage==7.17.2` into a
 fresh private overlay, validates source SHA-256 before/after patching, and checks
@@ -271,7 +271,7 @@ fast_api:cov_variant=combined fast_api:cov_winabs=off fast_api:realpath_variant=
 ```
 
 For an entirely stock comparison also set `fast_api:cov_variant=stock`,
-`fast_api:proactor_wakeup=off`, and both path switches to `off`.
+`fast_api:proactor_wakeup=off`, `fast_api:platform_nowmi=off`, and both path switches to `off`.
 Also disable `cov_numbits`, `cov_sqlite_keepopen`, `xdist_parallel_start`, and
 `xdist_early_exit` using the comparison block below, and set `cov_buffered_lines=off`.
 `realpath_variant=stock` loads verified original
@@ -426,6 +426,38 @@ timing boundaries. No re-prep, installed venv edits or Mac scenario changes are
 required; the shared helper defaults this option to `off` for Mac callers.
 Measure full FastAPI wall time on the lab DUT; local fixture parity does not
 establish a speedup on another machine.
+
+### Windows platform queries without eager WMI
+
+`fast_api:platform_nowmi=on` (default) uses a private, SHA-256-verified CPython
+3.13.17 `platform.py` overlay. Windows version/build, native architecture and
+processor description come from the 64-bit registry view; product type and
+service-pack numbers use `sys.getwindowsversion()`. `_wmi` is imported lazily
+only if registry queries fail or required data is absent. Existing WMI/environment
+fallback behavior is retained rather than returning invented platform values.
+
+Keep all other options, workers, loops, drive and tracing settings fixed:
+
+```text
+fast_api:platform_nowmi=off
+fast_api:platform_nowmi=on
+```
+
+The startup hook composes with `proactor_wakeup=off|iocp` and intercepts only
+`platform`, before pytest/anyio can import it. Late activation or changed source
+fails explicitly. Controller, worker and subprocess receipts attest the loaded
+module, interpreter identity, source hash and absence of `_wmi`. A successful
+`on` trial fails verification if fallback actually loads WMI; a failed pytest
+trial preserves the reason in `platform_verify_error`. Final trial fields include
+`platform_nowmi`, `platform_sha256`, `platform_path`, `platform_workers`,
+`platform_processes`, `platform_wmi_loaded`, and `platform_telemetry_children`.
+
+No installed stdlib/venv files are edited and no re-prep is needed (Win 12 /
+Mac 10 unchanged). Mac scripts and parameters remain unchanged; shared helper
+default is `off`. Native Windows Python 3.13.17 API parity and registry-fallback
+fixtures are covered; verify full FastAPI wall time on the lab DUT before
+claiming a speedup. This changes test-process startup only, not the `uv build`
+command or its isolated environment.
 
 ## Notes
 

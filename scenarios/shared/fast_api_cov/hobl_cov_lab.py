@@ -152,11 +152,39 @@ def prepare_proactor(git, overlay):
     (root / "settings.json").write_text(json.dumps(
         {"variant": "iocp", "python": sys.executable, "hashes": helper.IOCP_SHA256}), encoding="utf-8")
     shutil.copyfile(Path(__file__).with_name("hobl_proactor_lab.py"), overlay / "_hobl_proactor_lab.py")
-    # site normally prints and suppresses Exception; turn activation failures into a fatal startup error.
-    (overlay / "sitecustomize.py").write_text(
-        "try:\n    import _hobl_proactor_lab\n    _hobl_proactor_lab.activate()\n"
-        "except Exception as error:\n    raise SystemExit(' ERROR - IOCP startup activation: ' + str(error)) from error\n",
-        encoding="utf-8")
+
+
+def prepare_platform(git, overlay):
+    import sysconfig
+    helper = load_helper("hobl_platform_lab")
+    helper.check_runtime()
+    source = Path(sysconfig.get_path("stdlib")) / "platform.py"
+    check_source(source, helper.STOCK_SHA256)
+    root = overlay / "platform"
+    root.mkdir()
+    (root / "receipts").mkdir()
+    target = root / "platform.py"
+    shutil.copyfile(source, target)
+    apply_delta(git, root, target, "platform-313-nowmi.patch", 2)
+    check_source(target, helper.NOWMI_SHA256)
+    (root / "settings.json").write_text(json.dumps(
+        {"variant": "on", "python": sys.executable, "sha256": helper.NOWMI_SHA256}), encoding="utf-8")
+    shutil.copyfile(Path(__file__).with_name("hobl_platform_lab.py"), overlay / "_hobl_platform_lab.py")
+
+
+def prepare_startup(overlay, proactor_wakeup, platform_nowmi):
+    hooks = []
+    if platform_nowmi == "on":
+        hooks.append(("_hobl_platform_lab", "Platform"))
+    if proactor_wakeup == "iocp":
+        hooks.append(("_hobl_proactor_lab", "IOCP"))
+    if hooks:
+        # One writer composes hooks. site normally suppresses Exception, so fail startup explicitly.
+        content = "".join(
+            f"try:\n    import {module}\n    {module}.activate()\n"
+            f"except Exception as error:\n    raise SystemExit(' ERROR - {label} startup activation: ' + str(error)) from error\n"
+            for module, label in hooks)
+        (overlay / "sitecustomize.py").write_text(content, encoding="utf-8")
 
 
 def xdist_manager_variant(parallel, early_exit):
@@ -165,15 +193,18 @@ def xdist_manager_variant(parallel, early_exit):
 
 
 def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="off", cov_numbits="off",
-            cov_sqlite_keepopen="off", xdist_parallel_start="off", xdist_early_exit="off", cov_buffered_lines="off"):
+            cov_sqlite_keepopen="off", xdist_parallel_start="off", xdist_early_exit="off", cov_buffered_lines="off",
+            platform_nowmi="off"):
     if overlay.name not in VARIANTS:
         raise ValueError(f"Unknown coverage lab variant: {overlay.name}")
     if (cov_winabs not in ("off", "on") or realpath_variant not in ("off", "stock", "exact")
             or proactor_wakeup not in ("off", "iocp") or cov_numbits not in ("off", "on")
             or cov_sqlite_keepopen not in ("off", "on") or xdist_parallel_start not in ("off", "on")
-            or xdist_early_exit not in ("off", "on") or cov_buffered_lines not in ("off", "on")):
+            or xdist_early_exit not in ("off", "on") or cov_buffered_lines not in ("off", "on")
+            or platform_nowmi not in ("off", "on")):
         raise ValueError("Invalid Windows path optimization selection")
-    if (cov_winabs != "off" or realpath_variant != "off" or proactor_wakeup != "off") and sys.platform != "win32":
+    if (cov_winabs != "off" or realpath_variant != "off" or proactor_wakeup != "off"
+            or platform_nowmi != "off") and sys.platform != "win32":
         raise ValueError("Path optimizations require Windows")
     report, reader = VARIANTS[overlay.name]
     pytest_cov = venv_package("pytest-cov", "pytest_cov", "7.1.0")
@@ -239,23 +270,27 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
         prepare_realpath(git, overlay, realpath_variant)
     if proactor_wakeup == "iocp":
         prepare_proactor(git, overlay)
+    if platform_nowmi == "on":
+        prepare_platform(git, overlay)
+    prepare_startup(overlay, proactor_wakeup, platform_nowmi)
     (overlay / "settings.json").write_text(json.dumps(
         {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup,
          "cov_numbits": cov_numbits, "cov_sqlite_keepopen": cov_sqlite_keepopen,
          "xdist_parallel_start": xdist_parallel_start, "xdist_early_exit": xdist_early_exit,
-         "cov_buffered_lines": cov_buffered_lines}), encoding="utf-8")
+         "cov_buffered_lines": cov_buffered_lines, "platform_nowmi": platform_nowmi}), encoding="utf-8")
     shutil.copyfile(__file__, overlay / Path(__file__).name)
     (overlay / "source.txt").write_text(str(Path.cwd().resolve()), encoding="utf-8")
     print(f"Prepared {overlay.name} in {overlay} from {pytest_cov} and {coverage}")
 
 
 def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="off", cov_numbits="off",
-             cov_sqlite_keepopen="off", xdist_parallel_start="off", xdist_early_exit="off", cov_buffered_lines="off"):
+             cov_sqlite_keepopen="off", xdist_parallel_start="off", xdist_early_exit="off", cov_buffered_lines="off",
+             platform_nowmi="off"):
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
     if settings != {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup,
                     "cov_numbits": cov_numbits, "cov_sqlite_keepopen": cov_sqlite_keepopen,
                     "xdist_parallel_start": xdist_parallel_start, "xdist_early_exit": xdist_early_exit,
-                    "cov_buffered_lines": cov_buffered_lines}:
+                    "cov_buffered_lines": cov_buffered_lines, "platform_nowmi": platform_nowmi}:
         raise ValueError("Overlay path settings do not match requested variants")
     report, reader = VARIANTS[overlay.name]
     engine = overlay / "pytest_cov" / "engine.py"
@@ -284,7 +319,7 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
                 cov_numbits=cov_numbits, numbits_variant=numbits_variant,
                 numbits_sha256=check_source(numbits, NUMBITS_SHA256[numbits_variant]), numbits_path=str(numbits),
                 python=sys.version.split()[0], python_executable=sys.executable,
-                xdist_parallel_start=xdist_parallel_start, xdist_early_exit=xdist_early_exit)
+                xdist_parallel_start=xdist_parallel_start, xdist_early_exit=xdist_early_exit, platform_nowmi=platform_nowmi)
     if xdist_parallel_start == "on" or xdist_early_exit == "on":
         manager = overlay / "xdist" / "workermanage.py"
         kind = xdist_manager_variant(xdist_parallel_start, xdist_early_exit)
@@ -340,6 +375,11 @@ def pytest_sessionstart(session):
     if session.config.rootpath.resolve() != Path((overlay / "source.txt").read_text(encoding="utf-8")):
         return
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
+    if settings["platform_nowmi"] == "on":
+        platform = sys.modules.get("_hobl_platform_lab")
+        if platform is None:
+            raise RuntimeError("Platform startup activation is missing; sitecustomize did not run")
+        platform.record_pytest(session.config)
     numbits = Path(sys.modules["coverage.numbits"].__file__).resolve(strict=True)
     if numbits != overlay / "coverage" / "numbits.py":
         raise RuntimeError(f"pytest loaded {numbits}, not the requested overlay in {overlay}")
@@ -405,9 +445,9 @@ def pytest_sessionstart(session):
 
 def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, cov_winabs="off", realpath_variant="off",
              proactor_wakeup="off", cov_numbits="off", cov_sqlite_keepopen="off", xdist_parallel_start="off", xdist_early_exit="off",
-             cov_buffered_lines="off"):
+             cov_buffered_lines="off", platform_nowmi="off"):
     expected = identity(overlay, cov_winabs, realpath_variant, proactor_wakeup, cov_numbits, cov_sqlite_keepopen,
-                        xdist_parallel_start, xdist_early_exit, cov_buffered_lines)
+                        xdist_parallel_start, xdist_early_exit, cov_buffered_lines, platform_nowmi)
     path = overlay / "loaded.json"
     if not path.is_file():
         raise ValueError("The pytest controller did not attest the requested coverage variant; see the test log")
@@ -432,6 +472,13 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
             if exit_code == 0:
                 raise
             receipt["proactor_verify_error"] = str(error)
+    if platform_nowmi == "on":
+        try:
+            receipt.update(load_helper("hobl_platform_lab").verify(overlay, workers))
+        except (OSError, ValueError, KeyError, RuntimeError) as error:
+            if exit_code == 0:
+                raise
+            receipt["platform_verify_error"] = str(error)
     report, bitmap = (receipt.get(key) for key in TIMINGS)
     valid = (all(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
                  for value in (report, bitmap)) and 0 < bitmap <= report)
@@ -482,15 +529,17 @@ if __name__ == "__main__":
         command.add_argument("--xdist-parallel-start", choices=("off", "on"), default="off")
         command.add_argument("--xdist-early-exit", choices=("off", "on"), default="off")
         command.add_argument("--cov-buffered-lines", choices=("off", "on"), default="off")
+        command.add_argument("--platform-nowmi", choices=("off", "on"), default="off")
     args = parser.parse_args()
     try:
         if args.action == "prepare":
             prepare(args.overlay.resolve(), args.cov_winabs, args.realpath_variant, args.proactor_wakeup, args.cov_numbits,
-                    args.cov_sqlite_keepopen, args.xdist_parallel_start, args.xdist_early_exit, args.cov_buffered_lines)
+                    args.cov_sqlite_keepopen, args.xdist_parallel_start, args.xdist_early_exit, args.cov_buffered_lines,
+                    args.platform_nowmi)
         else:
             finalize(args.overlay.resolve(), args.metrics, args.trials, args.receipt,
                      args.workers, args.loop, args.exit_code, args.cov_winabs, args.realpath_variant, args.proactor_wakeup,
                      args.cov_numbits, args.cov_sqlite_keepopen, args.xdist_parallel_start, args.xdist_early_exit,
-                     args.cov_buffered_lines)
+                     args.cov_buffered_lines, args.platform_nowmi)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f" ERROR - Coverage variant: {error}")
