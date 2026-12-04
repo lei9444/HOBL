@@ -8,6 +8,7 @@ import importlib.util
 import io
 import itertools
 import json
+import marshal
 import os
 from pathlib import Path
 import shutil
@@ -20,6 +21,7 @@ from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
+WINDOWS_RUNTIME_SUPPORTED = sys.platform == "win32" and sys.version_info[:3] in ((3, 12, 10), (3, 13, 17))
 spec = importlib.util.spec_from_file_location("hobl_cov_lab", ROOT / "hobl_cov_lab.py")
 lab = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lab)
@@ -275,7 +277,7 @@ print("SQLITE_HANDLES_PASS")
                     overlay / "coverage" / "collector.py", lab.COLLECTOR_SHA256[kind]))
                 baseline = snapshot if baseline is None else baseline
                 self.assertEqual(snapshot, baseline)
-        if sys.platform == "win32" and sys.version_info[:3] == (3, 13, 17):
+        if WINDOWS_RUNTIME_SUPPORTED:
             options.update(cov_winabs="on", realpath_variant="exact", proactor_wakeup="iocp", cov_numbits="on",
                            xdist_parallel_start="on", xdist_early_exit="on")
             overlay = self.make_overlay("combined", "all-with-buffered", isolated_cli=True, **options)
@@ -368,7 +370,7 @@ print("SQLITE_HANDLES_PASS")
                         self.assertEqual(receipt["xdist_dsession_sha256"], lab.DSESSION_SHA256[dkind])
                     baseline = snapshot if baseline is None else baseline
                     self.assertEqual(snapshot, baseline)
-        if sys.platform == "win32" and sys.version_info[:3] == (3, 13, 17):
+        if WINDOWS_RUNTIME_SUPPORTED:
             options.update(cov_winabs="on", realpath_variant="exact", proactor_wakeup="iocp")
             overlay = self.make_overlay("combined", "all-optimizations", isolated_cli=True, **options)
             receipt, snapshot = self.small_trial(overlay, "4", **options)
@@ -520,7 +522,138 @@ print("SQLITE_HANDLES_PASS")
         self.assertFalse((overlay / "realpath").exists())
         self.assertFalse((overlay / "sitecustomize.py").exists())
 
-    @unittest.skipUnless(sys.platform == "win32" and sys.version_info[:3] == (3, 13, 17), "Requires Windows CPython 3.13.17")
+    def test_native_overlay_runtime_guards_reject_unverified_versions(self):
+        import hobl_realpath_lab as realpath
+        import hobl_proactor_lab as proactor
+        for helper in (realpath, proactor):
+            for version in ((3, 12, 9), (3, 12, 11), (3, 13, 16), (3, 14, 0)):
+                with self.subTest(helper=helper.__name__, version=version), \
+                        patch.object(helper.sys, "version_info", version):
+                    with self.assertRaisesRegex(ValueError, "3.12.10 or 3.13.17"):
+                        helper.check_runtime()
+            with patch.object(helper.sys, "platform", "darwin"):
+                with self.assertRaisesRegex(ValueError, "Windows"):
+                    helper.check_runtime()
+
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
+    def test_version_keyed_realpath_and_iocp_fingerprints_and_settings(self):
+        import ntpath
+        import sysconfig
+        import hobl_realpath_lab as realpath
+        import hobl_proactor_lab as proactor
+        version = sys.version_info[:3]
+        stdlib = Path(sysconfig.get_path("stdlib"))
+        lab.check_source(stdlib / "ntpath.py", realpath.SOURCE_SHA256[version]["stock"])
+        self.assertEqual(hashlib.sha256(marshal.dumps(ntpath.realpath.__code__, 2)).hexdigest(),
+                         realpath.CODE_SHA256[version]["stock"])
+        for name, digest in proactor.STOCK_SHA256[version].items():
+            lab.check_source(stdlib / "asyncio" / name, digest)
+        overlay = self.make_overlay("combined", "runtime-fingerprints", isolated_cli=True,
+                                    realpath_variant="exact", proactor_wakeup="iocp")
+        lab.check_source(overlay / "realpath" / "ntpath.py", realpath.SOURCE_SHA256[version]["exact"])
+        self.assertEqual(hashlib.sha256((overlay / "realpath" / "code.bin").read_bytes()).hexdigest(),
+                         realpath.CODE_SHA256[version]["exact"])
+        for name, digest in proactor.IOCP_SHA256[version].items():
+            lab.check_source(overlay / "proactor" / name, digest)
+        other = (3, 13, 17) if version == (3, 12, 10) else (3, 12, 10)
+        for component in ("realpath", "proactor"):
+            path = overlay / component / "settings.json"
+            original = path.read_bytes()
+            settings = json.loads(original)
+            self.assertEqual(settings["python_version"], list(version))
+            settings["python_version"] = list(other)
+            path.write_text(json.dumps(settings), encoding="utf-8")
+            try:
+                # Importing coverage triggers realpath; IOCP is activated by sitecustomize.
+                result = subprocess.run([sys.executable, "-B", "-c", "import coverage; print('MUST_NOT_PASS')"],
+                                        env={**os.environ, "PYTHONPATH": str(overlay)},
+                                        capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("MUST_NOT_PASS", result.stdout)
+            finally:
+                path.write_bytes(original)
+
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
+    def test_all_optimizations_with_real_coverage_subprocess_patch_and_telemetry(self):
+        (self.root / "tests" / "test_telemetry").mkdir(parents=True)
+        (self.root / "tests" / "__init__.py").touch()
+        (self.root / "tests" / "test_telemetry" / "__init__.py").touch()
+        (self.root / "tests" / "test_telemetry" / "_subprocess.py").write_text(
+            "import coverage, sys, os, asyncio\n"
+            "assert os.environ.get('COVERAGE_PROCESS_CONFIG')\n"
+            "if os.environ['ALL_OPTIMIZED'] == '1':\n"
+            "    assert hasattr(asyncio.windows_events.IocpProactor, 'wakeup')\n"
+            "from subject import answer\nassert answer(3) == 43\n", encoding="utf-8")
+        (self.root / "subject.py").write_text("def answer(value):\n    return 40 + value\n", encoding="utf-8")
+        (self.root / "tests" / "test_subject.py").write_text(
+            "import os, sys, subprocess, asyncio, threading\nfrom subject import answer\n"
+            "def test_main():\n"
+            "    async def work(): return answer(1)\n"
+            "    assert asyncio.run(work()) == 41\n"
+            "def test_background():\n"
+            "    results = []\n"
+            "    def work():\n"
+            "        loop = asyncio.ProactorEventLoop()\n"
+            "        try:\n"
+            "            if os.environ['ALL_OPTIMIZED'] == '1': assert loop._ssock is None\n"
+            "            async def value(): return answer(2)\n"
+            "            results.append(loop.run_until_complete(value()))\n"
+            "        finally: loop.close()\n"
+            "    thread = threading.Thread(target=work); thread.start(); thread.join(10)\n"
+            "    assert not thread.is_alive() and results == [42]\n"
+            "def test_child():\n"
+            "    subprocess.run([sys.executable, '-m', 'tests.test_telemetry._subprocess'], check=True)\n",
+            encoding="utf-8")
+        (self.root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+        (self.root / ".coveragerc").write_text(
+            "[run]\nsource = subject\npatch =\n    subprocess\n    _exit\n", encoding="utf-8")
+        baseline = None
+        for optimized in (False, True):
+            options = {}
+            if optimized:
+                options = dict(cov_winabs="on", realpath_variant="exact", proactor_wakeup="iocp",
+                               cov_numbits="on", cov_sqlite_keepopen="on", xdist_parallel_start="on",
+                               xdist_early_exit="on", cov_buffered_lines="on")
+            overlay = self.make_overlay("combined" if optimized else "stock", f"full-stack-{optimized}",
+                                        isolated_cli=True, **options)
+            env = {**os.environ, "PYTHONPATH": str(overlay) + os.pathsep + str(self.root),
+                   "PYTEST_PLUGINS": "hobl_cov_lab", "PYTHONDONTWRITEBYTECODE": "1",
+                   "ALL_OPTIMIZED": "1" if optimized else "0"}
+            env.pop("PYTEST_CURRENT_TEST", None)
+            result = subprocess.run([sys.executable, "-m", "pytest", "-n", "2", "--dist", "loadgroup",
+                                     "--cov", "--cov-context=test", "--cov-report=term", "tests"],
+                                    cwd=self.root, env=env, capture_output=True, text=True, timeout=90)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("3 passed", result.stdout)
+            from coverage import CoverageData
+            data = CoverageData(basename=str(self.root / ".coverage"))
+            data.read()
+            snapshot = {Path(file).name: (sorted(data.lines(file)), {line: sorted(contexts) for line, contexts in data.contexts_by_lineno(file).items()})
+                        for file in data.measured_files()}
+            data.close(force=True)
+            baseline = snapshot if baseline is None else baseline
+            self.assertEqual(snapshot, baseline)
+            metrics = self.root / "metrics.csv"
+            metrics.write_text("scenario_runtime,3\nbuild_time,1\ntest_time,2\n", encoding="utf-8")
+            args = [sys.executable, "-I", "-B", ROOT / "hobl_cov_lab.py", "finalize", overlay,
+                    "--metrics", metrics, "--trials", self.root / "trials.jsonl", "--receipt", self.root / "receipt.json",
+                    "--workers", "2", "--loop", "1", "--exit-code", "0"]
+            for key, value in options.items():
+                args.extend(["--" + key.replace("_", "-"), value])
+            finalized = subprocess.run(args, capture_output=True, text=True, timeout=30)
+            self.assertEqual(finalized.returncode, 0, finalized.stdout + finalized.stderr)
+            receipt = json.loads((self.root / "receipt.json").read_text())
+            self.assertEqual(receipt["python"], sys.version.split()[0])
+            if optimized:
+                self.assertEqual(receipt["realpath_workers"], 2)
+                self.assertEqual(receipt["proactor_workers"], 2)
+                self.assertEqual(receipt["realpath_telemetry_children"], 1)
+                self.assertEqual(receipt["collector_variant"], "buffered")
+                self.assertEqual(receipt["sqldata_variant"], "bitmap+keepopen+buffered")
+                self.assertEqual(receipt["xdist_workermanage_variant"], "parallel+early_exit")
+                self.assertTrue(all(receipt[key] == value for key, value in options.items()))
+
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
     def test_native_iocp_wakeup_concurrency_signals_fallback_and_time_wait(self):
         overlay = self.make_overlay("combined", "iocp-native", isolated_cli=True, proactor_wakeup="iocp")
         result = subprocess.run([sys.executable, "-B", ROOT / "tests" / "proactor_fixture.py", "-v"],
@@ -529,7 +662,7 @@ print("SQLITE_HANDLES_PASS")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Ran 8 tests", result.stderr)
 
-    @unittest.skipUnless(sys.platform == "win32" and sys.version_info[:3] == (3, 13, 17), "Requires Windows CPython 3.13.17")
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
     def test_iocp_startup_uses_only_two_modules_and_fails_closed(self):
         overlay = self.make_overlay("combined", "iocp-imports", isolated_cli=True, proactor_wakeup="iocp")
         code = r'''
@@ -572,12 +705,12 @@ print("EARLY_TWO_MODULES_PASS")
         self.assertNotIn("MUST_NOT_RUN", result.stdout)
         self.assertIn("IOCP startup activation", result.stderr)
 
-    @unittest.skipUnless(sys.platform == "win32" and sys.version_info[:3] == (3, 13, 17), "Requires Windows CPython 3.13.17")
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
     def test_real_pytest_iocp_matrix_and_failed_finalize_diagnostics(self):
         import hobl_proactor_lab as proactor
         import sysconfig
         original_stdlib = {name: hashlib.sha256((Path(sysconfig.get_path("stdlib")) / "asyncio" / name).read_bytes()).hexdigest()
-                           for name in proactor.STOCK_SHA256}
+                           for name in proactor.STOCK_SHA256[sys.version_info[:3]]}
         (self.root / "tests" / "test_telemetry").mkdir(parents=True)
         (self.root / "tests" / "__init__.py").touch()
         (self.root / "tests" / "test_telemetry" / "__init__.py").touch()
@@ -635,8 +768,8 @@ print("EARLY_TWO_MODULES_PASS")
                     saved = json.loads(receipt.read_text())
                     self.assertEqual(saved["proactor_wakeup"], wakeup)
                     if wakeup == "iocp":
-                        self.assertEqual(saved["proactor_windows_events_sha256"], proactor.IOCP_SHA256["windows_events.py"])
-                        self.assertEqual(saved["proactor_events_sha256"], proactor.IOCP_SHA256["proactor_events.py"])
+                        self.assertEqual(saved["proactor_windows_events_sha256"], proactor.IOCP_SHA256[sys.version_info[:3]]["windows_events.py"])
+                        self.assertEqual(saved["proactor_events_sha256"], proactor.IOCP_SHA256[sys.version_info[:3]]["proactor_events.py"])
                         self.assertEqual(saved["proactor_workers"], int(workers))
                         self.assertGreaterEqual(saved["proactor_processes"], int(workers) + 2)
                         self.assertEqual(proactor.verify(overlay, "auto")["proactor_workers"], int(workers))
@@ -679,7 +812,7 @@ print("EARLY_TWO_MODULES_PASS")
         for name, digest in original_stdlib.items():
             self.assertEqual(hashlib.sha256((Path(sysconfig.get_path("stdlib")) / "asyncio" / name).read_bytes()).hexdigest(), digest)
 
-    @unittest.skipUnless(sys.platform == "win32" and sys.version_info[:3] == (3, 13, 17), "Requires Windows CPython 3.13.17")
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
     def test_worker_crash_writes_diagnostic_trial_without_masking_pytest_failure(self):
         overlay = self.make_overlay("combined", "iocp-crash", "on", "exact", isolated_cli=True, proactor_wakeup="iocp")
         (self.root / "subject.py").write_text("def answer():\n    return 42\n", encoding="utf-8")
@@ -711,12 +844,12 @@ print("EARLY_TWO_MODULES_PASS")
         self.assertNotIn("realpath_workers", failed)
         self.assertNotIn("proactor_workers", failed)
 
-    @unittest.skipUnless(sys.platform == "win32" and sys.version_info[:3] == (3, 13, 17), "Requires Windows CPython 3.13.17")
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
     def test_staged_runtime_venv_launcher_identity_with_xdist_and_telemetry(self):
         helper = ROOT.parents[1] / "windows" / "fast_api" / "fast_api_resources" / "fast_api_runtime.py"
         import sysconfig
-        version = "3.13.17-arm" if sysconfig.get_platform() == "win-arm64" else "3.13.17"
-        runtime = self.root / "python-3.13.17"
+        version = sys.version.split()[0] + ("-arm" if sysconfig.get_platform() == "win-arm64" else "")
+        runtime = self.root / ("python-" + version)
         venv = self.root / ".venv"
         subprocess.run([sys._base_executable, "-I", "-B", helper, "stage", runtime, version],
                        check=True, capture_output=True, timeout=90)
@@ -729,15 +862,16 @@ print("EARLY_TWO_MODULES_PASS")
             "import sys, unittest; "
             f"sys.path.insert(0, {str(Path(__file__).parent)!r}); "
             "import test_cov_lab; "
-            "suite = unittest.TestSuite([test_cov_lab.CoverageOverlayTests("
-            "'test_real_windows_path_combinations_attest_controller_workers_and_child')]); "
+            "suite = unittest.TestSuite(test_cov_lab.CoverageOverlayTests(name) for name in ("
+            "'test_real_windows_path_combinations_attest_controller_workers_and_child',"
+            "'test_all_optimizations_with_real_coverage_subprocess_patch_and_telemetry')); "
             "sys.exit(not unittest.TextTestRunner().run(suite).wasSuccessful())"
         )
         result = subprocess.run([python, "-I", "-B", "-c", code], capture_output=True, text=True, timeout=120)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Ran 1 test", result.stderr)
+        self.assertIn("Ran 2 tests", result.stderr)
 
-    @unittest.skipUnless(sys.platform == "win32" and sys.version_info[:3] == (3, 13, 17), "Requires Windows CPython 3.13.17")
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
     def test_real_windows_path_combinations_attest_controller_workers_and_child(self):
         import hobl_realpath_lab as realpath
         (self.root / "tests" / "test_telemetry").mkdir(parents=True)
@@ -804,11 +938,11 @@ print("EARLY_TWO_MODULES_PASS")
                     if variant == "off":
                         self.assertFalse((overlay / "realpath").exists())
                         continue
-                    self.assertEqual(receipt["realpath_code_sha256"], realpath.CODE_SHA256[variant])
+                    self.assertEqual(receipt["realpath_code_sha256"], realpath.CODE_SHA256[sys.version_info[:3]][variant])
                     self.assertEqual(receipt["realpath_workers"], int(workers))
                     self.assertEqual(receipt["realpath_telemetry_children"], 1)
                     rows = [json.loads(p.read_text()) for p in (overlay / "realpath" / "receipts").glob("*.json")]
-                    self.assertTrue(all(row["realpath_code_sha256"] == realpath.CODE_SHA256[variant] for row in rows))
+                    self.assertTrue(all(row["realpath_code_sha256"] == realpath.CODE_SHA256[sys.version_info[:3]][variant] for row in rows))
                     self.assertTrue(all(row["files_sha256"] == receipt["files_sha256"] for row in rows))
                     self.assertTrue(all(os.path.samefile(row["python_executable"], sys.executable) for row in rows))
                     realpath.verify(overlay, variant, "auto", receipt["files_sha256"])
@@ -851,7 +985,7 @@ print("EARLY_TWO_MODULES_PASS")
         finally:
             code.write_bytes(original)
 
-    @unittest.skipUnless(sys.platform == "win32" and sys.version_info[:3] == (3, 13, 17), "Requires Windows CPython 3.13.17")
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
     def test_winabs_filesystem_edges_and_exact_realpath_call_count(self):
         overlay = self.make_overlay("combined", "edges", "on", "exact")
         script = r'''

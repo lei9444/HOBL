@@ -101,10 +101,12 @@ def prepare_realpath(git, overlay, variant):
     from types import CodeType
     realpath = load_helper("hobl_realpath_lab")
 
-    realpath.check_runtime()
+    version = realpath.check_runtime()
+    source_hashes = realpath.SOURCE_SHA256[version]
+    code_hashes = realpath.CODE_SHA256[version]
     frozen = ntpath.realpath.__code__
     source = Path(ntpath.__file__).resolve(strict=True)
-    check_source(source, realpath.SOURCE_SHA256["stock"])
+    check_source(source, source_hashes["stock"])
     root = overlay / "realpath"
     root.mkdir()
     (root / "receipts").mkdir()
@@ -118,16 +120,17 @@ def prepare_realpath(git, overlay, variant):
         return code
 
     if (frozen.co_filename != "<frozen ntpath>" or function_code() != frozen
-            or realpath.digest(marshal.dumps(frozen, 2)) != realpath.CODE_SHA256["stock"]):
+            or realpath.digest(marshal.dumps(frozen, 2)) != code_hashes["stock"]):
         raise RuntimeError("Installed ntpath source does not match the original frozen realpath")
     if variant == "exact":
-        apply_delta(git, root, target, "ntpath-313-realpath.patch", 2)
-    check_source(target, realpath.SOURCE_SHA256[variant])
+        apply_delta(git, root, target, realpath.PATCHES[version], 2)
+    check_source(target, source_hashes[variant])
     payload = marshal.dumps(function_code(), 2)
-    if realpath.digest(payload) != realpath.CODE_SHA256[variant]:
+    if realpath.digest(payload) != code_hashes[variant]:
         raise RuntimeError("Prepared realpath code does not match its verified SHA-256")
     (root / "code.bin").write_bytes(payload)
-    (root / "settings.json").write_text(json.dumps({"variant": variant, "python": sys.executable}), encoding="utf-8")
+    (root / "settings.json").write_text(json.dumps(
+        {"variant": variant, "python": sys.executable, "python_version": list(version)}), encoding="utf-8")
     package = overlay / "coverage"
     shutil.copyfile(Path(__file__).with_name("hobl_realpath_lab.py"), package / "_hobl_realpath_lab.py")
     with (package / "__init__.py").open("a", encoding="utf-8") as stream:
@@ -137,20 +140,23 @@ def prepare_realpath(git, overlay, variant):
 def prepare_proactor(git, overlay):
     import sysconfig
     helper = load_helper("hobl_proactor_lab")
-    helper.check_runtime()
+    version = helper.check_runtime()
+    stock_hashes = helper.STOCK_SHA256[version]
+    patched_hashes = helper.IOCP_SHA256[version]
     source = Path(sysconfig.get_path("stdlib")) / "asyncio"
     root = overlay / "proactor"
     root.mkdir()
     (root / "receipts").mkdir()
-    for name, digest in helper.STOCK_SHA256.items():
+    for name, digest in stock_hashes.items():
         check_source(source / name, digest)
         shutil.copyfile(source / name, root / name)
         (root / name).write_bytes((root / name).read_bytes().replace(b"\r\n", b"\n"))
-    apply_delta(git, root, root / "windows_events.py", "proactor-313-iocp-wakeup.patch", 3)
-    for name, digest in helper.IOCP_SHA256.items():
+    apply_delta(git, root, root / "windows_events.py", helper.PATCHES[version], 3)
+    for name, digest in patched_hashes.items():
         check_source(root / name, digest)
     (root / "settings.json").write_text(json.dumps(
-        {"variant": "iocp", "python": sys.executable, "hashes": helper.IOCP_SHA256}), encoding="utf-8")
+        {"variant": "iocp", "python": sys.executable, "hashes": patched_hashes,
+         "python_version": list(version)}), encoding="utf-8")
     shutil.copyfile(Path(__file__).with_name("hobl_proactor_lab.py"), overlay / "_hobl_proactor_lab.py")
     # site normally prints and suppresses Exception; turn activation failures into a fatal startup error.
     (overlay / "sitecustomize.py").write_text(

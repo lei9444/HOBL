@@ -19,7 +19,7 @@ from datetime import datetime
 class FastApi(core.app_scenario.Scenario):
 
     module = __module__.split('.')[-1]
-    prep_version = "12"
+    prep_version = "13"
     resources = module + "_resources"
 
 
@@ -30,8 +30,8 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'trace_loop', '0', desc="Capture combined ETL profiles only during this 1-based loop's Build/Test; 0 keeps whole-scenario tracing.")
     Params.setDefault(module, 'cov_variant', 'combined', desc="Coverage report optimization variant.", valOptions=['stock', 'reuse', 'combined'])
     Params.setDefault(module, 'cov_winabs', 'on', desc="Windows coverage abs_file optimization.", valOptions=['off', 'on'])
-    Params.setDefault(module, 'realpath_variant', 'exact', desc="Windows CPython 3.13.17 realpath implementation.", valOptions=['off', 'stock', 'exact'])
-    Params.setDefault(module, 'proactor_wakeup', 'iocp', desc="Windows CPython 3.13.17 Proactor wakeup implementation.", valOptions=['off', 'iocp'])
+    Params.setDefault(module, 'realpath_variant', 'exact', desc="Windows CPython realpath implementation.", valOptions=['off', 'stock', 'exact'])
+    Params.setDefault(module, 'proactor_wakeup', 'iocp', desc="Windows CPython Proactor wakeup implementation.", valOptions=['off', 'iocp'])
     Params.setDefault(module, 'cov_numbits', 'on', desc="Coverage integer bitmap union.", valOptions=['off', 'on'])
     Params.setDefault(module, 'cov_sqlite_keepopen', 'on', desc="Reuse coverage SQLite connections.", valOptions=['off', 'on'])
     Params.setDefault(module, 'xdist_parallel_start', 'on', desc="Start direct local xdist gateways in parallel.", valOptions=['off', 'on'])
@@ -143,8 +143,8 @@ class FastApi(core.app_scenario.Scenario):
         for name in files:
             self._upload(os.path.join(source, name), self.target, check_modified=False)
         for name in ("hobl_cov_lab.py", "report-reuse.patch", "coverage-bitmap.patch",
-                     "coverage-winabs.patch", "ntpath-313-realpath.patch", "hobl_realpath_lab.py",
-                     "proactor-313-iocp-wakeup.patch", "hobl_proactor_lab.py", "coverage-numbits.patch",
+                     "coverage-winabs.patch", "ntpath-312-realpath.patch", "ntpath-313-realpath.patch", "hobl_realpath_lab.py",
+                     "proactor-312-iocp-wakeup.patch", "proactor-313-iocp-wakeup.patch", "hobl_proactor_lab.py", "coverage-numbits.patch",
                      "coverage-sqlite-keepopen.patch", "xdist-parallel-start.patch", "xdist-early-exit.patch",
                      "coverage-buffered-lines.patch"):
             self._upload(os.path.join("scenarios", "shared", "fast_api_cov", name), self.target, check_modified=False)

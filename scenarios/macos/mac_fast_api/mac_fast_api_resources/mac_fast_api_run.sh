@@ -2,7 +2,7 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-TARGET_PYTHON_VERSION="3.13.17"
+TARGET_PYTHON_VERSION="3.12.10"
 
 WORKERS="${1:-auto}"
 LOOP_NUM="${2:-1}"

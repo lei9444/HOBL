@@ -79,8 +79,8 @@ class TraceLoopTests(unittest.TestCase):
     def test_default_whole_scenario_trace_and_five_loops_are_unchanged(self):
         s = self.scenario
         s.setUp()
-        self.assertEqual(s.prep_version, '12')
-        s.checkPrepStatus.assert_called_once_with(['fast_api12'])
+        self.assertEqual(s.prep_version, '13')
+        s.checkPrepStatus.assert_called_once_with(['fast_api13'])
         self.assertTrue(s.trace_started)
         start = self.commands('-start')
         self.assertEqual(len(start), 1)
@@ -218,7 +218,7 @@ class TraceLoopTests(unittest.TestCase):
         s._call.side_effect = lambda command, **kw: ('\\\\?\\Volume{%s}\\' % volume
                                                      if command[0] == 'mountvol.exe' else self.rpc(command, **kw))
         s.setUp()
-        s.checkPrepStatus.assert_called_once_with(['fast_api12_drive_v2_F_' + volume])
+        s.checkPrepStatus.assert_called_once_with(['fast_api13_drive_v2_F_' + volume])
         sources = [Path(call.args[0]).name for call in s._upload.call_args_list]
         self.assertIn('fast_api_trace.ps1', sources)
         self.assertIn('fast_api_runtime.py', sources)
@@ -238,9 +238,9 @@ class TraceLoopTests(unittest.TestCase):
             if 'fast_api_dev_drive.ps1' in command[1] else self.rpc(command, **kw))
         s._remote_make_dir.side_effect = lambda path, delete=False: self.assertFalse(delete)
         s.setUp()
-        s.checkPrepStatus.assert_called_once_with(['fast_api12_drive_v2_G_' + volume])
+        s.checkPrepStatus.assert_called_once_with(['fast_api13_drive_v2_G_' + volume])
         s._check_remote_file_exists.assert_called_once_with(
-            fr'G:\hobl_workloads\fast_api\.venv\fast_api12_drive_v2_G_{volume}.ready', in_exec_path=False)
+            fr'G:\hobl_workloads\fast_api\.venv\fast_api13_drive_v2_G_{volume}.ready', in_exec_path=False)
         sources = [Path(call.args[0]).name for call in s._upload.call_args_list]
         for name in ('fast_api_dev_drive.ps1', 'fast_api_trace.ps1', 'fast_api_runtime.py', 'fast_api_run.ps1'):
             self.assertIn(name, sources)
@@ -317,8 +317,8 @@ class TraceLoopTests(unittest.TestCase):
                     s._call.reset_mock()
                     s.setUp()
                     for name in ('hobl_cov_lab.py', 'report-reuse.patch', 'coverage-bitmap.patch',
-                                 'coverage-winabs.patch', 'ntpath-313-realpath.patch', 'hobl_realpath_lab.py',
-                                 'proactor-313-iocp-wakeup.patch', 'hobl_proactor_lab.py', 'coverage-numbits.patch',
+                                 'coverage-winabs.patch', 'ntpath-312-realpath.patch', 'ntpath-313-realpath.patch', 'hobl_realpath_lab.py',
+                                 'proactor-312-iocp-wakeup.patch', 'proactor-313-iocp-wakeup.patch', 'hobl_proactor_lab.py', 'coverage-numbits.patch',
                                  'coverage-sqlite-keepopen.patch', 'xdist-parallel-start.patch', 'xdist-early-exit.patch',
                                  'coverage-buffered-lines.patch'):
                         s._upload.assert_any_call(os.path.join('scenarios', 'shared', 'fast_api_cov', name),
@@ -333,7 +333,7 @@ class TraceLoopTests(unittest.TestCase):
                     for loop, command in enumerate(runners, 1):
                         self.assertIn(f'-CovVariant {variant}', command)
                         self.assertIn(f'-LoopNum {loop}', command)
-                    self.assertEqual(s.prep_version, '12')
+                    self.assertEqual(s.prep_version, '13')
 
     def test_windows_path_switches_override_and_reject_invalid_values(self):
         s = self.scenario
@@ -455,7 +455,7 @@ class TraceLoopTests(unittest.TestCase):
             self.scenario.setUp()
             self.scenario.runTest()
             self.assertTrue(all(f'-CovBufferedLines {value}' in command for command in self.commands('fast_api_run.ps1')))
-            self.assertEqual(self.scenario.prep_version, '12')
+            self.assertEqual(self.scenario.prep_version, '13')
         for value in ('', 'ON', 'invalid', 'off -OtherOption'):
             self.values['fast_api', 'cov_buffered_lines'] = value
             self.values['fast_api', 'workload_drive'] = 'devdrive'
@@ -470,13 +470,13 @@ class TraceLoopTests(unittest.TestCase):
         resources = Path(__file__).parents[1] / 'fast_api_resources'
         for name in ('fast_api_prep.ps1', 'fast_api_run.ps1'):
             text = (resources / name).read_text(encoding='utf-8-sig')
-            self.assertIn('$pythonVersion = "3.13.17"', text)
-            self.assertIn('$pythonVersion = "3.13.17-arm"', text)
+            self.assertIn('$pythonVersion = "3.12.10"', text)
+            self.assertIn('$pythonVersion = "3.12.10-arm"', text)
             self.assertNotRegex(text, r'(?m)^\s*pyenv install[^\n]*(?:\s-f(?:\s|$)|--force)')
         runner = (resources / 'fast_api_run.ps1').read_text(encoding='utf-8-sig')
         code = re.search(r'\$validationCode = @"\n(.*?)\n"@', runner, re.S)[1]
-        code = code.replace('$expectedPythonVersion', '3.13.17')
-        for version, accepted in [('3.13.17', True), ('3.12.10', False)]:
+        code = code.replace('$expectedPythonVersion', '3.12.10')
+        for version, accepted in [('3.12.10', True), ('3.13.17', False)]:
             with self.subTest(version=version):
                 fixture = (
                     "import sys, types; "

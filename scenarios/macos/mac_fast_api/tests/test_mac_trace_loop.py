@@ -69,8 +69,8 @@ class HostTests(unittest.TestCase):
         for index, call in enumerate(s._call.call_args_list, 1):
             self.assertEqual(call.args[0][0], 'zsh')
             self.assertEqual(shlex.split(call.args[0][1]), [s.target + '/mac_fast_api_run.sh', 'auto', str(index), 'combined'])
-        self.assertEqual(s.prep_version, '10')
-        s.checkPrepStatus.assert_called_once_with(['mac_fast_api10'])
+        self.assertEqual(s.prep_version, '11')
+        s.checkPrepStatus.assert_called_once_with(['mac_fast_api11'])
 
     def test_selected_loop_refreshes_individual_files_and_keeps_workers_and_loops(self):
         self.values.update({('mac_fast_api', 'trace_loop'): '2', ('mac_fast_api', 'workers'): '8'})
@@ -195,7 +195,7 @@ class HostTests(unittest.TestCase):
                                if 'mac_fast_api_run.sh' in call.args[0][1]]
                     self.assertEqual(len(runners), 5)
                     self.assertTrue(all(command[3] == variant for command in runners))
-                    self.assertEqual(s.prep_version, '10')
+                    self.assertEqual(s.prep_version, '11')
 
     def test_lab_rpc_arguments_need_no_empty_arguments_or_quote_evaluation(self):
         s = self.scenario
@@ -309,7 +309,7 @@ class LifecycleTests(unittest.TestCase):
         root = self.directory
         process = Mock(pid=123)
         process.poll.side_effect = lambda: trace.state(root, 'Recording') and None
-        with patch.object(trace, 'metadata', return_value={'python': '3.13.17'}), \
+        with patch.object(trace, 'metadata', return_value={'python': '3.12.10'}), \
                 patch.object(trace.subprocess, 'Popen', return_value=process), \
                 patch.object(trace, 'identity', return_value='owned monitor'):
             trace.start(root, self.config)
@@ -420,7 +420,9 @@ class LifecycleTests(unittest.TestCase):
         monitor = trace.Monitor(self.directory, self.config)
         self.addCleanup(monitor.fileio.close)
         trace.save_json(self.directory / 'phase_markers.json', {'current_phase': 'test'})
-        with patch.object(trace.os, 'getpid', return_value=99), patch.object(monitor, 'sample'):
+        # Model distinct 2 Hz snapshots, independent of the host Python clock resolution.
+        with patch.object(trace.os, 'getpid', return_value=99), patch.object(monitor, 'sample'), \
+                patch.object(trace.time, 'monotonic', side_effect=itertools.count(0, 0.5)):
             monitor.tick(trace.parse_ps('10 1 0 0:00 1 S zsh runner\n11 10 5 0:10 1 S python -m pytest'), Mock())
             monitor.tick(trace.parse_ps('10 1 0 0:00 1 S zsh runner\n'), Mock())
             monitor.tick(trace.parse_ps('10 1 0 0:00 1 S zsh runner\n11 10 5 0:01 1 S python -m pytest'), Mock())
@@ -591,8 +593,8 @@ exit 7
                 subprocess.run([shutil.which('sh'), '-n', str(path)], check=True)
             text = path.read_text(encoding='utf-8')
             self.assertNotIn(b'\r', path.read_bytes())
-            self.assertIn('TARGET_PYTHON_VERSION="3.13.17"', text)
-            self.assertNotIn('3.12.10', text)
+            self.assertIn('TARGET_PYTHON_VERSION="3.12.10"', text)
+            self.assertNotIn('3.13.17', text)
             self.assertNotRegex(text, r'pyenv install[^\n]*(?:\s-f(?:\s|$)|--force)')
             self.assertNotIn('brew reinstall', text)
         text = script.read_text(encoding='utf-8')
@@ -607,21 +609,21 @@ exit 7
         start = text.index('if ! pyenv versions --bare')
         block = text[start:text.index('log "-- Setting Python version"', start)]
         fixture = r'''
-TARGET_PYTHON_VERSION="3.13.17"
+TARGET_PYTHON_VERSION="3.12.10"
 log() { printf '%s\n' "$1"; }
 check_status() { code=$?; if [ "$code" -ne 0 ]; then log " ERROR - $1 failed"; exit "$code"; fi; }
 pyenv() {
     printf 'pyenv %s\n' "$*" >> calls.log
     case "$*" in
         'versions --bare')
-            echo 3.12.10
+            echo 3.13.17
             if [ "$CASE" = installed ]; then echo "$TARGET_PYTHON_VERSION"; fi ;;
         'install --list')
-            echo '  3.12.10'
+            echo '  3.13.17'
             if [ "$CASE" = listed ] || { [ -f upgraded ] && [ "$CASE" != still_missing ]; }; then
                 echo "  $TARGET_PYTHON_VERSION"
             fi ;;
-        'install -s 3.13.17') ;;
+        'install -s 3.12.10') ;;
         *) echo "Unexpected pyenv command: $*" >&2; return 2 ;;
     esac
 }
@@ -649,13 +651,13 @@ brew() {
                     if case == 'installed':
                         self.assertEqual(calls, ['pyenv versions --bare'])
                     elif case == 'listed':
-                        self.assertEqual(calls, ['pyenv versions --bare', 'pyenv install --list', 'pyenv install -s 3.13.17'])
+                        self.assertEqual(calls, ['pyenv versions --bare', 'pyenv install --list', 'pyenv install -s 3.12.10'])
                     elif case == 'stale':
                         self.assertEqual(calls, ['pyenv versions --bare', 'pyenv install --list',
                                                 'brew update', 'brew upgrade pyenv',
-                                                'pyenv install --list', 'pyenv install -s 3.13.17'])
+                                                'pyenv install --list', 'pyenv install -s 3.12.10'])
                     else:
-                        self.assertNotIn('pyenv install -s 3.13.17', calls)
+                        self.assertNotIn('pyenv install -s 3.12.10', calls)
                         self.assertIn(' ERROR - ', result.stdout)
 
     def test_stale_venv_fails_before_test_module_validation(self):
@@ -663,12 +665,12 @@ brew() {
         start = text.index('VENV_PYTHON_VERSION=$(')
         block = text[start:text.index('"$VENV_PYTHON" -c "import coverage', start)]
         fixture = '''
-TARGET_PYTHON_VERSION="3.13.17"
+TARGET_PYTHON_VERSION="3.12.10"
 VENV_PYTHON=fixture_python
 fixture_python() { printf '%s\\n' "$FIXTURE_VERSION"; return "${FIXTURE_EXIT:-0}"; }
 log() { printf '%s\\n' "$1"; }
 '''
-        for version, code, accepted in [('3.13.17', '0', True), ('3.12.10', '0', False), ('', '1', False)]:
+        for version, code, accepted in [('3.12.10', '0', True), ('3.13.17', '0', False), ('', '1', False)]:
             with self.subTest(version=version, code=code):
                 result = subprocess.run([shutil.which('bash'), '-c', fixture + block], text=True,
                                         capture_output=True, env={**os.environ, 'FIXTURE_VERSION': version, 'FIXTURE_EXIT': code})

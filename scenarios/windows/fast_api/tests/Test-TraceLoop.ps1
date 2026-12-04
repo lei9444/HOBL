@@ -16,14 +16,14 @@ if ($Case -like 'Pyenv*') {
     $homeDir = Join-Path $Fixture 'custom pyenv'
     $bin = New-Item -ItemType Directory -Path (Join-Path $homeDir 'bin') -Force
     $library = New-Item -ItemType Directory -Path (Join-Path $homeDir 'libexec\libs') -Force
-    $shared = New-Item -ItemType Directory -Path (Join-Path $homeDir 'versions\3.12.10-arm') -Force
+    $shared = New-Item -ItemType Directory -Path (Join-Path $homeDir 'versions\3.13.17-arm') -Force
     Set-Content -LiteralPath (Join-Path $bin.FullName 'pyenv.bat') -Value 'fixture'
     Set-Content -LiteralPath (Join-Path $library.FullName 'pyenv-lib.vbs') -Value 'fixture'
     Set-Content -LiteralPath (Join-Path $shared.FullName 'sentinel.txt') -Value 'preserve shared interpreter'
     $cache = Join-Path $homeDir '.versions_cache.xml'
-    Set-Content -LiteralPath $cache -Value '<versions><version><code>3.12.10-arm</code></version></versions>'
+    Set-Content -LiteralPath $cache -Value '<versions><version><code>3.13.17-arm</code></version></versions>'
     $events = Join-Path $Fixture 'events.log'
-    $pythonVersion = '3.13.17-arm'
+    $pythonVersion = '3.12.10-arm'
     $env:PYTHON_BUILD_MIRROR_URL = 'fixture://original-mirror'
     if ($Case -eq 'PyenvAbsentMirror') { Remove-Item Env:\PYTHON_BUILD_MIRROR_URL }
     $script:refreshed = $false
@@ -48,7 +48,7 @@ if ($Case -like 'Pyenv*') {
         switch ($Case) {
             { $_ -in 'PyenvDownloadFailure', 'PyenvUpdateFailure', 'PyenvAbsentMirror' } { throw 'Fixture download unavailable' }
             'PyenvMalformedCache' { Set-Content -LiteralPath $OutFile -Value '<broken'; break }
-            'PyenvMissingVersion' { Set-Content -LiteralPath $OutFile -Value '<versions><version><code>3.13.17</code></version></versions>'; break }
+            'PyenvMissingVersion' { Set-Content -LiteralPath $OutFile -Value '<versions><version><code>3.12.10</code></version></versions>'; break }
             default { Set-Content -LiteralPath $OutFile -Value "<versions><version><code>$pythonVersion</code></version></versions>" }
         }
     }
@@ -59,11 +59,11 @@ if ($Case -like 'Pyenv*') {
         switch ($command) {
             'versions --bare' {
                 if ($Case -eq 'PyenvInstalledListFailure') { $global:LASTEXITCODE = 1; return }
-                '3.12.10-arm'
+                '3.13.17-arm'
                 if ($Case -eq 'PyenvInstalled') { $pythonVersion }
             }
             'install --list' {
-                '  3.12.10-arm'
+                '  3.13.17-arm'
                 $hasVersion = (Get-Content -LiteralPath $cache -Raw).Contains("<code>$pythonVersion</code>")
                 if ($Case -ne 'PyenvStillStale' -and ($Case -eq 'PyenvListed' -or $hasVersion -or $script:refreshed)) {
                     "  $pythonVersion"
@@ -74,7 +74,7 @@ if ($Case -like 'Pyenv*') {
                 if ($Case -eq 'PyenvUpdateFailure') { $global:LASTEXITCODE = 1; return }
                 $script:refreshed = $true
             }
-            'install 3.13.17-arm' {}
+            'install 3.12.10-arm' {}
             default { throw "Unexpected pyenv operation: $command" }
         }
     }
@@ -288,7 +288,7 @@ try {
         Assert (($exitCode -eq 0) -ne $failed) "$caseName returned unexpected exit code $exitCode."
         $events = @(Get-Content -LiteralPath (Join-Path $fixturePath 'events.log'))
         $homeDir = Join-Path $fixturePath 'custom pyenv'
-        Assert ((Get-Content -LiteralPath (Join-Path $homeDir 'versions\3.12.10-arm\sentinel.txt') -Raw).Trim() -eq
+        Assert ((Get-Content -LiteralPath (Join-Path $homeDir 'versions\3.13.17-arm\sentinel.txt') -Raw).Trim() -eq
             'preserve shared interpreter') "$caseName modified shared Python."
         Assert (-not @(Get-ChildItem -LiteralPath $homeDir -Filter '.versions_cache.*.tmp' -Force).Count) 'Cache temp file leaked.'
         $mirror = (Get-Content -LiteralPath (Join-Path $fixturePath 'mirror-after.txt') -Raw).Trim()
@@ -299,7 +299,7 @@ try {
             continue
         }
         if ($caseName -eq 'PyenvListed') {
-            Assert (($events -join ',') -eq 'versions --bare,install --list,install 3.13.17-arm') 'Available version needlessly refreshed.'
+            Assert (($events -join ',') -eq 'versions --bare,install --list,install 3.12.10-arm') 'Available version needlessly refreshed.'
             continue
         }
         Assert ($events -contains 'download-cache') "$caseName skipped cache refresh."
@@ -309,13 +309,13 @@ try {
             Assert ($events -contains 'update --ignore') "$caseName skipped fallback."
             Assert ($events -contains 'mirror=https://www.python.org/ftp/python') 'Fallback used wrong mirror.'
         }
-        Assert (($events -contains 'install 3.13.17-arm') -ne $failed) "$caseName installed an unavailable version."
+        Assert (($events -contains 'install 3.12.10-arm') -ne $failed) "$caseName installed an unavailable version."
         if ($caseName -in @('PyenvMalformedCache', 'PyenvMissingVersion', 'PyenvDownloadFailure', 'PyenvUpdateFailure')) {
-            Assert ((Get-Content -LiteralPath (Join-Path $homeDir '.versions_cache.xml') -Raw) -notmatch '3.13.17') 'Invalid cache replaced original.'
+            Assert ((Get-Content -LiteralPath (Join-Path $homeDir '.versions_cache.xml') -Raw) -notmatch '3.12.10') 'Invalid cache replaced original.'
         }
         if ($failed) {
             Assert ((Get-Content -LiteralPath (Join-Path $fixturePath 'console.log') -Raw).Contains(
-                ' ERROR - Python 3.13.17-arm is not available in pyenv-win after refreshing the version cache.')) 'Missing availability failure.'
+                ' ERROR - Python 3.12.10-arm is not available in pyenv-win after refreshing the version cache.')) 'Missing availability failure.'
         }
     }
     Write-Host 'PASS: conditional Python install, validated active cache refresh, fallback, mirror restoration and shared-version preservation (mock tools only).'

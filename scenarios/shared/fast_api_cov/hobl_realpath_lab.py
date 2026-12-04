@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-"""Activate and attest a private Windows CPython 3.13.17 realpath implementation."""
+"""Activate and attest a private Windows CPython realpath implementation."""
 import atexit
 import hashlib
 import json
@@ -14,12 +14,28 @@ from time import perf_counter_ns
 
 
 SOURCE_SHA256 = {
-    "stock": "724d595af8f305ffd58e957a4001bdd7ea1a407576731b496ab03b345762e515",
-    "exact": "f74f9a68d2c20a708f6d5629629687241870b1564723a4a2603fdff4cba93539",
+    (3, 12, 10): {
+        "stock": "0ddb6ebfe8cb6e2d2af73136a0792bd99c951a909635d79fe9d931980ed2986e",
+        "exact": "e86de2efdc74fbe159399039a0daa783b693565f4a8ddbd8d70513d88ad20f91",
+    },
+    (3, 13, 17): {
+        "stock": "724d595af8f305ffd58e957a4001bdd7ea1a407576731b496ab03b345762e515",
+        "exact": "f74f9a68d2c20a708f6d5629629687241870b1564723a4a2603fdff4cba93539",
+    },
 }
 CODE_SHA256 = {
-    "stock": "f7e9111b2350f4a29383e459e3bb212fa34c9302fa384932bc01b93b72fb3a21",
-    "exact": "87cbd59f541b478607dc9da0c4279bd6d18370cf4e7919cf78f507e9b907163e",
+    (3, 12, 10): {
+        "stock": "85fc0a53f086f345e4a1fe54827641bb05689c6cb42edab45f81ee0a706b1f87",
+        "exact": "e1262d03abf1eab340060dd94240c6cc8c8a1b6297d284cf33d4373af580de18",
+    },
+    (3, 13, 17): {
+        "stock": "f7e9111b2350f4a29383e459e3bb212fa34c9302fa384932bc01b93b72fb3a21",
+        "exact": "87cbd59f541b478607dc9da0c4279bd6d18370cf4e7919cf78f507e9b907163e",
+    },
+}
+PATCHES = {
+    (3, 12, 10): "ntpath-312-realpath.patch",
+    (3, 13, 17): "ntpath-313-realpath.patch",
 }
 _activation = None
 
@@ -33,8 +49,10 @@ def read(path):
 
 
 def check_runtime():
-    if sys.platform != "win32" or sys.implementation.name != "cpython" or sys.version_info[:3] != (3, 13, 17):
-        raise ValueError("The realpath overlay requires Windows CPython 3.13.17")
+    version = sys.version_info[:3]
+    if sys.platform != "win32" or sys.implementation.name != "cpython" or version not in PATCHES:
+        raise ValueError("The realpath overlay requires Windows CPython 3.12.10 or 3.13.17")
+    return version
 
 
 def record(role, **details):
@@ -52,15 +70,15 @@ def record(role, **details):
 
 def activate():
     global _activation
-    check_runtime()
+    version = check_runtime()
     root = Path(__file__).resolve().parents[1] / "realpath"
     settings = read(root / "settings.json")
-    if not os.path.samefile(settings["python"], sys.executable):
+    if settings["python_version"] != list(version) or not os.path.samefile(settings["python"], sys.executable):
         raise RuntimeError("Expected the scenario venv interpreter for realpath activation")
-    if digest(marshal.dumps(ntpath.realpath.__code__, 2)) != CODE_SHA256["stock"]:
+    if digest(marshal.dumps(ntpath.realpath.__code__, 2)) != CODE_SHA256[version]["stock"]:
         raise RuntimeError("Expected original frozen ntpath.realpath before activation")
     payload = (root / "code.bin").read_bytes()
-    if digest(payload) != CODE_SHA256[settings["variant"]]:
+    if digest(payload) != CODE_SHA256[version][settings["variant"]]:
         raise RuntimeError("Unexpected realpath code payload; refusing activation")
     # Keep function identity/globals, including references imported before coverage.
     ntpath.realpath.__code__ = marshal.loads(payload)
@@ -82,13 +100,15 @@ def record_pytest(config):
 
 
 def verify(overlay, variant, requested_workers, files_sha256):
+    version = check_runtime()
     root = overlay / "realpath"
     settings = read(root / "settings.json")
-    if settings["variant"] != variant or not os.path.samefile(settings["python"], sys.executable):
+    if (settings["variant"] != variant or settings["python_version"] != list(version)
+            or not os.path.samefile(settings["python"], sys.executable)):
         raise ValueError("Realpath settings do not match the requested interpreter/variant")
-    expected_hash = CODE_SHA256[variant]
+    expected_hash = CODE_SHA256[version][variant]
     source_hash = digest((root / "ntpath.py").read_bytes().replace(b"\r\n", b"\n"))
-    if source_hash != SOURCE_SHA256[variant]:
+    if source_hash != SOURCE_SHA256[version][variant]:
         raise ValueError("Realpath source changed after preparation")
     if digest((root / "code.bin").read_bytes()) != expected_hash:
         raise ValueError("Realpath payload changed after preparation")

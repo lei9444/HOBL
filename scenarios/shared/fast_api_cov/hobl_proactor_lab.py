@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-"""Install and attest a two-module Windows CPython 3.13.17 IOCP overlay at startup."""
+"""Install and attest a two-module Windows CPython IOCP overlay at startup."""
 import atexit
 import hashlib
 from importlib.machinery import SourceFileLoader
@@ -14,21 +14,39 @@ from time import perf_counter_ns
 
 
 STOCK_SHA256 = {
-    "windows_events.py": "8209631826ac4a8ff6f43e27eecb584a391b54e671a05b6938bf4ad58e6273e9",
-    "proactor_events.py": "a99400596b3148ed08a3d20754c43dbc4efbee95492889410f928ef58c427895",
+    (3, 12, 10): {
+        "windows_events.py": "163927e5834c10c6c106d81cf3cfd568fd1ced7fa34d857836447d3c4cc7a9d3",
+        "proactor_events.py": "62d15e99315cae52e8548f487391ae6c46827bf8e5b4bcf3382c777a494a759b",
+    },
+    (3, 13, 17): {
+        "windows_events.py": "8209631826ac4a8ff6f43e27eecb584a391b54e671a05b6938bf4ad58e6273e9",
+        "proactor_events.py": "a99400596b3148ed08a3d20754c43dbc4efbee95492889410f928ef58c427895",
+    },
 }
 IOCP_SHA256 = {
-    "windows_events.py": "a15902d171f8ee81cb1aaa7d439d9ed7d625ee5dc586c4f018446901c74cd576",
-    "proactor_events.py": "45ecbd818256b96bd29682a57d8dd2e9ad0e70d3c8964a84875c43193a8f3c46",
+    (3, 12, 10): {
+        "windows_events.py": "21071186957861d693f34ac7d8d1fcbdc5396f9784c3581f73283cc34447502f",
+        "proactor_events.py": "5acd3e3e4eab2d9cfb1dac8750dcca1e8617e701ece2e13f9962fb0dc198a618",
+    },
+    (3, 13, 17): {
+        "windows_events.py": "a15902d171f8ee81cb1aaa7d439d9ed7d625ee5dc586c4f018446901c74cd576",
+        "proactor_events.py": "45ecbd818256b96bd29682a57d8dd2e9ad0e70d3c8964a84875c43193a8f3c46",
+    },
 }
-MODULES = {f"asyncio.{Path(name).stem}": name for name in IOCP_SHA256}
+PATCHES = {
+    (3, 12, 10): "proactor-312-iocp-wakeup.patch",
+    (3, 13, 17): "proactor-313-iocp-wakeup.patch",
+}
+MODULES = {f"asyncio.{name}": name + ".py" for name in ("windows_events", "proactor_events")}
 _activation = None
 _root = None
 
 
 def check_runtime():
-    if sys.platform != "win32" or sys.implementation.name != "cpython" or sys.version_info[:3] != (3, 13, 17):
-        raise ValueError("The IOCP overlay requires Windows CPython 3.13.17")
+    version = sys.version_info[:3]
+    if sys.platform != "win32" or sys.implementation.name != "cpython" or version not in PATCHES:
+        raise ValueError("The IOCP overlay requires Windows CPython 3.12.10 or 3.13.17")
+    return version
 
 
 def read(path):
@@ -46,7 +64,7 @@ class VerifiedLoader(SourceFileLoader):
     def get_code(self, fullname):
         path = Path(self.path)
         # Always compile the verified source, never trust an unrelated/stale pyc.
-        return compile(checked_source(path, IOCP_SHA256[path.name]), str(path), "exec", dont_inherit=True)
+        return compile(checked_source(path, IOCP_SHA256[check_runtime()][path.name]), str(path), "exec", dont_inherit=True)
 
 
 class ProactorFinder:
@@ -69,7 +87,7 @@ def loaded_identity(required=False):
         if (Path(module.__file__).resolve() != _root / name
                 or not isinstance(module.__loader__, VerifiedLoader)):
             raise RuntimeError(f"{module_name} was not loaded by the verified IOCP overlay")
-        checked_source(_root / name, IOCP_SHA256[name])
+        checked_source(_root / name, IOCP_SHA256[check_runtime()][name])
     windows = sys.modules["asyncio.windows_events"]
     proactor = sys.modules["asyncio.proactor_events"]
     if (not callable(getattr(windows.IocpProactor, "wakeup", None))
@@ -89,23 +107,24 @@ def record(role, **details):
 
 def activate():
     global _activation, _root
-    check_runtime()
+    version = check_runtime()
+    hashes = IOCP_SHA256[version]
     _root = Path(__file__).resolve().parent / "proactor"
     settings = read(_root / "settings.json")
-    if (settings["variant"] != "iocp" or settings["hashes"] != IOCP_SHA256
+    if (settings["variant"] != "iocp" or settings["hashes"] != hashes or settings["python_version"] != list(version)
             or not os.path.samefile(settings["python"], sys.executable)):
         raise RuntimeError("IOCP settings do not match the scenario interpreter")
     if any(name in sys.modules for name in MODULES):
         raise RuntimeError("IOCP overlay must activate before importing asyncio")
-    for name, digest in IOCP_SHA256.items():
+    for name, digest in hashes.items():
         checked_source(_root / name, digest)
     if _activation is not None:
         raise RuntimeError("IOCP overlay already activated")
     sys.meta_path.insert(0, ProactorFinder())
     _activation = dict(pid=os.getpid(), activation=f"{os.getpid()}-{perf_counter_ns()}",
                        python_executable=sys.executable, proactor_wakeup="iocp",
-                       proactor_windows_events_sha256=IOCP_SHA256["windows_events.py"],
-                       proactor_events_sha256=IOCP_SHA256["proactor_events.py"])
+                       proactor_windows_events_sha256=hashes["windows_events.py"],
+                       proactor_events_sha256=hashes["proactor_events.py"])
     record("activation")
     atexit.register(record, "complete")
 
@@ -120,20 +139,22 @@ def record_pytest(config):
 
 
 def verify(overlay, requested_workers):
+    version = check_runtime()
+    hashes = IOCP_SHA256[version]
     root = overlay / "proactor"
     settings = read(root / "settings.json")
-    if (settings["variant"] != "iocp" or settings["hashes"] != IOCP_SHA256
+    if (settings["variant"] != "iocp" or settings["hashes"] != hashes or settings["python_version"] != list(version)
             or not os.path.samefile(settings["python"], sys.executable)):
         raise ValueError("Unexpected IOCP settings or scenario interpreter")
-    for name, digest in IOCP_SHA256.items():
+    for name, digest in hashes.items():
         checked_source(root / name, digest)
     rows = [read(path) for path in (root / "receipts").glob("*.json")]
     activations = {}
     for row in rows:
         if (row.get("role") not in ("activation", "controller", "worker", "complete")
                 or row.get("proactor_wakeup") != "iocp"
-                or row.get("proactor_windows_events_sha256") != IOCP_SHA256["windows_events.py"]
-                or row.get("proactor_events_sha256") != IOCP_SHA256["proactor_events.py"]
+                or row.get("proactor_windows_events_sha256") != hashes["windows_events.py"]
+                or row.get("proactor_events_sha256") != hashes["proactor_events.py"]
                 or not os.path.samefile(row["python_executable"], settings["python"])):
             raise ValueError("A process has mismatched IOCP identity")
         if row["role"] == "activation":
@@ -162,6 +183,6 @@ def verify(overlay, requested_workers):
     completed = [row for row in rows if row["role"] == "complete"]
     if len(completed) != len(activations) or {row["activation"] for row in completed} != set(activations):
         raise ValueError("A process missed its IOCP completion receipt")
-    return dict(proactor_wakeup="iocp", proactor_windows_events_sha256=IOCP_SHA256["windows_events.py"],
-                proactor_events_sha256=IOCP_SHA256["proactor_events.py"],
+    return dict(proactor_wakeup="iocp", proactor_windows_events_sha256=hashes["windows_events.py"],
+                proactor_events_sha256=hashes["proactor_events.py"],
                 proactor_workers=len(workers), proactor_processes=len(activations))

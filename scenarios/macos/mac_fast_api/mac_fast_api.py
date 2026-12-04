@@ -19,7 +19,7 @@ from core.parameters import Params
 class MacFastApi(core.app_scenario.Scenario):
 
     module = __module__.split('.')[-1]
-    prep_version = "10"
+    prep_version = "11"
     resources = module + "_resources"
 
 

@@ -7,7 +7,7 @@ their sum as the scenario runtime — a proxy for Python package build + test pe
 
 ## What HOBL sets up (from `fast_api_resources/fast_api_prep.ps1`)
 
-- Python 3.13.17 via pyenv (isolated venv; `3.13.17-arm` on Windows ARM64)
+- Python 3.12.10 via pyenv (isolated venv; `3.12.10-arm` on Windows ARM64)
 - Visual Studio 2022 C++ build tools (for native extension builds)
 - Git (winget)
 - Clones `https://github.com/fastapi/fastapi.git` to `<drive>\fastapi` by default
@@ -17,7 +17,7 @@ their sum as the scenario runtime — a proxy for Python package build + test pe
 ```powershell
 # 1. Prerequisites
 winget install --id Git.Git --source winget
-pyenv install 3.13.17; pyenv local 3.13.17
+pyenv install 3.12.10; pyenv local 3.12.10
 
 # 2. Clone the repo
 git clone https://github.com/fastapi/fastapi.git
@@ -84,7 +84,7 @@ In the UI, enter `CPU DiskIO FileIO Network hobl_phases.wprp` in the
 is needed. It adds only the `HoblPhases.Verbose.File` event profile; the CPU,
 DiskIO, FileIO, and Network profiles are WPR built-ins.
 
-When the DUT has the current `fast_api12` prep state and intact dependencies,
+When the DUT has the current `fast_api13` prep state and intact dependencies,
 the cached-prep path refreshes the runner and runtime helpers as individual files,
 preserving the prepared `.venv`. Explicit workload drives use their own
 volume-specific prep marker and venv receipt. If the matching prep state is
@@ -225,7 +225,7 @@ Dev Drive when configured); macOS overlays live beside the scenario venv.
 Overlay preparation precedes selected-loop capture and Build/Test timing, and
 cleanup follows capture/report completion. All three variants use the same
 overlay and attestation mechanism. No new prep or prep-version bump is needed
-when the existing Python 3.13.17 environment contains the pinned packages.
+when the current Python 3.12.10 environment contains the pinned packages.
 Unexpected package sources, release revisions or missing attestations fail
 explicitly rather than silently falling back to stock.
 
@@ -243,14 +243,16 @@ selected trace directory so later loops cannot overwrite that evidence.
 Measure gains from full FastAPI runs on the DUT; no speedup is assumed from
 isolated report timings. Separate cold versus repeated loops and compare
 traced loops only with equally traced loops. Portable fixtures and real
-Python 3.13.17 pytest/xdist tests cover these overlays on Windows; native
+Python 3.12.10 and 3.13.17 pytest/xdist tests cover these overlays on Windows; native
 macOS execution still needs verification in the lab.
 
 ### Windows-only path optimizations
 
 Windows defaults additionally enable `fast_api:cov_winabs=on` (coverage.py
 7.17.2 lazy two-hit leaf-directory lookup using `os.scandir`) and
-`fast_api:realpath_variant=exact` (CPython 3.13.17 single-call exact `realpath`).
+`fast_api:realpath_variant=exact` (CPython single-call exact `realpath`).
+The attested patches support both 3.12.10 and 3.13.17 with separate version-keyed
+source/code hashes; other interpreter versions fail explicitly.
 They are independent of `cov_variant`. Mac parameters/scripts are unchanged;
 the shared helper defaults both path optimizations to `off` for existing Mac calls.
 
@@ -281,7 +283,7 @@ to isolate the code change from its receipt overhead.
 Only the per-run overlay is patched; neither the venv nor the installed Python
 standard library is modified. Preparation remains before trace/timing, on the
 workload volume, and cleanup remains after tracing and finalization. Prep stays
-Windows 12 / Mac 10. Unexpected source/code SHA-256 or interpreter versions fail
+Windows 13 / Mac 11. Unexpected source/code SHA-256 or interpreter versions fail
 explicitly. Realpath activation preserves the function object and verifies the
 venv executable identity in the controller, xdist workers and coverage-importing
 subprocesses. Finalization requires one controller, the complete configured
@@ -298,7 +300,7 @@ than assuming the research results apply to every system.
 
 ### Windows-only IOCP wakeup
 
-Windows also defaults to `fast_api:proactor_wakeup=iocp`. This Python 3.13.17
+Windows also defaults to `fast_api:proactor_wakeup=iocp`. This Python 3.12.10 / 3.13.17
 experiment posts coalesced IOCP completion packets for cross-thread Proactor
 wakeups instead of creating a loopback TCP self-pipe for every background loop.
 Main-thread signal delivery retains a wakeup fd, using connected loopback UDP
@@ -313,7 +315,8 @@ fast_api:cov_variant=combined fast_api:cov_winabs=on fast_api:realpath_variant=e
 fast_api:cov_variant=combined fast_api:cov_winabs=on fast_api:realpath_variant=exact fast_api:proactor_wakeup=iocp
 ```
 
-The overlay verifies the stock and patched SHA-256s of only
+The overlay selects the patch and stock/patched SHA-256s by the actual Python
+version for only
 `asyncio/windows_events.py` and `asyncio/proactor_events.py`. Its private
 `sitecustomize.py` activates a two-module import finder before pytest/anyio,
 including workers and Python subprocesses; the rest of asyncio stays in the
@@ -429,11 +432,18 @@ establish a speedup on another machine.
 
 ## Notes
 
-- Both platforms now use Python 3.13.17. Updating the host triggers one normal
-  re-prep for Windows `fast_api12` / macOS `mac_fast_api10` (including new
-  volume-specific Windows receipts). No manual prep-marker deletion is needed.
+- Both platforms target Python 3.12.10 again. Prep versions advance rather than
+  reusing older markers: updating the host triggers one clean re-prep for
+  Windows `fast_api13` / macOS `mac_fast_api11` (including new volume-specific
+  Windows receipts). This rebuilds any existing 3.13.17 scenario venv for
+  3.12.10; no manual prep-marker deletion is needed.
   Stale pyenv version catalogs are refreshed only when the target is missing;
-  existing shared Python installations, including 3.12.10, are preserved.
+  existing shared Python installations, including 3.13.17, are preserved.
+- All eight Windows optimization switches remain enabled by default on 3.12.10.
+  In particular, keep `proactor_wakeup=iocp` for repeated fast runs to avoid the
+  stock loopback-TCP wakeup's ephemeral-port pressure. `realpath_variant=exact`
+  and IOCP also retain verified 3.13.17 support for controlled comparisons.
+  The experimental `platform_nowmi` switch has been removed.
 - For HOBL on Windows, set `workload_drive = devdrive` in `[fast_api]` to require one existing fixed Dev Drive with a drive letter, use a letter such as `E:` for a specific workload volume, or omit it to keep the default paths.
 - The PEP 517 build spins up its own isolated environment. On a proxied corporate network,
   set `$env:UV_DEFAULT_INDEX` (uv) and `$env:PIP_INDEX_URL` (pip) to your approved PyPI mirror.
