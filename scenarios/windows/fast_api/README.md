@@ -275,7 +275,8 @@ fast_api:cov_variant=combined fast_api:cov_winabs=off fast_api:realpath_variant=
 For an entirely stock comparison also set `fast_api:cov_variant=stock`,
 `fast_api:proactor_wakeup=off`, and both path switches to `off`.
 Also disable `cov_numbits`, `cov_sqlite_keepopen`, `xdist_parallel_start`, and
-`xdist_early_exit` using the comparison block below, and set `cov_buffered_lines=off`.
+`xdist_early_exit` using the comparison block below, and set `cov_buffered_lines=off`
+and `xdist_no_dup_cov=off`.
 `realpath_variant=stock` loads verified original
 code rather than disabling the activation mechanism; use stock versus exact
 to isolate the code change from its receipt overhead.
@@ -382,8 +383,9 @@ pytest-cov dependency. It also cleans up if another sessionfinish hook fails.
 switches work independently; all four `workermanage.py` combinations and
 stock/patched `dsession.py` have verified source hashes. Trials add
 `xdist_early_exit`, `xdist_dsession_variant`, `xdist_dsession_sha256`, and
-`xdist_dsession_path`. All-off uses the installed xdist; enabling either switch
-copies xdist into the private overlay. Mac helper defaults both switches off.
+`xdist_dsession_path`. With all three xdist switches off, the installed xdist is
+used; enabling any switch copies xdist into the private overlay. Mac helper
+defaults all three switches off.
 
 For four-step Windows A/B comparisons, keep the earlier coverage/path/IOCP,
 buffered-lines, drive, loops, worker count and tracing settings fixed, and change only these:
@@ -430,6 +432,37 @@ required; the shared helper defaults this option to `off` for Mac callers.
 Measure full FastAPI wall time on the lab DUT; local fixture parity does not
 establish a speedup on another machine.
 
+### Windows duplicate worker coverage startup
+
+`fast_api:xdist_no_dup_cov=on` (default) removes inherited
+`COVERAGE_PROCESS_CONFIG` / `COVERAGE_PROCESS_START` only while an active
+pytest-cov controller creates or replaces xdist workers, restoring the exact
+environment in `finally`. This avoids the redundant `a1_coverage.pth` tracer
+during worker bootstrap; pytest-cov still starts worker coverage before test
+collection and re-enables coverage for telemetry subprocesses. External
+`coverage run -m pytest` without an active pytest-cov controller is unchanged.
+Import-time coverage before pytest-cov takes ownership is deliberately excluded;
+the test workload, per-test contexts and telemetry child coverage are preserved.
+With pinned pytest-cov 7.1.0, the native fixture has three worker collectors off
+and two on: pytest-cov also starts Central before DistWorker. This switch removes
+only the `.pth` collector, not either pytest-cov-owned collector.
+
+Keep every other setting fixed and compare:
+
+```text
+fast_api:xdist_no_dup_cov=off
+fast_api:xdist_no_dup_cov=on
+```
+
+Trials include `xdist_no_dup_cov` and the verified `xdist_dsession_variant`,
+`xdist_dsession_sha256`, and `xdist_dsession_path`. The early-exit and
+no-duplicate-coverage patches compose independently in either order.
+Preparation now precompiles the private copied `coverage`, `pytest_cov` and
+`xdist` packages after patch/source verification, outside measured Build/Test,
+avoiding simultaneous worker compilation. Source attestation remains enabled.
+This needs no re-prep (Windows 13 / Mac 11 unchanged); the shared CLI defaults
+the new switch off and Mac scenario files are unchanged.
+
 ## Notes
 
 - Both platforms target Python 3.12.10 again. Prep versions advance rather than
@@ -439,7 +472,7 @@ establish a speedup on another machine.
   3.12.10; no manual prep-marker deletion is needed.
   Stale pyenv version catalogs are refreshed only when the target is missing;
   existing shared Python installations, including 3.13.17, are preserved.
-- All eight Windows optimization switches remain enabled by default on 3.12.10.
+- All existing Windows optimization switches remain enabled by default on 3.12.10.
   In particular, keep `proactor_wakeup=iocp` for repeated fast runs to avoid the
   stock loopback-TCP wakeup's ephemeral-port pressure. `realpath_variant=exact`
   and IOCP also retain verified 3.13.17 support for controlled comparisons.

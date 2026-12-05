@@ -316,11 +316,11 @@ print("SQLITE_HANDLES_PASS")
 
     def test_xdist_parallel_start_fallback_order_and_error_cleanup(self):
         overlay = self.make_overlay("combined", "startup-unit", xdist_parallel_start="on")
-        result = subprocess.run([sys.executable, "-B", ROOT / "tests" / "xdist_fixture.py", "-v"],
+        result = subprocess.run([sys.executable, "-B", ROOT / "tests" / "xdist_fixture.py", "ParallelStartupTests", "-v"],
                                 cwd=self.root, env={**os.environ, "PYTHONPATH": str(overlay)},
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Ran 6 tests", result.stderr)
+        self.assertIn("Ran 3 tests", result.stderr)
 
     def test_xdist_parallel_start_real_workers_and_coverage_parity(self):
         baseline = None
@@ -345,7 +345,8 @@ print("SQLITE_HANDLES_PASS")
             with self.subTest(parallel=parallel):
                 overlay = self.make_overlay("combined", "teardown-unit-" + parallel,
                                             xdist_parallel_start=parallel, xdist_early_exit="on")
-                result = subprocess.run([sys.executable, "-B", ROOT / "tests" / "xdist_fixture.py", "-v"],
+                result = subprocess.run([sys.executable, "-B", ROOT / "tests" / "xdist_fixture.py",
+                                         "EarlyExitTests", "ParallelStartupTests", "-v"],
                                         cwd=self.root, env={**os.environ, "PYTHONPATH": str(overlay)},
                                         capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -379,6 +380,32 @@ print("SQLITE_HANDLES_PASS")
             self.assertEqual(receipt["proactor_workers"], 4)
             self.assertEqual(receipt["xdist_workermanage_variant"], "parallel+early_exit")
 
+    def test_no_duplicate_coverage_patches_compose_in_both_orders_and_restore_spawn_environment(self):
+        xdist = lab.venv_package("pytest-xdist", "xdist", "3.8.0")
+        for early, no_dup in itertools.product(("off", "on"), repeat=2):
+            for reverse in (False, True):
+                root = self.root / f"patch-{early}-{no_dup}-{reverse}"
+                shutil.copytree(xdist, root / "xdist", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+                manager, session = root / "xdist" / "workermanage.py", root / "xdist" / "dsession.py"
+                manager.write_bytes(manager.read_bytes().replace(b"\r\n", b"\n"))
+                patches = (["xdist-early-exit.patch"] if early == "on" else []) + (["xdist-no-dup-cov.patch"] if no_dup == "on" else [])
+                for name in reversed(patches) if reverse else patches:
+                    lab.apply_delta(shutil.which("git"), root, session, name, 1)
+                lab.check_source(session, lab.DSESSION_SHA256[lab.xdist_session_variant(early, no_dup)])
+        overlay = self.make_overlay("combined", "no-dup", isolated_cli=True, xdist_no_dup_cov="on")
+        result = subprocess.run([sys.executable, "-B", ROOT / "tests" / "xdist_fixture.py",
+                                 "WorkerCoverageStartupTests", "-v"],
+                                env={**os.environ, "PYTHONPATH": str(overlay)}, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("skipped", result.stderr)
+        receipt, _ = self.small_trial(overlay, xdist_no_dup_cov="on")
+        self.assertEqual(receipt["xdist_dsession_variant"], "no_dup_cov")
+        self.assertEqual(receipt["xdist_dsession_sha256"], lab.DSESSION_SHA256["no_dup_cov"])
+        self.assertEqual(receipt["xdist_dsession_path"], str(overlay / "xdist" / "dsession.py"))
+        self.assertEqual(receipt["xdist_workermanage_variant"], "stock")
+        with self.assertRaisesRegex(ValueError, "Invalid"):
+            lab.prepare(self.root / "combined", xdist_no_dup_cov="invalid")
+
     def test_exact_patches_and_native_extension_copy_for_all_variants(self):
         for variant in lab.VARIANTS:
             overlay = self.make_overlay(variant, variant)
@@ -390,7 +417,11 @@ print("SQLITE_HANDLES_PASS")
             self.assertTrue(native, "CTracer native extension not copied")
             for path in native:
                 self.assertEqual(path.read_bytes(), (self.source_packages[1] / path.name).read_bytes())
-            self.assertFalse(list(overlay.rglob("*.pyc")))
+            for package in ("coverage", "pytest_cov"):
+                for source in (overlay / package).rglob("*.py"):
+                    bytecode = Path(importlib.util.cache_from_source(str(source))).read_bytes()
+                    self.assertEqual(marshal.loads(bytecode[16:]),
+                                     compile(source.read_bytes(), str(source), "exec", dont_inherit=True))
             with self.assertRaises(FileExistsError):
                 with patch.object(lab.subprocess, "check_output", return_value="5add7a458d629b07311d48261f696b5ac2bb9a5f"):
                     lab.prepare(overlay)
@@ -581,12 +612,28 @@ print("SQLITE_HANDLES_PASS")
         (self.root / "tests" / "test_telemetry" / "_subprocess.py").write_text(
             "import coverage, sys, os, asyncio\n"
             "assert os.environ.get('COVERAGE_PROCESS_CONFIG')\n"
+            "from coverage.collector import Collector\n"
+            "assert len(Collector._collectors) == 1\n"
             "if os.environ['ALL_OPTIMIZED'] == '1':\n"
             "    assert hasattr(asyncio.windows_events.IocpProactor, 'wakeup')\n"
             "from subject import answer\nassert answer(3) == 43\n", encoding="utf-8")
-        (self.root / "subject.py").write_text("def answer(value):\n    return 40 + value\n", encoding="utf-8")
+        (self.root / "subject.py").write_text(
+            "def answer(value):\n    if value == 3:\n        return 43\n    return 40 + value\n", encoding="utf-8")
+        (self.root / "conftest.py").write_text(
+            "import pytest\nfrom coverage.collector import Collector\n"
+            "@pytest.hookimpl(trylast=True)\n"
+            "def pytest_sessionstart(session):\n"
+            "    if not hasattr(session.config, 'workerinput'): assert len(Collector._collectors) == 1\n",
+            encoding="utf-8")
         (self.root / "tests" / "test_subject.py").write_text(
             "import os, sys, subprocess, asyncio, threading\nfrom subject import answer\n"
+            "import coverage, pytest\nfrom coverage.collector import Collector\n"
+            "@pytest.fixture(autouse=True)\n"
+            "def check_collectors():\n"
+            "    nodup = os.environ['NO_DUP'] == 'on'\n"
+            "    assert hasattr(coverage.process_startup, 'coverage') is not nodup\n"
+            # pytest-cov 7.1.0 starts Central before DistWorker; only the .pth tracer is suppressed.
+            "    assert len(Collector._collectors) == (2 if nodup else 3)\n"
             "def test_main():\n"
             "    async def work(): return answer(1)\n"
             "    assert asyncio.run(work()) == 41\n"
@@ -608,17 +655,17 @@ print("SQLITE_HANDLES_PASS")
         (self.root / ".coveragerc").write_text(
             "[run]\nsource = subject\npatch =\n    subprocess\n    _exit\n", encoding="utf-8")
         baseline = None
-        for optimized in (False, True):
+        for optimized, no_dup in ((False, "off"), (True, "off"), (True, "on")):
             options = {}
             if optimized:
                 options = dict(cov_winabs="on", realpath_variant="exact", proactor_wakeup="iocp",
                                cov_numbits="on", cov_sqlite_keepopen="on", xdist_parallel_start="on",
-                               xdist_early_exit="on", cov_buffered_lines="on")
-            overlay = self.make_overlay("combined" if optimized else "stock", f"full-stack-{optimized}",
+                               xdist_early_exit="on", cov_buffered_lines="on", xdist_no_dup_cov=no_dup)
+            overlay = self.make_overlay("combined" if optimized else "stock", f"full-stack-{optimized}-{no_dup}",
                                         isolated_cli=True, **options)
             env = {**os.environ, "PYTHONPATH": str(overlay) + os.pathsep + str(self.root),
                    "PYTEST_PLUGINS": "hobl_cov_lab", "PYTHONDONTWRITEBYTECODE": "1",
-                   "ALL_OPTIMIZED": "1" if optimized else "0"}
+                   "ALL_OPTIMIZED": "1" if optimized else "0", "NO_DUP": no_dup}
             env.pop("PYTEST_CURRENT_TEST", None)
             result = subprocess.run([sys.executable, "-m", "pytest", "-n", "2", "--dist", "loadgroup",
                                      "--cov", "--cov-context=test", "--cov-report=term", "tests"],
@@ -633,6 +680,7 @@ print("SQLITE_HANDLES_PASS")
             data.close(force=True)
             baseline = snapshot if baseline is None else baseline
             self.assertEqual(snapshot, baseline)
+            self.assertIn(3, snapshot["subject.py"][0], "Telemetry-only branch was not covered")
             metrics = self.root / "metrics.csv"
             metrics.write_text("scenario_runtime,3\nbuild_time,1\ntest_time,2\n", encoding="utf-8")
             args = [sys.executable, "-I", "-B", ROOT / "hobl_cov_lab.py", "finalize", overlay,

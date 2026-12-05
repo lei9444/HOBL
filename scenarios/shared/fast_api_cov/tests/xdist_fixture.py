@@ -2,6 +2,7 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 """Run against the private xdist overlay, never the installed package."""
+import os
 import sys
 import threading
 from types import SimpleNamespace
@@ -13,6 +14,53 @@ import pluggy
 import pytest
 from xdist.dsession import DSession
 from xdist import workermanage as wm
+
+
+@unittest.skipUnless(hasattr(DSession, "_worker_coverage_env"), "No-duplicate coverage overlay not enabled")
+class WorkerCoverageStartupTests(unittest.TestCase):
+    def test_initial_and_replacement_workers_preserve_environment_on_success_and_failure(self):
+        names = ("COVERAGE_PROCESS_CONFIG", "COVERAGE_PROCESS_START")
+        for plugin in (None, SimpleNamespace(cov_controller=None), SimpleNamespace(cov_controller=object())):
+            active = plugin is not None and plugin.cov_controller is not None
+            for values in ({}, {names[0]: "", names[1]: "config.ini"}, {names[0]: "serialized-config"}):
+                for restart in (False, True):
+                    for fail in (False, True):
+                        with self.subTest(active=active, values=values, restart=restart, fail=fail), \
+                                patch.dict(os.environ, values, clear=True):
+                            session = DSession.__new__(DSession)
+                            session.config = Mock()
+                            session.config.pluginmanager.getplugin.return_value = plugin
+                            session.queue = Mock()
+                            old, new = Mock(), Mock()
+                            session._active_nodes = {old} if restart else set()
+                            session.sched = Mock()
+                            session.sched.remove_node.return_value = None
+                            session._failed_nodes_count = 0
+                            session._max_worker_restart = 1
+                            session.report_line = Mock()
+                            manager = Mock()
+                            session.nodemanager = manager
+                            def setup(*args, **kwargs):
+                                self.assertEqual(dict(os.environ), {} if active else values)
+                                if fail:
+                                    raise RuntimeError("spawn failed")
+                                return new if restart else [new]
+                            manager.setup_nodes.side_effect = setup
+                            manager.setup_node.side_effect = setup
+                            with patch("xdist.dsession.NodeManager", return_value=manager):
+                                def invoke():
+                                    if restart:
+                                        session.worker_errordown(old, "crash")
+                                    else:
+                                        session.pytest_sessionstart(object())
+                                if fail:
+                                    with self.assertRaisesRegex(RuntimeError, "spawn failed"):
+                                        invoke()
+                                else:
+                                    invoke()
+                                    self.assertEqual(session._active_nodes, {new})
+                            self.assertEqual(dict(os.environ), values)
+                            (manager.setup_node if restart else manager.setup_nodes).assert_called_once()
 
 
 @unittest.skipUnless(hasattr(wm, "ThreadPoolExecutor"), "Parallel startup overlay not enabled")
