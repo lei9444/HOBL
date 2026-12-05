@@ -144,7 +144,8 @@ if ($Case) {
                 $args[[array]::IndexOf($args, '--xdist-parallel-start') + 1] -ne $XdistParallelStart -or
                 $args[[array]::IndexOf($args, '--xdist-early-exit') + 1] -ne $XdistEarlyExit -or
                 $args[[array]::IndexOf($args, '--cov-buffered-lines') + 1] -ne $CovBufferedLines -or
-                $args[[array]::IndexOf($args, '--xdist-no-dup-cov') + 1] -ne $XdistNoDupCov) {
+                $args[[array]::IndexOf($args, '--xdist-no-dup-cov') + 1] -ne $XdistNoDupCov -or
+                $args[[array]::IndexOf($args, '--win-nt-finalpath') + 1] -ne $WinNtFinalpath) {
                 throw 'Path variant options not passed to overlay preparation/finalization.'
             }
             if ($args[3] -eq 'prepare') {
@@ -238,6 +239,7 @@ if ($Case) {
     $XdistEarlyExit = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $CovBufferedLines = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $XdistNoDupCov = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    $WinNtFinalpath = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $LoopNum = 2
     $Workers = if ($Case -eq 'SelectedSerial') { '0' } else { 'auto' }
     $timeTraceFile = Join-Path $data 'result_time.trace'
@@ -271,11 +273,13 @@ $bindBuffered = [scriptblock]::Create($runnerParameters + "`n`$CovBufferedLines"
 Assert ((& $bindBuffered) -eq 'on' -and (& $bindBuffered -CovBufferedLines off) -eq 'off') 'Buffered lines defaults/override changed.'
 $bindNoDup = [scriptblock]::Create($runnerParameters + "`n`$XdistNoDupCov")
 Assert ((& $bindNoDup) -eq 'on' -and (& $bindNoDup -XdistNoDupCov off) -eq 'off') 'No-duplicate coverage defaults/override changed.'
+$bindFinalpath = [scriptblock]::Create($runnerParameters + "`n`$WinNtFinalpath")
+Assert ((& $bindFinalpath) -eq 'on' -and (& $bindFinalpath -WinNtFinalpath off) -eq 'off') 'NT final-path defaults/override changed.'
 foreach ($options in @(@{CovWinabs='off'; RealpathVariant='stock'}, @{CovWinabs='on'; RealpathVariant='off'})) {
     $bound = & $bindRunner @options
     Assert ($bound.CovWinabs -eq $options.CovWinabs -and $bound.RealpathVariant -eq $options.RealpathVariant) 'Path overrides not bound.'
 }
-foreach ($options in @(@{CovWinabs='invalid'}, @{RealpathVariant='invalid'}, @{ProactorWakeup='invalid'}, @{CovNumbits='invalid'}, @{CovSqliteKeepopen='invalid'}, @{XdistParallelStart='invalid'}, @{XdistEarlyExit='invalid'}, @{CovBufferedLines='invalid'}, @{XdistNoDupCov='invalid'})) {
+foreach ($options in @(@{CovWinabs='invalid'}, @{RealpathVariant='invalid'}, @{ProactorWakeup='invalid'}, @{CovNumbits='invalid'}, @{CovSqliteKeepopen='invalid'}, @{XdistParallelStart='invalid'}, @{XdistEarlyExit='invalid'}, @{CovBufferedLines='invalid'}, @{XdistNoDupCov='invalid'}, @{WinNtFinalpath='invalid'})) {
     $rejected = $false
     try { & $bindRunner @options | Out-Null } catch { $rejected = $true }
     Assert $rejected 'Invalid path variant accepted by runner.'

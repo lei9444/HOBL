@@ -276,7 +276,7 @@ For an entirely stock comparison also set `fast_api:cov_variant=stock`,
 `fast_api:proactor_wakeup=off`, and both path switches to `off`.
 Also disable `cov_numbits`, `cov_sqlite_keepopen`, `xdist_parallel_start`, and
 `xdist_early_exit` using the comparison block below, and set `cov_buffered_lines=off`
-and `xdist_no_dup_cov=off`.
+and `xdist_no_dup_cov=off`, `win_nt_finalpath=off`.
 `realpath_variant=stock` loads verified original
 code rather than disabling the activation mechanism; use stock versus exact
 to isolate the code change from its receipt overhead.
@@ -462,6 +462,46 @@ Preparation now precompiles the private copied `coverage`, `pytest_cov` and
 avoiding simultaneous worker compilation. Source attestation remains enabled.
 This needs no re-prep (Windows 13 / Mac 11 unchanged); the shared CLI defaults
 the new switch off and Mac scenario files are unchanged.
+
+### Windows NT-volume final paths
+
+`fast_api:win_nt_finalpath=on` (default) replaces only
+`ntpath._getfinalpathname`, not `realpath`'s code. It opens the current file or
+directory and requests `GetFinalPathNameByHandleW(VOLUME_NAME_NT)`, translating
+the device-volume prefix using a process-local `QueryDosDeviceW` drive map.
+There is no path-result cache: junctions, renames and filename case still come
+from a live filesystem handle. New unmapped volume prefixes trigger one map
+refresh. Keep drive-letter assignments stable within a trial.
+
+Non-string/empty/NUL-containing input, open/query failure, oversized paths,
+UNC/network/unmapped volumes and ambiguous drive aliases delegate to CPython's
+original DOS-volume function, preserving its errors. SUBST mappings are not
+treated as volume roots. Every opened handle is closed, buffers are thread-local,
+and initialization is locked. `ctypes` and native bindings initialize only on
+first use; recursive path resolution while importing `ctypes` uses the original
+function. No per-process source compilation or extra JSON receipts are added.
+
+Keep coverage, IOCP, realpath, workers, loops, drive and tracing fixed; compare
+the two new switches independently:
+
+```text
+fast_api:xdist_no_dup_cov=off fast_api:win_nt_finalpath=off
+fast_api:xdist_no_dup_cov=on fast_api:win_nt_finalpath=off
+fast_api:xdist_no_dup_cov=off fast_api:win_nt_finalpath=on
+fast_api:xdist_no_dup_cov=on fast_api:win_nt_finalpath=on
+```
+
+One composed startup file handles all IOCP/finalpath combinations. The helper
+supports Windows CPython 3.12.10 and 3.13.17 with `realpath_variant=off|stock|exact`.
+Preparation verifies/precompiles its private copy; every pytest controller and
+worker checks the loaded function, module location and source hash at session
+start. Finalization verifies source again. Trial receipts include
+`win_nt_finalpath`, `finalpath_path` and `finalpath_sha256`.
+Windows prep 13 / Mac prep 11 and all workload commands remain unchanged; cached
+prep still refreshes individual runner/helper files without replacing the venv.
+The shared CLI defaults finalpath to `off`; Mac scenario files are unchanged.
+Native fixture coverage parity is not a full FastAPI speedup result: measure
+Build/Test and total wall time on the DUT, separating cold and repeated loops.
 
 ## Notes
 

@@ -64,6 +64,7 @@ NUMBITS_SHA256 = {
 }
 VARIANTS = {"stock": ("stock", "stock"), "reuse": ("reuse", "stock"), "combined": ("reuse", "bitmap")}
 TIMINGS = ("coverage_report_time_s", "coverage_bitmap_read_time_s")
+FINALPATH_SHA256 = "585ad4a9162b0690631d9bc764a35d8e64222cbd5c9a13163bc0fc90f396f3e8"
 
 
 def check_source(path, expected):
@@ -161,11 +162,40 @@ def prepare_proactor(git, overlay):
         {"variant": "iocp", "python": sys.executable, "hashes": patched_hashes,
          "python_version": list(version)}), encoding="utf-8")
     shutil.copyfile(Path(__file__).with_name("hobl_proactor_lab.py"), overlay / "_hobl_proactor_lab.py")
+
+
+def prepare_startup(overlay, proactor_wakeup, win_nt_finalpath):
+    modules = []
+    if proactor_wakeup == "iocp":
+        modules.append(("_hobl_proactor_lab", "IOCP"))
+    if win_nt_finalpath == "on":
+        source = Path(__file__).with_name("hobl_finalpath_lab.py")
+        check_source(source, FINALPATH_SHA256)
+        load_helper("hobl_finalpath_lab").check_runtime()
+        target = overlay / "_hobl_finalpath_lab.py"
+        shutil.copyfile(source, target)
+        if not compileall.compile_file(target, quiet=1, force=True):
+            raise RuntimeError(f"Cannot precompile NT final-path helper: {target}")
+        modules.append(("_hobl_finalpath_lab", "NT final-path"))
+    if not modules:
+        return
     # site normally prints and suppresses Exception; turn activation failures into a fatal startup error.
-    (overlay / "sitecustomize.py").write_text(
-        "try:\n    import _hobl_proactor_lab\n    _hobl_proactor_lab.activate()\n"
-        "except Exception as error:\n    raise SystemExit(' ERROR - IOCP startup activation: ' + str(error)) from error\n",
-        encoding="utf-8")
+    startup = "".join(
+        f"try:\n    import {module}\n    {module}.activate()\n"
+        f"except Exception as error:\n    raise SystemExit(' ERROR - {label} startup activation: ' + str(error)) from error\n"
+        for module, label in modules)
+    (overlay / "sitecustomize.py").write_text(startup, encoding="utf-8")
+
+
+def check_finalpath_loaded(overlay):
+    import ntpath
+    helper = sys.modules.get("_hobl_finalpath_lab")
+    location = overlay / "_hobl_finalpath_lab.py"
+    if (helper is None or Path(helper.__file__).resolve(strict=True) != location
+            or ntpath._getfinalpathname is not helper._nt_getfinalpathname
+            or helper._nt_getfinalpathname.__code__.co_filename != str(location)):
+        raise RuntimeError("The requested NT final-path overlay did not activate")
+    check_source(location, FINALPATH_SHA256)
 
 
 def xdist_manager_variant(parallel, early_exit):
@@ -180,16 +210,16 @@ def xdist_session_variant(early_exit, no_dup_cov):
 
 def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="off", cov_numbits="off",
             cov_sqlite_keepopen="off", xdist_parallel_start="off", xdist_early_exit="off", cov_buffered_lines="off",
-            xdist_no_dup_cov="off"):
+            xdist_no_dup_cov="off", win_nt_finalpath="off"):
     if overlay.name not in VARIANTS:
         raise ValueError(f"Unknown coverage lab variant: {overlay.name}")
     if (cov_winabs not in ("off", "on") or realpath_variant not in ("off", "stock", "exact")
             or proactor_wakeup not in ("off", "iocp") or cov_numbits not in ("off", "on")
             or cov_sqlite_keepopen not in ("off", "on") or xdist_parallel_start not in ("off", "on")
             or xdist_early_exit not in ("off", "on") or cov_buffered_lines not in ("off", "on")
-            or xdist_no_dup_cov not in ("off", "on")):
+            or xdist_no_dup_cov not in ("off", "on") or win_nt_finalpath not in ("off", "on")):
         raise ValueError("Invalid Windows path optimization selection")
-    if (cov_winabs != "off" or realpath_variant != "off" or proactor_wakeup != "off") and sys.platform != "win32":
+    if (cov_winabs != "off" or realpath_variant != "off" or proactor_wakeup != "off" or win_nt_finalpath != "off") and sys.platform != "win32":
         raise ValueError("Path optimizations require Windows")
     report, reader = VARIANTS[overlay.name]
     pytest_cov = venv_package("pytest-cov", "pytest_cov", "7.1.0")
@@ -257,11 +287,13 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
         prepare_realpath(git, overlay, realpath_variant)
     if proactor_wakeup == "iocp":
         prepare_proactor(git, overlay)
+    prepare_startup(overlay, proactor_wakeup, win_nt_finalpath)
     (overlay / "settings.json").write_text(json.dumps(
         {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup,
          "cov_numbits": cov_numbits, "cov_sqlite_keepopen": cov_sqlite_keepopen,
          "xdist_parallel_start": xdist_parallel_start, "xdist_early_exit": xdist_early_exit,
-         "cov_buffered_lines": cov_buffered_lines, "xdist_no_dup_cov": xdist_no_dup_cov}), encoding="utf-8")
+         "cov_buffered_lines": cov_buffered_lines, "xdist_no_dup_cov": xdist_no_dup_cov,
+         "win_nt_finalpath": win_nt_finalpath}), encoding="utf-8")
     shutil.copyfile(__file__, overlay / Path(__file__).name)
     (overlay / "source.txt").write_text(str(Path.cwd().resolve()), encoding="utf-8")
     for package in ("coverage", "pytest_cov", "xdist"):
@@ -273,12 +305,13 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
 
 def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="off", cov_numbits="off",
              cov_sqlite_keepopen="off", xdist_parallel_start="off", xdist_early_exit="off", cov_buffered_lines="off",
-             xdist_no_dup_cov="off"):
+             xdist_no_dup_cov="off", win_nt_finalpath="off"):
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
     if settings != {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup,
                     "cov_numbits": cov_numbits, "cov_sqlite_keepopen": cov_sqlite_keepopen,
                     "xdist_parallel_start": xdist_parallel_start, "xdist_early_exit": xdist_early_exit,
-                    "cov_buffered_lines": cov_buffered_lines, "xdist_no_dup_cov": xdist_no_dup_cov}:
+                    "cov_buffered_lines": cov_buffered_lines, "xdist_no_dup_cov": xdist_no_dup_cov,
+                    "win_nt_finalpath": win_nt_finalpath}:
         raise ValueError("Overlay path settings do not match requested variants")
     report, reader = VARIANTS[overlay.name]
     engine = overlay / "pytest_cov" / "engine.py"
@@ -308,7 +341,10 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
                 numbits_sha256=check_source(numbits, NUMBITS_SHA256[numbits_variant]), numbits_path=str(numbits),
                 python=sys.version.split()[0], python_executable=sys.executable,
                 xdist_parallel_start=xdist_parallel_start, xdist_early_exit=xdist_early_exit,
-                xdist_no_dup_cov=xdist_no_dup_cov)
+                xdist_no_dup_cov=xdist_no_dup_cov, win_nt_finalpath=win_nt_finalpath)
+    if win_nt_finalpath == "on":
+        helper = overlay / "_hobl_finalpath_lab.py"
+        result.update(finalpath_path=str(helper), finalpath_sha256=check_source(helper, FINALPATH_SHA256))
     if "on" in (xdist_parallel_start, xdist_early_exit, xdist_no_dup_cov):
         manager = overlay / "xdist" / "workermanage.py"
         kind = xdist_manager_variant(xdist_parallel_start, xdist_early_exit)
@@ -364,6 +400,8 @@ def pytest_sessionstart(session):
     if session.config.rootpath.resolve() != Path((overlay / "source.txt").read_text(encoding="utf-8")):
         return
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
+    if settings["win_nt_finalpath"] == "on":
+        check_finalpath_loaded(overlay)
     numbits = Path(sys.modules["coverage.numbits"].__file__).resolve(strict=True)
     if numbits != overlay / "coverage" / "numbits.py":
         raise RuntimeError(f"pytest loaded {numbits}, not the requested overlay in {overlay}")
@@ -429,9 +467,9 @@ def pytest_sessionstart(session):
 
 def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, cov_winabs="off", realpath_variant="off",
              proactor_wakeup="off", cov_numbits="off", cov_sqlite_keepopen="off", xdist_parallel_start="off", xdist_early_exit="off",
-             cov_buffered_lines="off", xdist_no_dup_cov="off"):
+             cov_buffered_lines="off", xdist_no_dup_cov="off", win_nt_finalpath="off"):
     expected = identity(overlay, cov_winabs, realpath_variant, proactor_wakeup, cov_numbits, cov_sqlite_keepopen,
-                        xdist_parallel_start, xdist_early_exit, cov_buffered_lines, xdist_no_dup_cov)
+                        xdist_parallel_start, xdist_early_exit, cov_buffered_lines, xdist_no_dup_cov, win_nt_finalpath)
     path = overlay / "loaded.json"
     if not path.is_file():
         raise ValueError("The pytest controller did not attest the requested coverage variant; see the test log")
@@ -507,16 +545,17 @@ if __name__ == "__main__":
         command.add_argument("--xdist-early-exit", choices=("off", "on"), default="off")
         command.add_argument("--cov-buffered-lines", choices=("off", "on"), default="off")
         command.add_argument("--xdist-no-dup-cov", choices=("off", "on"), default="off")
+        command.add_argument("--win-nt-finalpath", choices=("off", "on"), default="off")
     args = parser.parse_args()
     try:
         if args.action == "prepare":
             prepare(args.overlay.resolve(), args.cov_winabs, args.realpath_variant, args.proactor_wakeup, args.cov_numbits,
                     args.cov_sqlite_keepopen, args.xdist_parallel_start, args.xdist_early_exit, args.cov_buffered_lines,
-                    args.xdist_no_dup_cov)
+                    args.xdist_no_dup_cov, args.win_nt_finalpath)
         else:
             finalize(args.overlay.resolve(), args.metrics, args.trials, args.receipt,
                      args.workers, args.loop, args.exit_code, args.cov_winabs, args.realpath_variant, args.proactor_wakeup,
                      args.cov_numbits, args.cov_sqlite_keepopen, args.xdist_parallel_start, args.xdist_early_exit,
-                     args.cov_buffered_lines, args.xdist_no_dup_cov)
+                     args.cov_buffered_lines, args.xdist_no_dup_cov, args.win_nt_finalpath)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f" ERROR - Coverage variant: {error}")

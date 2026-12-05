@@ -101,6 +101,7 @@ class TraceLoopTests(unittest.TestCase):
         self.assertTrue(all('-XdistEarlyExit on' in command for command in runners))
         self.assertTrue(all('-CovBufferedLines on' in command for command in runners))
         self.assertTrue(all('-XdistNoDupCov on' in command for command in runners))
+        self.assertTrue(all('-WinNtFinalpath on' in command for command in runners))
         s.tearDown()
         self.assertEqual(len(self.commands('-stop')), 1)
         self.assertFalse(s.trace_started)
@@ -321,7 +322,7 @@ class TraceLoopTests(unittest.TestCase):
                                  'coverage-winabs.patch', 'ntpath-312-realpath.patch', 'ntpath-313-realpath.patch', 'hobl_realpath_lab.py',
                                  'proactor-312-iocp-wakeup.patch', 'proactor-313-iocp-wakeup.patch', 'hobl_proactor_lab.py', 'coverage-numbits.patch',
                                  'coverage-sqlite-keepopen.patch', 'xdist-parallel-start.patch', 'xdist-early-exit.patch',
-                                 'coverage-buffered-lines.patch', 'xdist-no-dup-cov.patch'):
+                                 'coverage-buffered-lines.patch', 'xdist-no-dup-cov.patch', 'hobl_finalpath_lab.py'):
                         s._upload.assert_any_call(os.path.join('scenarios', 'shared', 'fast_api_cov', name),
                                                   s.target, check_modified=False)
                     for call in s._upload.call_args_list:
@@ -479,6 +480,23 @@ class TraceLoopTests(unittest.TestCase):
             self.scenario._call.reset_mock()
             self.scenario._upload.reset_mock()
             with self.assertRaisesRegex(ValueError, 'xdist_no_dup_cov'):
+                self.scenario.setUp()
+            self.scenario._call.assert_not_called()
+            self.scenario._upload.assert_not_called()
+
+    def test_nt_finalpath_switch_validation_and_forwarding(self):
+        for value in ('off', 'on'):
+            self.values['fast_api', 'win_nt_finalpath'] = value
+            self.scenario._call.reset_mock()
+            self.scenario.setUp()
+            self.scenario.runTest()
+            self.assertTrue(all(f'-WinNtFinalpath {value}' in command for command in self.commands('fast_api_run.ps1')))
+        for value in ('', 'ON', 'invalid', 'off -OtherOption'):
+            self.values['fast_api', 'win_nt_finalpath'] = value
+            self.values['fast_api', 'workload_drive'] = 'devdrive'
+            self.scenario._call.reset_mock()
+            self.scenario._upload.reset_mock()
+            with self.assertRaisesRegex(ValueError, 'win_nt_finalpath'):
                 self.scenario.setUp()
             self.scenario._call.assert_not_called()
             self.scenario._upload.assert_not_called()

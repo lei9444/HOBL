@@ -548,6 +548,8 @@ print("SQLITE_HANDLES_PASS")
                     lab.prepare(self.root / "combined", winabs, realpath)
             with self.assertRaisesRegex(ValueError, "Windows"):
                 lab.prepare(self.root / "combined", proactor_wakeup="iocp")
+            with self.assertRaisesRegex(ValueError, "Windows"):
+                lab.prepare(self.root / "combined", win_nt_finalpath="on")
             overlay = self.make_overlay("stock")
         self.assertEqual(lab.identity(overlay)["files_variant"], "stock")
         self.assertFalse((overlay / "realpath").exists())
@@ -556,7 +558,8 @@ print("SQLITE_HANDLES_PASS")
     def test_native_overlay_runtime_guards_reject_unverified_versions(self):
         import hobl_realpath_lab as realpath
         import hobl_proactor_lab as proactor
-        for helper in (realpath, proactor):
+        import hobl_finalpath_lab as finalpath
+        for helper in (realpath, proactor, finalpath):
             for version in ((3, 12, 9), (3, 12, 11), (3, 13, 16), (3, 14, 0)):
                 with self.subTest(helper=helper.__name__, version=version), \
                         patch.object(helper.sys, "version_info", version):
@@ -605,6 +608,67 @@ print("SQLITE_HANDLES_PASS")
                 path.write_bytes(original)
 
     @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
+    def test_nt_finalpath_native_parity_and_lazy_startup(self):
+        overlay = self.make_overlay("combined", "finalpath-native", isolated_cli=True, win_nt_finalpath="on")
+        self.assertTrue(Path(importlib.util.cache_from_source(str(overlay / "_hobl_finalpath_lab.py"))).is_file())
+        result = subprocess.run([sys.executable, "-B", ROOT / "tests" / "finalpath_fixture.py", "-v"],
+                                env={**os.environ, "PYTHONPATH": str(overlay)}, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Ran 5 tests", result.stderr)
+        self.assertNotIn("skipped", result.stderr)
+        code = ("import sys, ntpath, _hobl_finalpath_lab as helper\n"
+                "assert helper._api is None and 'ctypes' not in sys.modules\n"
+                "assert ntpath._getfinalpathname(sys.executable) == helper._original(sys.executable)\n"
+                "assert helper._api is not None\n"
+                "import ctypes, sysconfig\n")
+        result = subprocess.run([sys.executable, "-B", "-c", code], env={**os.environ, "PYTHONPATH": str(overlay)},
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
+    def test_nt_finalpath_composes_with_iocp_and_realpath_and_rejects_tampering(self):
+        baseline = None
+        for wakeup, finalpath, realpath in itertools.product(("off", "iocp"), ("off", "on"), ("off", "stock", "exact")):
+            options = dict(proactor_wakeup=wakeup, win_nt_finalpath=finalpath, realpath_variant=realpath)
+            overlay = self.make_overlay("combined", f"finalpath-{wakeup}-{finalpath}-{realpath}",
+                                        isolated_cli=True, **options)
+            receipt, snapshot = self.small_trial(overlay, **options)
+            baseline = snapshot if baseline is None else baseline
+            self.assertEqual(snapshot, baseline)
+            self.assertEqual(receipt["win_nt_finalpath"], finalpath)
+            if finalpath == "on":
+                self.assertEqual(receipt["finalpath_path"], str(overlay / "_hobl_finalpath_lab.py"))
+                self.assertEqual(receipt["finalpath_sha256"], lab.check_source(overlay / "_hobl_finalpath_lab.py", lab.FINALPATH_SHA256))
+                self.assertEqual(sorted(p.name for p in overlay.glob("*.json")), ["loaded.json", "settings.json"])
+        overlay = self.make_overlay("combined", "finalpath-tampered", win_nt_finalpath="on")
+        env = {**os.environ, "PYTHONPATH": str(overlay)}
+        env.pop("PYTEST_CURRENT_TEST", None)
+        source = overlay / "_hobl_finalpath_lab.py"
+        original = source.read_bytes()
+        for worker in (False, True):
+            for corruption in ("source", "inactive", "wrong_path", "replaced_code"):
+                source.write_bytes(original + (b"\n# modified\n" if corruption == "source" else b""))
+                code = ("import ntpath, _hobl_finalpath_lab as helper, hobl_cov_lab as lab\n"
+                        "from pathlib import Path\nfrom types import SimpleNamespace\n")
+                code += {
+                    "source": "",
+                    "inactive": "ntpath._getfinalpathname = helper._original\n",
+                    "wrong_path": "helper.__file__ = str(Path.cwd() / 'unexpected.py')\n",
+                    "replaced_code": "ntpath._getfinalpathname = helper._nt_getfinalpathname = lambda path: path\n",
+                }[corruption]
+                code += ("config = SimpleNamespace(rootpath=Path.cwd())\n"
+                         + ("config.workerinput = {'workerid': 'gw0'}\n" if worker else "")
+                         + "lab.pytest_sessionstart(SimpleNamespace(config=config))\n")
+                result = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertRegex(result.stderr, "SHA-256|did not activate|FileNotFoundError")
+        source.write_bytes(original + b"\n# modified\n")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            lab.identity(overlay, win_nt_finalpath="on")
+        with self.assertRaisesRegex(ValueError, "Invalid"):
+            lab.prepare(self.root / "combined", win_nt_finalpath="invalid")
+
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
     def test_all_optimizations_with_real_coverage_subprocess_patch_and_telemetry(self):
         (self.root / "tests" / "test_telemetry").mkdir(parents=True)
         (self.root / "tests" / "__init__.py").touch()
@@ -616,6 +680,8 @@ print("SQLITE_HANDLES_PASS")
             "assert len(Collector._collectors) == 1\n"
             "if os.environ['ALL_OPTIMIZED'] == '1':\n"
             "    assert hasattr(asyncio.windows_events.IocpProactor, 'wakeup')\n"
+            "    import ntpath, _hobl_finalpath_lab as finalpath\n"
+            "    assert ntpath._getfinalpathname is finalpath._nt_getfinalpathname\n"
             "from subject import answer\nassert answer(3) == 43\n", encoding="utf-8")
         (self.root / "subject.py").write_text(
             "def answer(value):\n    if value == 3:\n        return 43\n    return 40 + value\n", encoding="utf-8")
@@ -660,7 +726,7 @@ print("SQLITE_HANDLES_PASS")
             if optimized:
                 options = dict(cov_winabs="on", realpath_variant="exact", proactor_wakeup="iocp",
                                cov_numbits="on", cov_sqlite_keepopen="on", xdist_parallel_start="on",
-                               xdist_early_exit="on", cov_buffered_lines="on", xdist_no_dup_cov=no_dup)
+                               xdist_early_exit="on", cov_buffered_lines="on", xdist_no_dup_cov=no_dup, win_nt_finalpath="on")
             overlay = self.make_overlay("combined" if optimized else "stock", f"full-stack-{optimized}-{no_dup}",
                                         isolated_cli=True, **options)
             env = {**os.environ, "PYTHONPATH": str(overlay) + os.pathsep + str(self.root),

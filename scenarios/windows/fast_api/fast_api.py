@@ -38,6 +38,7 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'xdist_early_exit', 'on', desc="Overlap xdist worker exit with session-finish reporting.", valOptions=['off', 'on'])
     Params.setDefault(module, 'cov_buffered_lines', 'on', desc="Buffer coverage line contexts and skip empty collector sets.", valOptions=['off', 'on'])
     Params.setDefault(module, 'xdist_no_dup_cov', 'on', desc="Avoid duplicate startup coverage in pytest-cov xdist workers.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'win_nt_finalpath', 'on', desc="Use live NT-volume final paths with DOS fallback.", valOptions=['off', 'on'])
 
 
     def setUp(self):
@@ -79,6 +80,9 @@ class FastApi(core.app_scenario.Scenario):
         self.xdist_no_dup_cov = Params.get(self.module, 'xdist_no_dup_cov')
         if self.xdist_no_dup_cov not in ('off', 'on'):
             raise ValueError(f"{self.module}:xdist_no_dup_cov must be 'off' or 'on'.")
+        self.win_nt_finalpath = Params.get(self.module, 'win_nt_finalpath')
+        if self.win_nt_finalpath not in ('off', 'on'):
+            raise ValueError(f"{self.module}:win_nt_finalpath must be 'off' or 'on'.")
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -150,7 +154,7 @@ class FastApi(core.app_scenario.Scenario):
                      "coverage-winabs.patch", "ntpath-312-realpath.patch", "ntpath-313-realpath.patch", "hobl_realpath_lab.py",
                      "proactor-312-iocp-wakeup.patch", "proactor-313-iocp-wakeup.patch", "hobl_proactor_lab.py", "coverage-numbits.patch",
                      "coverage-sqlite-keepopen.patch", "xdist-parallel-start.patch", "xdist-early-exit.patch",
-                     "coverage-buffered-lines.patch", "xdist-no-dup-cov.patch"):
+                     "coverage-buffered-lines.patch", "xdist-no-dup-cov.patch", "hobl_finalpath_lab.py"):
             self._upload(os.path.join("scenarios", "shared", "fast_api_cov", name), self.target, check_modified=False)
 
         if needs_prep:
@@ -213,6 +217,7 @@ class FastApi(core.app_scenario.Scenario):
                             f' -CovSqliteKeepopen {self.cov_sqlite_keepopen} -XdistParallelStart {self.xdist_parallel_start}'
                             f' -XdistEarlyExit {self.xdist_early_exit} -CovBufferedLines {self.cov_buffered_lines}'
                             f' -XdistNoDupCov {self.xdist_no_dup_cov}'
+                            f' -WinNtFinalpath {self.win_nt_finalpath}'
                             f'{self.drive_arg}{trace_arg}'], timeout=3600)
             except Exception:
                 try:
