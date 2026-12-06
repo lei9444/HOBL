@@ -1,5 +1,15 @@
 # macOS FastAPI comparisons
 
+The symmetric `python_version` dropdown selects **3.13.17 (default)** or
+**3.12.10**, using `mac_fast_api:python_version=3.12.10` (Windows:
+`fast_api:python_version=3.12.10`). Prep version stays 11: 3.12.10 preserves
+the existing `.venv` and `mac_fast_api11` marker, while 3.13.17 uses
+`.venv-3.13.17` and `mac_fast_api11_py3_13_17`. Missing versions prepare
+automatically; switching back reuses existing prep without manual cleanup or
+rebuilding the other version's venv. Trace recovery uses the selected venv.
+Both scripts accept `--python-version 3.12.10|3.13.17`; for the runner this
+option follows `WORKERS LOOP_NUM` like the other named flags.
+
 `mac_fast_api` defaults to `cov_variant=combined` and enables the same six
 cross-platform switches as Windows `fast_api`, each independently `on|off`:
 

@@ -2,7 +2,21 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-TARGET_PYTHON_VERSION="3.12.10"
+TARGET_PYTHON_VERSION="3.13.17"
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --python-version)
+            case "${2:-}" in
+                3.12.10|3.13.17) TARGET_PYTHON_VERSION="$2" ;;
+                *) echo " ERROR - --python-version requires 3.12.10 or 3.13.17."; exit 1 ;;
+            esac
+            shift 2
+            ;;
+        *) echo " ERROR - Unknown argument: $1"; exit 1 ;;
+    esac
+done
+VENV_NAME=".venv"
+if [ "$TARGET_PYTHON_VERSION" = "3.13.17" ]; then VENV_NAME=".venv-3.13.17"; fi
 
 # Set BIN_DIR to /Users/Shared/hobl_bin
 BIN_DIR="/Users/Shared/hobl_bin"
@@ -210,7 +224,7 @@ check_command "$PYENV_PYTHON" || exit 1
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 check_status "Locating scenario resources"
-VENV_DIR="$SCRIPT_DIR/.venv"
+VENV_DIR="$SCRIPT_DIR/$VENV_NAME"
 [ ! -L "$VENV_DIR" ]
 check_status "Checking scenario venv is not a symbolic link"
 "$PYENV_PYTHON" -m venv --clear "$VENV_DIR"

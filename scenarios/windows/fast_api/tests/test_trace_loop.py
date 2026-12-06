@@ -80,7 +80,7 @@ class TraceLoopTests(unittest.TestCase):
         s = self.scenario
         s.setUp()
         self.assertEqual(s.prep_version, '13')
-        s.checkPrepStatus.assert_called_once_with(['fast_api13'])
+        s.checkPrepStatus.assert_called_once_with(['fast_api13_py3_13_17'])
         self.assertTrue(s.trace_started)
         start = self.commands('-start')
         self.assertEqual(len(start), 1)
@@ -103,6 +103,7 @@ class TraceLoopTests(unittest.TestCase):
         self.assertTrue(all('-XdistNoDupCov on' in command for command in runners))
         self.assertTrue(all('-WinNtFinalpath on' in command for command in runners))
         self.assertTrue(all('-ProtobufUpb on' in command for command in runners))
+        self.assertTrue(all('-PythonVersion 3.13.17' in command for command in runners))
         s.tearDown()
         self.assertEqual(len(self.commands('-stop')), 1)
         self.assertFalse(s.trace_started)
@@ -214,7 +215,8 @@ class TraceLoopTests(unittest.TestCase):
         s._copy_data_from_remote.assert_called_once()
 
     def test_selected_drive_runtime_and_trace_helpers_refresh_without_reprep(self):
-        self.values.update({('fast_api', 'trace_loop'): '2', ('fast_api', 'workload_drive'): 'F:'})
+        self.values.update({('fast_api', 'trace_loop'): '2', ('fast_api', 'workload_drive'): 'F:',
+                            ('fast_api', 'python_version'): '3.12.10'})
         s = self.scenario
         volume = '11111111-2222-3333-4444-555555555555'
         s._check_remote_file_exists = Mock(return_value=True)
@@ -233,7 +235,8 @@ class TraceLoopTests(unittest.TestCase):
             self.assertIn('-ExpectedVolumeId ' + volume, runner)
 
     def test_selected_loop_and_discovered_devdrive_preserve_cached_environment(self):
-        self.values.update({('fast_api', 'trace_loop'): '2', ('fast_api', 'workload_drive'): 'devdrive'})
+        self.values.update({('fast_api', 'trace_loop'): '2', ('fast_api', 'workload_drive'): 'devdrive',
+                            ('fast_api', 'python_version'): '3.12.10'})
         s = self.scenario
         volume = '11111111-2222-3333-4444-555555555555'
         s._check_remote_file_exists = Mock(return_value=True)
@@ -523,26 +526,76 @@ class TraceLoopTests(unittest.TestCase):
         resources = Path(__file__).parents[1] / 'fast_api_resources'
         for name in ('fast_api_prep.ps1', 'fast_api_run.ps1'):
             text = (resources / name).read_text(encoding='utf-8-sig')
-            self.assertIn('$pythonVersion = "3.12.10"', text)
-            self.assertIn('$pythonVersion = "3.12.10-arm"', text)
+            self.assertIn('[ValidateSet(\'3.12.10\', \'3.13.17\')][string]$PythonVersion = "3.13.17"', text)
+            self.assertIn('$pyenvVersion = $PythonVersion', text)
+            self.assertIn('$pyenvVersion = "$PythonVersion-arm"', text)
             self.assertNotRegex(text, r'(?m)^\s*pyenv install[^\n]*(?:\s-f(?:\s|$)|--force)')
         runner = (resources / 'fast_api_run.ps1').read_text(encoding='utf-8-sig')
         code = re.search(r'\$validationCode = @"\n(.*?)\n"@', runner, re.S)[1]
-        code = code.replace('$expectedPythonVersion', '3.12.10')
-        for version, accepted in [('3.12.10', True), ('3.13.17', False)]:
+        for expected in ('3.12.10', '3.13.17'):
+            for version in ('3.12.10', '3.13.17'):
+                with self.subTest(version=version, expected=expected):
+                    fixture = (
+                        "import sys, types; "
+                        f"sys.version = {version!r}; "
+                        "sys.modules['coverage'] = types.SimpleNamespace(__version__='fixture'); "
+                        "sys.modules['pytest'] = types.SimpleNamespace(__version__='fixture'); "
+                    )
+                    result = subprocess.run([sys.executable, '-I', '-B', '-c',
+                                             fixture + code.replace('$expectedPythonVersion', expected)],
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, version == expected, result.stderr)
+                    self.assertIn('Python ' + version, result.stdout)
+                    if version != expected:
+                        self.assertIn(' ERROR - Wrong venv Python version:', result.stderr)
+
+    def test_python_version_markers_receipts_and_prep_forwarding(self):
+        s = self.scenario
+        volume = '11111111-2222-3333-4444-555555555555'
+        self.assertEqual(self.values['fast_api', 'python_version'], '3.13.17')
+        for drive in ('', 'F:', 'devdrive'):
+            s._call.side_effect = lambda command, **kw: (
+                '\\\\?\\Volume{%s}\\' % volume if command[0] == 'mountvol.exe' else
+                'F: \\\\?\\Volume{%s}\\' % volume if 'fast_api_dev_drive.ps1' in command[1] else self.rpc(command, **kw))
+            for version in ('3.12.10', '3.13.17'):
+                for fresh in (False, True):
+                    with self.subTest(drive=drive, version=version, fresh=fresh):
+                        self.values.update({('fast_api', 'workload_drive'): drive, ('fast_api', 'python_version'): version})
+                        suffix = '13' + ('_py3_13_17' if version == '3.13.17' else '')
+                        if drive:
+                            suffix += '_drive_v2_F_' + volume
+                        venv = '.venv' if version == '3.12.10' else '.venv-3.13.17'
+                        s.checkPrepStatus.reset_mock()
+                        s.checkPrepStatus.return_value = fresh
+                        s.createPrepStatusControlFile.reset_mock()
+                        s._check_remote_file_exists = Mock(return_value=True)
+                        s._call.reset_mock()
+                        s.setUp()
+                        s.checkPrepStatus.assert_called_once_with(['fast_api' + suffix])
+                        if drive and not fresh:
+                            s._check_remote_file_exists.assert_called_once_with(
+                                fr'F:\hobl_workloads\fast_api\{venv}\fast_api{suffix}.ready', in_exec_path=False)
+                        if fresh:
+                            s.createPrepStatusControlFile.assert_called_once_with(suffix)
+                            prep, = self.commands('fast_api_prep.ps1')
+                            self.assertIn('-PythonVersion ' + version, prep)
+                            if drive:
+                                self.assertIn('-PrepReceipt fast_api' + suffix + '.ready', prep)
+                        else:
+                            s.createPrepStatusControlFile.assert_not_called()
+                            self.assertFalse(self.commands('fast_api_prep.ps1'))
+                        s.runTest()
+                        self.assertTrue(all('-PythonVersion ' + version in cmd for cmd in self.commands('fast_api_run.ps1')))
+
+    def test_invalid_python_version_precedes_devdrive_and_prep(self):
+        for version in ('', '3.13', '3.13.17-arm', '3.12.11', '3.13.17 -Other'):
             with self.subTest(version=version):
-                fixture = (
-                    "import sys, types; "
-                    f"sys.version = {version!r}; "
-                    "sys.modules['coverage'] = types.SimpleNamespace(__version__='fixture'); "
-                    "sys.modules['pytest'] = types.SimpleNamespace(__version__='fixture'); "
-                )
-                result = subprocess.run([sys.executable, '-I', '-B', '-c', fixture + code],
-                                        capture_output=True, text=True)
-                self.assertEqual(result.returncode == 0, accepted, result.stderr)
-                self.assertIn('Python ' + version, result.stdout)
-                if not accepted:
-                    self.assertIn(' ERROR - Wrong venv Python version:', result.stderr)
+                self.values.update({('fast_api', 'python_version'): version, ('fast_api', 'workload_drive'): 'devdrive'})
+                with self.assertRaisesRegex(ValueError, 'python_version'):
+                    self.scenario.setUp()
+        self.scenario._call.assert_not_called()
+        self.scenario._upload.assert_not_called()
+        self.scenario.checkPrepStatus.assert_not_called()
 
 
 if __name__ == '__main__':

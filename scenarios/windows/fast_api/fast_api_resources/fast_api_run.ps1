@@ -21,7 +21,8 @@ param(
     [ValidateSet('off', 'on')][string]$XdistNoDupCov = "on",
     [ValidateSet('off', 'on')][string]$WinNtFinalpath = "on",
     [ValidateSet('off', 'on')][string]$ProtobufUpb = "on",
-    [ValidateRange(1, 2147483647)][int]$LoopNum = 1
+    [ValidateRange(1, 2147483647)][int]$LoopNum = 1,
+    [ValidateSet('3.12.10', '3.13.17')][string]$PythonVersion = "3.13.17"
 )
 # Require PowerShell > 7
 $required = [version]"7.0"
@@ -84,10 +85,10 @@ $arch = $osInfo.OSArchitecture
 $processorArch = $env:PROCESSOR_ARCHITECTURE
 
 if ($arch -eq "64-bit" -and $processorArch -eq "AMD64") {
-    $pythonVersion = "3.12.10"
+    $pyenvVersion = $PythonVersion
     $logSuffix = "x64"
 } elseif ($arch -match "ARM" -or $processorArch -match "ARM") {
-    $pythonVersion = "3.12.10-arm"
+    $pyenvVersion = "$PythonVersion-arm"
     $logSuffix = "ARM64"
 } else {
     Write-Host " ERROR - Unsupported architecture: $arch (Processor: $processorArch)" -ForegroundColor Red
@@ -95,7 +96,7 @@ if ($arch -eq "64-bit" -and $processorArch -eq "AMD64") {
 }
 
 Write-Host "Detected architecture: $arch (Processor: $processorArch)" -ForegroundColor Green
-Write-Host "Using Python version: $pythonVersion for $logSuffix" -ForegroundColor Green
+Write-Host "Using Python version: $pyenvVersion for $logSuffix" -ForegroundColor Green
 
 $LOG_DIR = "$scriptDrive\hobl_data"
 $latestLogDir = $LOG_DIR
@@ -312,16 +313,16 @@ if (-not $WorkloadDrive) {
         }
         "Found ${cmd}: $($resolved.Source)" | log
     }
-    "Setting Python global version to $pythonVersion..." | log
-    pyenv global $pythonVersion
+    "Setting Python global version to $pyenvVersion..." | log
+    pyenv global $pyenvVersion
     if ($LASTEXITCODE -ne 0) {
-        " ERROR - Failed to set Python version $pythonVersion. Make sure it's installed via pyenv." | log
+        " ERROR - Failed to set Python version $pyenvVersion. Make sure it's installed via pyenv." | log
         "Run the FastAPI prep script first to install the correct Python version." | log
         Exit 1
     }
 }
 
-$workload = & "$PSScriptRoot\fast_api_workload.ps1" -WorkloadDrive $WorkloadDrive -ExpectedVolumeId $ExpectedVolumeId -PythonVersion $pythonVersion -RequireDevDrive:$RequireDevDrive
+$workload = & "$PSScriptRoot\fast_api_workload.ps1" -WorkloadDrive $WorkloadDrive -ExpectedVolumeId $ExpectedVolumeId -PythonVersion $pyenvVersion -RequireDevDrive:$RequireDevDrive
 if (-not $workload) { throw " ERROR - Could not initialize FastAPI workload paths." }
 $reprep = "Remove this configuration's FastAPI marker (see hobl.log) from $scriptDrive\hobl_bin\prep_status on the DUT and re-run."
 if (-not (Test-Path -LiteralPath $workload.Checkout -PathType Container)) {
@@ -351,7 +352,7 @@ if (-not (Test-Path -LiteralPath $venvUv -PathType Leaf)) {
 if ($WorkloadDrive) {
     $env:VIRTUAL_ENV = $workload.Venv
     $env:PATH = "$($workload.Venv)\Scripts;$($workload.Runtime);$env:PATH"
-    & $venvPython -I -B "$PSScriptRoot\fast_api_runtime.py" verify $workload.Runtime $pythonVersion --venv $workload.Venv 2>&1 | log
+    & $venvPython -I -B "$PSScriptRoot\fast_api_runtime.py" verify $workload.Runtime $pyenvVersion --venv $workload.Venv 2>&1 | log
     if ($LASTEXITCODE -ne 0) {
         " ERROR - Python is not using the prepared workload runtime. $reprep" | log
         Exit 1
@@ -359,7 +360,7 @@ if ($WorkloadDrive) {
 }
 
 "Validating venv has required packages..." | log
-$expectedPythonVersion = $pythonVersion -replace '-arm$', ''
+$expectedPythonVersion = $PythonVersion
 $validationCode = @"
 import sys
 actual = sys.version.split()[0]

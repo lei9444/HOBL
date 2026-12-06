@@ -7,7 +7,8 @@ their sum as the scenario runtime — a proxy for Python package build + test pe
 
 ## What HOBL sets up (from `fast_api_resources/fast_api_prep.ps1`)
 
-- Python 3.12.10 via pyenv (isolated venv; `3.12.10-arm` on Windows ARM64)
+- Python 3.13.17 by default, or 3.12.10 via `python_version` (per-version venv;
+  pyenv uses the matching `-arm` tag on Windows ARM64)
 - Visual Studio 2022 C++ build tools (for native extension builds)
 - Git (winget)
 - Clones `https://github.com/fastapi/fastapi.git` to `<drive>\fastapi` by default
@@ -225,7 +226,7 @@ Dev Drive when configured); macOS overlays live beside the scenario venv.
 Overlay preparation precedes selected-loop capture and Build/Test timing, and
 cleanup follows capture/report completion. All three variants use the same
 overlay and attestation mechanism. No new prep or prep-version bump is needed
-when the current Python 3.12.10 environment contains the pinned packages.
+when the selected Python environment already contains the pinned packages.
 Unexpected package sources, release revisions or missing attestations fail
 explicitly rather than silently falling back to stock.
 
@@ -551,14 +552,21 @@ measurement.
 
 ## Notes
 
-- Both platforms target Python 3.12.10 again. Prep versions advance rather than
-  reusing older markers: updating the host triggers one clean re-prep for
-  Windows `fast_api13` / macOS `mac_fast_api11` (including new volume-specific
-  Windows receipts). This rebuilds any existing 3.13.17 scenario venv for
-  3.12.10; no manual prep-marker deletion is needed.
+- Both platforms expose a `python_version` dropdown: **3.13.17 (default)** or
+  **3.12.10**. Use `fast_api:python_version=3.12.10` or
+  `mac_fast_api:python_version=3.12.10` to retain the previous runtime.
+  Prep versions remain Windows 13 / macOS 11. Version 3.12.10 retains `.venv`
+  and `fast_api13` / `mac_fast_api11`; version 3.13.17 uses `.venv-3.13.17`
+  and `fast_api13_py3_13_17` / `mac_fast_api11_py3_13_17`.
+  Windows volume-specific markers append `_drive_v2_<DRIVE>_<VOL>` after the
+  version suffix, with the matching `.ready` receipt inside the selected venv.
+  Selecting a missing version prepares only that version; switching back reuses
+  its existing marker/venv without manual cleanup or overwriting the other venv.
+  Dev Drive runtimes remain `python-<version>-arm` on ARM64 (without `-arm`
+  on x64), and the sibling protobuf cache already separates `cp312` / `cp313`.
   Stale pyenv version catalogs are refreshed only when the target is missing;
-  existing shared Python installations, including 3.13.17, are preserved.
-- All existing Windows optimization switches remain enabled by default on 3.12.10.
+  existing shared Python installations are preserved.
+- All existing optimization defaults remain unchanged for either Python version.
   In particular, keep `proactor_wakeup=iocp` for repeated fast runs to avoid the
   stock loopback-TCP wakeup's ephemeral-port pressure. `realpath_variant=exact`
   and IOCP also retain verified 3.13.17 support for controlled comparisons.

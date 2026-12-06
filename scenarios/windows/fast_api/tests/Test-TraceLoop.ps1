@@ -23,7 +23,7 @@ if ($Case -like 'Pyenv*') {
     $cache = Join-Path $homeDir '.versions_cache.xml'
     Set-Content -LiteralPath $cache -Value '<versions><version><code>3.13.17-arm</code></version></versions>'
     $events = Join-Path $Fixture 'events.log'
-    $pythonVersion = '3.12.10-arm'
+    $pyenvVersion = '3.12.10-arm'
     $env:PYTHON_BUILD_MIRROR_URL = 'fixture://original-mirror'
     if ($Case -eq 'PyenvAbsentMirror') { Remove-Item Env:\PYTHON_BUILD_MIRROR_URL }
     $script:refreshed = $false
@@ -49,7 +49,7 @@ if ($Case -like 'Pyenv*') {
             { $_ -in 'PyenvDownloadFailure', 'PyenvUpdateFailure', 'PyenvAbsentMirror' } { throw 'Fixture download unavailable' }
             'PyenvMalformedCache' { Set-Content -LiteralPath $OutFile -Value '<broken'; break }
             'PyenvMissingVersion' { Set-Content -LiteralPath $OutFile -Value '<versions><version><code>3.12.10</code></version></versions>'; break }
-            default { Set-Content -LiteralPath $OutFile -Value "<versions><version><code>$pythonVersion</code></version></versions>" }
+            default { Set-Content -LiteralPath $OutFile -Value "<versions><version><code>$pyenvVersion</code></version></versions>" }
         }
     }
     function pyenv {
@@ -60,13 +60,13 @@ if ($Case -like 'Pyenv*') {
             'versions --bare' {
                 if ($Case -eq 'PyenvInstalledListFailure') { $global:LASTEXITCODE = 1; return }
                 '3.13.17-arm'
-                if ($Case -eq 'PyenvInstalled') { $pythonVersion }
+                if ($Case -eq 'PyenvInstalled') { $pyenvVersion }
             }
             'install --list' {
                 '  3.13.17-arm'
-                $hasVersion = (Get-Content -LiteralPath $cache -Raw).Contains("<code>$pythonVersion</code>")
+                $hasVersion = (Get-Content -LiteralPath $cache -Raw).Contains("<code>$pyenvVersion</code>")
                 if ($Case -ne 'PyenvStillStale' -and ($Case -eq 'PyenvListed' -or $hasVersion -or $script:refreshed)) {
-                    "  $pythonVersion"
+                    "  $pyenvVersion"
                 }
             }
             'update --ignore' {
@@ -266,6 +266,76 @@ function Assert([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw " ERROR - $Message" }
 }
 $pwsh = (Get-Process -Id $PID).Path
+foreach ($name in 'fast_api_prep.ps1', 'fast_api_run.ps1') {
+    $ast = (Get-Command (Join-Path $resources $name)).ScriptBlock.Ast
+    $binding = [scriptblock]::Create($ast.ParamBlock.Extent.Text + "`n`$PythonVersion")
+    Assert ((& $binding) -eq '3.13.17') "$name Python default changed."
+    $architecture = ($ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith('if ($arch -eq "64-bit"') }).Extent.Text
+    $selection = [scriptblock]::Create(
+        'param($Version, $Processor)' + "`n" +
+        '$PythonVersion = $Version; $arch = "64-bit"; $processorArch = $Processor' + "`n" +
+        $architecture + "`n" + '[pscustomobject]@{ Requested = $PythonVersion; Pyenv = $pyenvVersion }')
+    foreach ($version in '3.12.10', '3.13.17') {
+        Assert ((& $binding -PythonVersion $version) -eq $version) "$name rejected a supported Python."
+        foreach ($processor in 'AMD64', 'ARM64') {
+            $chosen = & $selection $version $processor
+            $expected = if ($processor -eq 'ARM64') { "$version-arm" } else { $version }
+            Assert ($chosen.Requested -eq $version -and $chosen.Pyenv -eq $expected) "$name overwrote the version parameter."
+        }
+    }
+    foreach ($version in '', '3.13', '3.13.17-arm', '3.12.11', '3.13.17 -Other') {
+        $rejected = $false
+        try { & $binding -PythonVersion $version | Out-Null } catch { $rejected = $true }
+        Assert $rejected "$name accepted invalid Python version."
+    }
+    if ($name -eq 'fast_api_prep.ps1') {
+        & $binding -PrepReceipt 'fast_api13_py3_13_17_drive_v2_R_11111111-2222-3333-4444-555555555555.ready' | Out-Null
+    }
+}
+& {
+    $layout = Join-Path $resources 'fast_api_workload.ps1'
+    $volumeId = '11111111-2222-3333-4444-555555555555'
+    $scriptDrive = Split-Path -Qualifier $resources
+    foreach ($version in '3.12.10', '3.12.10-arm', '3.13.17', '3.13.17-arm') {
+        $venv = if ($version -like '3.12.10*') { '.venv' } else { '.venv-3.13.17' }
+        $paths = & $layout -PythonVersion $version -ValidateOnly
+        Assert ($paths.Venv -eq "$scriptDrive\hobl_bin\fast_api_resources\$venv") 'Default-drive venv isolation failed.'
+    }
+    $layoutFixture = @{ Checked = [System.Collections.Generic.List[string]]::new(); ForeignPath = '' }
+    function log { process {} }
+    function Test-Path { param($LiteralPath, $PathType, $ErrorAction) return $true }
+    function Get-Item { param($LiteralPath, [switch]$Force, $ErrorAction) [pscustomobject]@{ PSIsContainer = $true; FullName = $LiteralPath } }
+    function Get-Volume {
+        param($DriveLetter, $FilePath, $ErrorAction)
+        if ($FilePath) { $layoutFixture.Checked.Add($FilePath) }
+        [pscustomobject]@{
+            DriveType = 'Fixed'; FileSystem = 'NTFS'; Path = "\\?\Volume{$volumeId}\"
+            UniqueId = if ($FilePath -and $FilePath -eq $layoutFixture.ForeignPath) { 'wrong-volume' } else { $volumeId }
+        }
+    }
+    foreach ($version in '3.12.10', '3.12.10-arm', '3.13.17', '3.13.17-arm') {
+        $venv = if ($version -like '3.12.10*') { '.venv' } else { '.venv-3.13.17' }
+        $layoutFixture.Checked.Clear()
+        $paths = & $layout -WorkloadDrive 'R:' -ExpectedVolumeId $volumeId -PythonVersion $version -ValidateOnly
+        Assert ($paths.Venv -eq "R:\hobl_workloads\fast_api\$venv") 'Selected-drive venv isolation failed.'
+        Assert ($paths.Runtime -eq "R:\hobl_workloads\fast_api\python-$version") 'Selected runtime does not match pyenv.'
+        Assert ($layoutFixture.Checked.Contains($paths.Venv) -and $layoutFixture.Checked.Contains($paths.Runtime)) 'Resolved venv/runtime missed volume validation.'
+        foreach ($foreign in $paths.Venv, $paths.Runtime) {
+            $layoutFixture.ForeignPath = $foreign
+            $rejected = $false
+            try { & $layout -WorkloadDrive 'R:' -ExpectedVolumeId $volumeId -PythonVersion $version -ValidateOnly | Out-Null }
+            catch { $rejected = $_.Exception.Message -like '*different volume*' }
+            Assert $rejected 'Venv/runtime on another volume was accepted.'
+        }
+        $layoutFixture.ForeignPath = ''
+    }
+    foreach ($version in '', '3.12.11', '3.13.17-ARM', '3.13.17-arm-other') {
+        $rejected = $false
+        try { & $layout -PythonVersion $version -ValidateOnly | Out-Null } catch { $rejected = $true }
+        Assert $rejected 'Layout accepted an unsupported pyenv tag.'
+    }
+}
+Write-Host 'PASS: Python dropdown binding, architecture tags, legacy/new venv paths and volume validation (no DUT changes).'
 $runnerParameters = (Get-Command (Join-Path $resources 'fast_api_run.ps1')).ScriptBlock.Ast.ParamBlock.Extent.Text
 $bindRunner = [scriptblock]::Create($runnerParameters + "`n[pscustomobject]@{ CovWinabs = `$CovWinabs; RealpathVariant = `$RealpathVariant; ProactorWakeup = `$ProactorWakeup }")
 $defaults = & $bindRunner

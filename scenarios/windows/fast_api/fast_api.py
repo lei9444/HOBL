@@ -26,6 +26,7 @@ class FastApi(core.app_scenario.Scenario):
     # Set default parameters
     Params.setDefault(module, 'loops', '5')
     Params.setDefault(module, 'workers', 'auto')
+    Params.setDefault(module, 'python_version', '3.13.17', desc="Python runtime with an isolated per-version environment.", valOptions=['3.12.10', '3.13.17'])
     Params.setDefault(module, 'workload_drive', '', desc="Optional DUT drive letter (e.g. E:) or 'devdrive' to require the DUT's only fixed, lettered Windows Dev Drive.")
     Params.setDefault(module, 'trace_loop', '0', desc="Capture combined ETL profiles only during this 1-based loop's Build/Test; 0 keeps whole-scenario tracing.")
     Params.setDefault(module, 'cov_variant', 'combined', desc="Coverage report optimization variant.", valOptions=['stock', 'reuse', 'combined'])
@@ -47,6 +48,10 @@ class FastApi(core.app_scenario.Scenario):
         self.platform = Params.get('global', 'platform')
         self.loops = Params.get(self.module, 'loops')
         self.workers = Params.get(self.module, 'workers')
+        self.python_version = Params.get(self.module, 'python_version')
+        if self.python_version not in ('3.12.10', '3.13.17'):
+            raise ValueError(f"{self.module}:python_version must be '3.12.10' or '3.13.17'.")
+        venv_name = '.venv' if self.python_version == '3.12.10' else '.venv-' + self.python_version
         selection = Params.get(self.module, 'trace_loop')
         self.scenario_managed_trace = selection != '0'
         self.trace_config = ""
@@ -105,6 +110,8 @@ class FastApi(core.app_scenario.Scenario):
         drive = Params.get(self.module, 'workload_drive').strip()
         require_dev_drive = drive.lower() == 'devdrive'
         prep_suffix = self.prep_version
+        if self.python_version != '3.12.10':
+            prep_suffix += '_py' + self.python_version.replace('.', '_')
         volume_receipt = None
         self.drive_arg = ""
         prep_arg = ""
@@ -134,7 +141,7 @@ class FastApi(core.app_scenario.Scenario):
                 self.drive_arg += " -RequireDevDrive"
                 logging.info("FastAPI selected Windows Dev Drive %s (%s) on the DUT", drive, volume_id)
             receipt_name = f"{self.module}{prep_suffix}.ready"
-            volume_receipt = fr"{drive}\hobl_workloads\fast_api\.venv\{receipt_name}"
+            volume_receipt = fr"{drive}\hobl_workloads\fast_api\{venv_name}\{receipt_name}"
             prep_arg = f" -PrepReceipt {receipt_name}"
 
         logging.info("FastAPI prep marker: %s%s", self.module, prep_suffix)
@@ -164,7 +171,7 @@ class FastApi(core.app_scenario.Scenario):
         if needs_prep:
             logging.info("Executing FastAPI prep; this may take 10-15 minutes...")
             try:
-                self._call(["pwsh", f"{self.target}\\{self.module}_prep.ps1{self.drive_arg}{prep_arg}"])
+                self._call(["pwsh", f"{self.target}\\{self.module}_prep.ps1 -PythonVersion {self.python_version}{self.drive_arg}{prep_arg}"])
             finally:
                 self._copy_data_from_remote(self.result_dir)
             if volume_receipt and not self._check_remote_file_exists(volume_receipt, in_exec_path=False):
@@ -223,6 +230,7 @@ class FastApi(core.app_scenario.Scenario):
                             f' -XdistNoDupCov {self.xdist_no_dup_cov}'
                             f' -WinNtFinalpath {self.win_nt_finalpath}'
                             f' -ProtobufUpb {self.protobuf_upb}'
+                            f' -PythonVersion {self.python_version}'
                             f'{self.drive_arg}{trace_arg}'], timeout=3600)
             except Exception:
                 try:

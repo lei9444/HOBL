@@ -8,7 +8,8 @@ param(
     [switch]$RequireDevDrive,
     # The host names the receipt; only accept a safe Windows basename here.
     [ValidatePattern('\A(?!(?:con|prn|aux|nul|com[0-9]|lpt[0-9])\.)[a-zA-Z0-9_-]{1,249}\.ready\z')]
-    [string]$PrepReceipt
+    [string]$PrepReceipt,
+    [ValidateSet('3.12.10', '3.13.17')][string]$PythonVersion = "3.13.17"
 )
 
 $scriptDrive = Split-Path -Qualifier $PSScriptRoot
@@ -47,7 +48,7 @@ $processorArch = $env:PROCESSOR_ARCHITECTURE
 if ($arch -eq "64-bit" -and $processorArch -eq "AMD64") {
     $isARM64 = $false
     $logSuffix = "x64"
-    $pythonVersion = "3.12.10"
+    $pyenvVersion = $PythonVersion
     $vsArchParam = "x64"
     $vsHostArchParam = "x64"
     $vsInstallPath = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022"
@@ -55,7 +56,7 @@ if ($arch -eq "64-bit" -and $processorArch -eq "AMD64") {
 } elseif ($arch -match "ARM" -or $processorArch -match "ARM") {
     $isARM64 = $true
     $logSuffix = "ARM64"
-    $pythonVersion = "3.12.10-arm"
+    $pyenvVersion = "$PythonVersion-arm"
     $vsArchParam = "arm64"
     $vsHostArchParam = "arm64"
     $vsInstallPath = "${env:ProgramFiles}\Microsoft Visual Studio\2022"
@@ -443,7 +444,7 @@ set
 
 Set-Content -Path $logFile -encoding utf8 "-- FastAPI prep started ($logSuffix version)"
 $layoutScript = Join-Path $PSScriptRoot 'fast_api_workload.ps1'
-$layoutArgs = @{ WorkloadDrive = $WorkloadDrive; ExpectedVolumeId = $ExpectedVolumeId; PythonVersion = $pythonVersion; RequireDevDrive = $RequireDevDrive }
+$layoutArgs = @{ WorkloadDrive = $WorkloadDrive; ExpectedVolumeId = $ExpectedVolumeId; PythonVersion = $pyenvVersion; RequireDevDrive = $RequireDevDrive }
 if (-not (& $layoutScript @layoutArgs -ValidateOnly)) { throw " ERROR - Could not validate FastAPI workload paths." }
 checkSetLocation $PSScriptRoot
 
@@ -769,12 +770,12 @@ if ($WorkloadDrive) {
 # Force-reinstall (`-f`) wipes the pyenv version directory including any packages
 # installed by other scenarios that share this Python version. We only install
 # when the version is truly missing.
-"-- Installing python $pythonVersion for $logSuffix" | log
+"-- Installing python $pyenvVersion for $logSuffix" | log
 $installedVersions = (pyenv versions --bare 2>$null) -split "`n" | ForEach-Object { $_.Trim() }
 check($LASTEXITCODE)
-if ($installedVersions -notcontains $pythonVersion) {
+if ($installedVersions -notcontains $pyenvVersion) {
     $availableVersions = (pyenv install --list 2>$null) -split "`n" | ForEach-Object { $_.Trim() }
-    if ($availableVersions -notcontains $pythonVersion) {
+    if ($availableVersions -notcontains $pyenvVersion) {
         $cacheDownload = $null
         try {
             $pyenvCommand = (Get-Command pyenv -ErrorAction Stop).Source
@@ -789,8 +790,8 @@ if ($installedVersions -notcontains $pythonVersion) {
             $cacheDownload = Join-Path $pyenvHome (".versions_cache.{0}.tmp" -f [guid]::NewGuid())
             Invoke-WebRequest -UseBasicParsing -Uri "https://raw.githubusercontent.com/pyenv-win/pyenv-win/master/pyenv-win/.versions_cache.xml" -OutFile $cacheDownload -ErrorAction Stop
             [xml]$versionCache = Get-Content -LiteralPath $cacheDownload -Raw -ErrorAction Stop
-            if (@($versionCache.versions.version.code) -notcontains $pythonVersion) {
-                throw "Downloaded pyenv-win cache does not contain Python $pythonVersion."
+            if (@($versionCache.versions.version.code) -notcontains $pyenvVersion) {
+                throw "Downloaded pyenv-win cache does not contain Python $pyenvVersion."
             }
             [IO.File]::Move($cacheDownload, $cachePath, $true)
         } catch {
@@ -801,7 +802,7 @@ if ($installedVersions -notcontains $pythonVersion) {
             }
         }
         $availableVersions = (pyenv install --list 2>$null) -split "`n" | ForEach-Object { $_.Trim() }
-        if ($availableVersions -notcontains $pythonVersion) {
+        if ($availableVersions -notcontains $pyenvVersion) {
             $previousMirror = [Environment]::GetEnvironmentVariable('PYTHON_BUILD_MIRROR_URL', 'Process')
             try {
                 $env:PYTHON_BUILD_MIRROR_URL = "https://www.python.org/ftp/python"
@@ -815,25 +816,25 @@ if ($installedVersions -notcontains $pythonVersion) {
             }
         }
         $availableVersions = (pyenv install --list 2>$null) -split "`n" | ForEach-Object { $_.Trim() }
-        if ($availableVersions -notcontains $pythonVersion) {
-            " ERROR - Python $pythonVersion is not available in pyenv-win after refreshing the version cache." | log
+        if ($availableVersions -notcontains $pyenvVersion) {
+            " ERROR - Python $pyenvVersion is not available in pyenv-win after refreshing the version cache." | log
             Exit 1
         }
     }
-    "Installing Python $pythonVersion via pyenv (this may take several minutes)..." | log
-    pyenv install $pythonVersion
+    "Installing Python $pyenvVersion via pyenv (this may take several minutes)..." | log
+    pyenv install $pyenvVersion
     check($lastexitcode)
 } else {
-    "Python $pythonVersion already installed via pyenv — preserving existing install" | log
+    "Python $pyenvVersion already installed via pyenv — preserving existing install" | log
 }
 
 if (-not $WorkloadDrive) {
-    "Setting Python $pythonVersion as global version..." | log
-    pyenv global $pythonVersion
+    "Setting Python $pyenvVersion as global version..." | log
+    pyenv global $pyenvVersion
     check($lastexitcode)
 }
 # Override the release's .python-version (3.11) for this process.
-$env:PYENV_VERSION = $pythonVersion
+$env:PYENV_VERSION = $pyenvVersion
 
 # Comprehensive Python detection and verification
 function Find-AllPython {
@@ -935,13 +936,13 @@ if (-not (Test-Path $pyenvPython)) {
 $basePython = $pyenvPython
 if ($WorkloadDrive) {
     $runtimeTool = Join-Path $PSScriptRoot 'fast_api_runtime.py'
-    & $pyenvPython -I -S -B $runtimeTool stage $workload.Runtime $pythonVersion 2>&1 | log
+    & $pyenvPython -I -S -B $runtimeTool stage $workload.Runtime $pyenvVersion 2>&1 | log
     check($LASTEXITCODE)
     $basePython = Join-Path $workload.Runtime 'python.exe'
 } else {
     $currentPythonVersion = & $basePython --version
-    if ($currentPythonVersion -ne "Python $($pythonVersion -replace '-arm$', '')") {
-        " ERROR - Wrong pyenv Python version: $currentPythonVersion (expected $pythonVersion)." | log
+    if ($currentPythonVersion -ne "Python $PythonVersion") {
+        " ERROR - Wrong pyenv Python version: $currentPythonVersion (expected $PythonVersion)." | log
         Exit 1
     }
 }
@@ -964,7 +965,7 @@ if (-not (Test-Path $venvPython)) {
 if ($WorkloadDrive) {
     $env:VIRTUAL_ENV = $venvDir
     $env:PATH = "$venvDir\Scripts;$($workload.Runtime);$env:PATH"
-    & $venvPython -I -B $runtimeTool verify $workload.Runtime $pythonVersion --venv $venvDir 2>&1 | log
+    & $venvPython -I -B $runtimeTool verify $workload.Runtime $pyenvVersion --venv $venvDir 2>&1 | log
     check($LASTEXITCODE)
 }
 
@@ -996,5 +997,5 @@ if ($PrepReceipt) {
     New-Item -ItemType File -Path (Join-Path $venvDir $PrepReceipt) -ErrorAction Stop | Out-Null
 }
 "-- FastAPI prep completed ($logSuffix version)" | log
-"Python version: $pythonVersion installed successfully" | log
+"Python version: $pyenvVersion installed successfully" | log
 Exit 0

@@ -2,7 +2,7 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-TARGET_PYTHON_VERSION="3.12.10"
+TARGET_PYTHON_VERSION="3.13.17"
 
 WORKERS="${1:-auto}"
 LOOP_NUM="${2:-1}"
@@ -21,6 +21,13 @@ POSITION=0
 LEGACY_TRACE_FIRST=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --python-version)
+            case "${2:-}" in
+                3.12.10|3.13.17) TARGET_PYTHON_VERSION="$2" ;;
+                *) echo " ERROR - --python-version requires 3.12.10 or 3.13.17."; exit 1 ;;
+            esac
+            shift 2
+            ;;
         --cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov)
             case "${2:-}" in
                 on|off) ;;
@@ -64,6 +71,8 @@ while [ "$#" -gt 0 ]; do
             ;;
     esac
 done
+VENV_NAME=".venv"
+if [ "$TARGET_PYTHON_VERSION" = "3.13.17" ]; then VENV_NAME=".venv-3.13.17"; fi
 case "$COV_VARIANT" in
     stock|reuse|combined) ;;
     *) echo " ERROR - Invalid coverage variant: $COV_VARIANT"; exit 1 ;;
@@ -198,14 +207,14 @@ log "✓ Python version confirmed: $PYTHON_VERSION"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 check_status "Locating scenario resources"
-VENV_PYTHON="$SCRIPT_DIR/.venv/bin/python"
-UV="$SCRIPT_DIR/.venv/bin/uv"
+VENV_PYTHON="$SCRIPT_DIR/$VENV_NAME/bin/python"
+UV="$SCRIPT_DIR/$VENV_NAME/bin/uv"
 if [ ! -x "$VENV_PYTHON" ] || [ ! -x "$UV" ]; then
-    log " ERROR - FastAPI scenario python or uv is missing in $SCRIPT_DIR/.venv/bin. Re-prep required."
+    log " ERROR - FastAPI scenario python or uv is missing in $SCRIPT_DIR/$VENV_NAME/bin. Re-prep required."
     exit 1
 fi
 log "-- Using uv: $UV"
-export VIRTUAL_ENV="$SCRIPT_DIR/.venv"
+export VIRTUAL_ENV="$SCRIPT_DIR/$VENV_NAME"
 export PATH="$VIRTUAL_ENV/bin:$PATH"
 
 log "-- Changing directory to: $BIN_DIR"

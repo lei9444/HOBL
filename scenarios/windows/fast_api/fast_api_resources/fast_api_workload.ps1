@@ -1,17 +1,20 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-param([string]$WorkloadDrive, [string]$ExpectedVolumeId, [string]$PythonVersion, [switch]$ValidateOnly, [switch]$RequireDevDrive)
+param([string]$WorkloadDrive, [string]$ExpectedVolumeId,
+    [ValidateSet('3.12.10', '3.12.10-arm', '3.13.17', '3.13.17-arm', IgnoreCase = $false)][string]$PythonVersion = '3.13.17',
+    [switch]$ValidateOnly, [switch]$RequireDevDrive)
+
+$venvName = if ($PythonVersion -in '3.12.10', '3.12.10-arm') { '.venv' } else { '.venv-3.13.17' }
 
 if (-not $WorkloadDrive) {
     if ($RequireDevDrive) { throw " ERROR - A resolved DUT drive letter is required for a Dev Drive run." }
     $scriptDrive = Split-Path -Qualifier $PSScriptRoot
-    return @{ Checkout = "$scriptDrive\fastapi"; Venv = "$scriptDrive\hobl_bin\fast_api_resources\.venv" }
+    return @{ Checkout = "$scriptDrive\fastapi"; Venv = "$scriptDrive\hobl_bin\fast_api_resources\$venvName" }
 }
 
 try {
     if ($WorkloadDrive -cnotmatch '\A[A-Za-z]:\z') { throw "Expected a drive letter such as 'E:'." }
-    if ($PythonVersion -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+(?:-arm)?\z') { throw "Expected a pinned pyenv-win version." }
     $WorkloadDrive = $WorkloadDrive.ToUpperInvariant()
     $volume = Get-Volume -DriveLetter $WorkloadDrive[0] -ErrorAction Stop
     if ($volume.DriveType -notin 'Fixed', 'Removable' -or -not $volume.FileSystem -or -not $volume.UniqueId -or
@@ -28,7 +31,7 @@ try {
 
     $parent = "$WorkloadDrive\hobl_workloads"
     $root = "$parent\fast_api"
-    $paths = @{ Checkout = "$root\fastapi"; Venv = "$root\.venv"; Runtime = "$root\python-$PythonVersion" }
+    $paths = @{ Checkout = "$root\fastapi"; Venv = "$root\$venvName"; Runtime = "$root\python-$PythonVersion" }
     $cache = "$root\uv-cache"
     $temp = "$root\tmp"
     # Check existing ancestors as well: a new directory inherits its parent's volume.

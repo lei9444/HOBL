@@ -79,9 +79,10 @@ class HostTests(unittest.TestCase):
         for index, call in enumerate(s._call.call_args_list, 1):
             self.assertEqual(call.args[0][0], 'zsh')
             self.assertEqual(shlex.split(call.args[0][1]),
-                             [s.target + '/mac_fast_api_run.sh', 'auto', str(index), 'combined'] + switch_args())
+                             [s.target + '/mac_fast_api_run.sh', 'auto', str(index), 'combined',
+                              '--python-version', '3.13.17'] + switch_args())
         self.assertEqual(s.prep_version, '11')
-        s.checkPrepStatus.assert_called_once_with(['mac_fast_api11'])
+        s.checkPrepStatus.assert_called_once_with(['mac_fast_api11_py3_13_17'])
 
     def test_selected_loop_refreshes_individual_files_and_keeps_workers_and_loops(self):
         self.values.update({('mac_fast_api', 'trace_loop'): '2', ('mac_fast_api', 'workers'): '8'})
@@ -96,9 +97,9 @@ class HostTests(unittest.TestCase):
         commands = [shlex.split(call.args[0][1]) for call in s._call.call_args_list]
         self.assertEqual(len(commands), 5)
         self.assertTrue(all(command[1] == '8' for command in commands))
-        self.assertEqual([i + 1 for i, command in enumerate(commands) if len(command) == 18], [2])
+        self.assertEqual([i + 1 for i, command in enumerate(commands) if len(command) == 20], [2])
         self.assertTrue(all(command[3] == 'combined' for command in commands))
-        self.assertTrue(all(command[4:16] == switch_args() for command in commands))
+        self.assertTrue(all(command[4:6] == ['--python-version', '3.13.17'] and command[6:18] == switch_args() for command in commands))
         self.assertEqual(commands[1][-2], s.trace_dir)
         self.assertTrue(s.trace_dir.startswith(s.dut_data_path + '/mac_fast_api_loop_2_'))
 
@@ -227,7 +228,8 @@ class HostTests(unittest.TestCase):
                     command = call.args[0][1]
                     self.assertNotIn("'", command)
                     self.assertNotIn('"', command)
-                    expected = [s.target + '/mac_fast_api_run.sh', 'auto', str(loop), 'combined'] + switch_args()
+                    expected = [s.target + '/mac_fast_api_run.sh', 'auto', str(loop), 'combined',
+                                '--python-version', '3.13.17'] + switch_args()
                     if selection == '2' and loop == 2:
                         expected.extend([s.trace_dir, s.trace_token])
                     # The RPC splitter does not interpret POSIX quotes.
@@ -265,10 +267,55 @@ class HostTests(unittest.TestCase):
                     command = call.args[0][1]
                     self.assertNotIn("'", command)
                     self.assertNotIn('"', command)
-                    expected = [s.target + '/mac_fast_api_run.sh', '2', str(loop), 'combined'] + switch_args(values)
+                    expected = [s.target + '/mac_fast_api_run.sh', '2', str(loop), 'combined',
+                                '--python-version', '3.13.17'] + switch_args(values)
                     if selection == '2' and loop == 2:
                         expected.extend([s.trace_dir, s.trace_token])
                     self.assertEqual(command.split(), expected)
+
+
+    def test_python_versions_isolate_prep_and_abort_without_reprepping_legacy(self):
+        s = self.scenario
+        s.dut_exec_path = '/Users/Shared/hobl_bin'
+        s.dut_data_path = '/Users/Shared/hobl_data'
+        self.assertEqual(self.values['mac_fast_api', 'python_version'], '3.13.17')
+        prepared = {'mac_fast_api11'}
+        s.checkPrepStatus.side_effect = lambda markers: markers[0] not in prepared
+        s.createPrepStatusControlFile.side_effect = lambda suffix: prepared.add('mac_fast_api' + suffix)
+        for version, fresh in (('3.12.10', False), ('3.13.17', True), ('3.12.10', False), ('3.13.17', False)):
+            with self.subTest(version=version, fresh=fresh):
+                self.values.update({('mac_fast_api', 'python_version'): version, ('mac_fast_api', 'trace_loop'): '2'})
+                suffix = '11' + ('_py3_13_17' if version == '3.13.17' else '')
+                s._call.reset_mock()
+                s.createPrepStatusControlFile.reset_mock()
+                s.checkPrepStatus.reset_mock()
+                s.setUp()
+                s.checkPrepStatus.assert_called_once_with(['mac_fast_api' + suffix])
+                prep = [call.args[0][1] for call in s._call.call_args_list if 'mac_fast_api_prep.sh' in call.args[0][1]]
+                if fresh:
+                    s.createPrepStatusControlFile.assert_called_once_with(suffix)
+                    self.assertEqual(prep, [s.target + '/mac_fast_api_prep.sh --python-version ' + version])
+                else:
+                    s.createPrepStatusControlFile.assert_not_called()
+                    self.assertFalse(prep)
+                s._call.reset_mock()
+                s.runTest()
+                self.assertTrue(all('--python-version ' + version in call.args[0][1] for call in s._call.call_args_list))
+                self.assertTrue(all("'" not in call.args[0][1] for call in s._call.call_args_list))
+                s.trace_pending = True
+                s._abort_trace()
+                venv = '.venv' if version == '3.12.10' else '.venv-3.13.17'
+                self.assertEqual(s._call.call_args.args[0][0], s.target + '/' + venv + '/bin/python')
+        self.assertEqual(prepared, {'mac_fast_api11', 'mac_fast_api11_py3_13_17'})
+
+    def test_invalid_python_versions_fail_before_rpc_or_prep(self):
+        for version in ('', '3.13', '3.12.11', '3.13.17-arm', '3.13.17 --other'):
+            self.values['mac_fast_api', 'python_version'] = version
+            with self.assertRaisesRegex(ValueError, 'python_version'):
+                self.scenario.setUp()
+        self.scenario._call.assert_not_called()
+        self.scenario._upload.assert_not_called()
+        self.scenario.checkPrepStatus.assert_not_called()
 
 
 class ParserTests(unittest.TestCase):
@@ -563,6 +610,54 @@ class LifecycleTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('bash'), 'bash is required for portable shell fixtures')
 class ShellTests(unittest.TestCase):
+    def test_prep_python_parser_and_per_version_venv_preservation(self):
+        prep = (RESOURCES / 'mac_fast_api_prep.sh').read_text(encoding='utf-8')
+        parser = prep[:prep.index('# Set BIN_DIR')]
+        layout = prep[prep.index('VENV_DIR='):prep.index('log "-- Installing dependencies')]
+        run = (RESOURCES / 'mac_fast_api_run.sh').read_text(encoding='utf-8')
+        run_layout = run[run.index('VENV_PYTHON="$SCRIPT_DIR/'):run.index('log "-- Changing directory')]
+        fixture = r'''
+SCRIPT_DIR="$PWD"
+PYENV_PYTHON=fixture_python
+check_status() { code=$?; if [ "$code" -ne 0 ]; then exit "$code"; fi; }
+log() { printf '%s\n' "$1"; }
+fixture_python() {
+    [ "$1" = -m ] && [ "$2" = venv ] && [ "$3" = --clear ] || exit 2
+    printf '%s\n' "$4" > selected.txt
+}
+'''
+        shells = [shutil.which('bash'), shutil.which('sh')]
+        with tempfile.TemporaryDirectory(prefix='mac-version-layout-') as temp:
+            root = Path(temp)
+            for name in ('.venv', '.venv-3.13.17'):
+                bin_dir = root / name / 'bin'
+                bin_dir.mkdir(parents=True)
+                for executable in ('python', 'uv'):
+                    (bin_dir / executable).write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+                    (bin_dir / executable).chmod(0o755)
+                (root / name / 'sentinel').write_text('preserve')
+            for shell in filter(None, shells):
+                for version in (None, '3.12.10', '3.13.17'):
+                    expected = version or '3.13.17'
+                    args = '' if version is None else f'set -- --python-version {version}\n'
+                    venv = '.venv' if expected == '3.12.10' else '.venv-3.13.17'
+                    result = subprocess.run([shell, '-c', args + parser + fixture + layout + run_layout +
+                                             """printf '%s\\n' "$VENV_PYTHON" "$UV" "$VIRTUAL_ENV"\n"""],
+                                            cwd=root, capture_output=True, text=True, timeout=15)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    chosen = (root / 'selected.txt').read_text().strip()
+                    self.assertTrue(chosen.endswith('/' + venv), chosen)
+                    self.assertEqual(result.stdout.splitlines()[-3:],
+                                     [chosen + '/bin/python', chosen + '/bin/uv', chosen])
+                    for other in ('.venv', '.venv-3.13.17'):
+                        self.assertEqual((root / other / 'sentinel').read_text(), 'preserve')
+                for invalid in ('--python-version', '--python-version 3.12.11', '--python-version 3.13.17-arm',
+                                '--python-version ""', '--unknown on', '3.13.17'):
+                    result = subprocess.run([shell, '-c', 'set -- ' + invalid + '\n' + parser],
+                                            cwd=root, capture_output=True, text=True, timeout=15)
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(' ERROR - ', result.stdout)
+
     def test_cleanup_handles_read_only_files_and_missing_overlay_without_masking_exit(self):
         source = (RESOURCES / 'mac_fast_api_run.sh').read_text(encoding='utf-8')
         cleanup = source[source.index('cleanup_trace() {'):source.index('\ntrap cleanup_trace EXIT')]
@@ -593,6 +688,7 @@ exit 7
         parser = source[:source.index('ROOT_LOG_DIR=')]
         parser += """printf '%s\\n' "$WORKERS" "$LOOP_NUM" "$COV_VARIANT" "$TRACE_DIR" "$TRACE_TOKEN"\n"""
         parser += "printf '%s\\n' " + " ".join(f'"${name.upper()}"' for name in CROSS_PLATFORM_SWITCHES) + "\n"
+        parser += """printf '%s\\n' "$TARGET_PYTHON_VERSION" "$VENV_NAME"\n"""
         accepted = [
             ([], ['auto', '1', 'combined', '', '']),
             (['auto', '1'], ['auto', '1', 'combined', '', '']),
@@ -638,6 +734,18 @@ exit 7
             (['auto', '2', 'stock', '/trace/dir', 'token'] + off_args,
              ['auto', '2', 'stock', '/trace/dir', 'token'] + ['off'] * 6),
         ])
+        versioned = []
+        for args, expected in accepted:
+            for version in ('3.12.10', '3.13.17'):
+                # Preserve omitted WORKERS/LOOP_NUM defaults when adding named options.
+                explicit = (args + ['auto', '1'][len(args):]) if len(args) < 2 else args
+                venv = '.venv' if version == '3.12.10' else '.venv-3.13.17'
+                versioned.append((explicit[:2] + ['--python-version', version] + explicit[2:],
+                                  expected + [version, venv]))
+                versioned.append((explicit + ['--python-version', version], expected + [version, venv]))
+        accepted = [(args, expected + ['3.13.17', '.venv-3.13.17']) for args, expected in accepted] + versioned
+        rejected.append(['auto', '1', '--python-version'])
+        rejected.extend(['auto', '1', '--python-version', value] for value in ('', '3.13', '3.13.17-arm', '3.12.11', '3.13.17 --other'))
         shells = [shutil.which('bash')]
         if shutil.which('sh'):
             shells.append(shutil.which('sh'))
@@ -647,7 +755,7 @@ exit 7
                 names = [f"HOBL_FIXTURE_ARG_{index}" for index in range(len(args))]
                 set_args = "set -- " + " ".join(f'"${name}"' for name in names) + "\n"
                 return subprocess.run([shell, '-c', set_args + parser], capture_output=True, text=True,
-                                      env={**os.environ, **dict(zip(names, args))})
+                                      env={**os.environ, **dict(zip(names, args))}, timeout=15)
 
             for args, expected in accepted:
                 with self.subTest(shell=shell, args=args):
@@ -669,8 +777,8 @@ exit 7
                 subprocess.run([shutil.which('sh'), '-n', str(path)], check=True)
             text = path.read_text(encoding='utf-8')
             self.assertNotIn(b'\r', path.read_bytes())
-            self.assertIn('TARGET_PYTHON_VERSION="3.12.10"', text)
-            self.assertNotIn('3.13.17', text)
+            self.assertIn('TARGET_PYTHON_VERSION="3.13.17"', text)
+            self.assertIn('3.12.10|3.13.17)', text)
             self.assertNotRegex(text, r'pyenv install[^\n]*(?:\s-f(?:\s|$)|--force)')
             self.assertNotIn('brew reinstall', text)
         text = script.read_text(encoding='utf-8')
