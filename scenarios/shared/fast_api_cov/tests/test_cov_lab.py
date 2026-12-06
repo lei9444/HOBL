@@ -14,6 +14,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -44,7 +45,7 @@ class CoverageOverlayTests(unittest.TestCase):
                        and "__pycache__" not in path.parts}
 
     def make_overlay(self, variant, label="run", cov_winabs="off", realpath_variant="off", isolated_cli=False,
-                     proactor_wakeup="off", **options):
+                     proactor_wakeup="off", protobuf_cache=None, **options):
         parent = self.root / ("cov-lab-" + label)
         parent.mkdir()
         overlay = parent / variant
@@ -55,15 +56,18 @@ class CoverageOverlayTests(unittest.TestCase):
                     "--proactor-wakeup", proactor_wakeup]
             for name, value in options.items():
                 argv.extend(["--" + name.replace("_", "-"), value])
+            if protobuf_cache is not None:
+                argv.extend(["--protobuf-cache", str(protobuf_cache)])
             code = ("import sys, runpy\nfrom unittest.mock import patch\n"
                     f"sys.argv = {argv!r}\n"
                     "with patch('subprocess.check_output', return_value='5add7a458d629b07311d48261f696b5ac2bb9a5f'):\n"
                     "    runpy.run_path(sys.argv[0], run_name='__main__')\n")
-            result = subprocess.run([sys.executable, "-I", "-B", "-c", code], capture_output=True, text=True, timeout=30)
+            result = subprocess.run([sys.executable, "-I", "-B", "-c", code], capture_output=True, text=True,
+                                    timeout=180 if options.get("protobuf_upb") == "on" else 30)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         else:
             with patch.object(lab.subprocess, "check_output", return_value="5add7a458d629b07311d48261f696b5ac2bb9a5f\n"):
-                lab.prepare(overlay, cov_winabs, realpath_variant, proactor_wakeup, **options)
+                lab.prepare(overlay, cov_winabs, realpath_variant, proactor_wakeup, protobuf_cache=protobuf_cache, **options)
         return overlay
 
     def small_trial(self, overlay, workers="2", **options):
@@ -550,10 +554,31 @@ print("SQLITE_HANDLES_PASS")
                 lab.prepare(self.root / "combined", proactor_wakeup="iocp")
             with self.assertRaisesRegex(ValueError, "Windows"):
                 lab.prepare(self.root / "combined", win_nt_finalpath="on")
+            with self.assertRaisesRegex(ValueError, "Windows ARM64"):
+                lab.prepare(self.root / "combined", protobuf_upb="on")
             overlay = self.make_overlay("stock")
         self.assertEqual(lab.identity(overlay)["files_variant"], "stock")
         self.assertFalse((overlay / "realpath").exists())
         self.assertFalse((overlay / "sitecustomize.py").exists())
+
+    def test_disabled_protobuf_rejects_unexpected_overlay_namespace(self):
+        overlay = self.make_overlay("stock", "protobuf-off")
+        (overlay / "google").mkdir()
+        with self.assertRaisesRegex(ValueError, "Disabled protobuf"):
+            lab.identity(overlay)
+        config = SimpleNamespace(rootpath=self.root)
+        for worker in (False, True):
+            if worker:
+                config.workerinput = {"workerid": "gw0"}
+            with patch.object(lab, "__file__", str(overlay / "hobl_cov_lab.py")), \
+                    patch.dict(os.environ, {"PYTEST_CURRENT_TEST": ""}):
+                with self.assertRaisesRegex(RuntimeError, "Disabled protobuf"):
+                    lab.pytest_sessionstart(SimpleNamespace(config=config))
+        with self.assertRaisesRegex(ValueError, "Invalid"):
+            lab.prepare(self.root / "combined", protobuf_upb="invalid")
+        with patch.object(sysconfig, "get_platform", return_value="win-amd64"):
+            with self.assertRaisesRegex(ValueError, "Windows ARM64"):
+                lab.prepare(self.root / "combined", protobuf_upb="on")
 
     def test_native_overlay_runtime_guards_reject_unverified_versions(self):
         import hobl_realpath_lab as realpath
@@ -743,6 +768,14 @@ print("SQLITE_HANDLES_PASS")
 
     @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
     def test_all_optimizations_with_real_coverage_subprocess_patch_and_telemetry(self):
+        native_upb = sysconfig.get_platform() == "win-arm64"
+        protobuf_check = (
+            "from google.protobuf.internal.api_implementation import Type\n"
+            "from google.protobuf.struct_pb2 import Struct\n"
+            "assert Type() == os.environ['PROTOBUF_IMPL']\n"
+            "message = Struct(); message.update({'answer': 42})\n"
+            "assert Struct.FromString(message.SerializeToString()) == message\n"
+        ) if native_upb else ""
         (self.root / "tests" / "test_telemetry").mkdir(parents=True)
         (self.root / "tests" / "__init__.py").touch()
         (self.root / "tests" / "test_telemetry" / "__init__.py").touch()
@@ -755,7 +788,7 @@ print("SQLITE_HANDLES_PASS")
             "    assert hasattr(asyncio.windows_events.IocpProactor, 'wakeup')\n"
             "    import ntpath, _hobl_finalpath_lab as finalpath\n"
             "    assert ntpath._getfinalpathname is finalpath._nt_getfinalpathname\n"
-            "from subject import answer\nassert answer(3) == 43\n", encoding="utf-8")
+            "from subject import answer\nassert answer(3) == 43\n" + protobuf_check, encoding="utf-8")
         (self.root / "subject.py").write_text(
             "def answer(value):\n    if value == 3:\n        return 43\n    return 40 + value\n", encoding="utf-8")
         (self.root / "conftest.py").write_text(
@@ -766,7 +799,7 @@ print("SQLITE_HANDLES_PASS")
             encoding="utf-8")
         (self.root / "tests" / "test_subject.py").write_text(
             "import os, sys, subprocess, asyncio, threading\nfrom subject import answer\n"
-            "import coverage, pytest\nfrom coverage.collector import Collector\n"
+            "import coverage, pytest\nfrom coverage.collector import Collector\n" + protobuf_check +
             "@pytest.fixture(autouse=True)\n"
             "def check_collectors():\n"
             "    nodup = os.environ['NO_DUP'] == 'on'\n"
@@ -794,17 +827,22 @@ print("SQLITE_HANDLES_PASS")
         (self.root / ".coveragerc").write_text(
             "[run]\nsource = subject\npatch =\n    subprocess\n    _exit\n", encoding="utf-8")
         baseline = None
-        for optimized, no_dup in ((False, "off"), (True, "off"), (True, "on")):
+        trials = [(False, "off", "off"), (True, "off", "off"), (True, "on", "off")]
+        if native_upb:
+            trials.append((True, "on", "on"))
+        for optimized, no_dup, protobuf in trials:
             options = {}
             if optimized:
                 options = dict(cov_winabs="on", realpath_variant="exact", proactor_wakeup="iocp",
                                cov_numbits="on", cov_sqlite_keepopen="on", xdist_parallel_start="on",
-                               xdist_early_exit="on", cov_buffered_lines="on", xdist_no_dup_cov=no_dup, win_nt_finalpath="on")
-            overlay = self.make_overlay("combined" if optimized else "stock", f"full-stack-{optimized}-{no_dup}",
-                                        isolated_cli=True, **options)
+                               xdist_early_exit="on", cov_buffered_lines="on", xdist_no_dup_cov=no_dup, win_nt_finalpath="on",
+                               protobuf_upb=protobuf)
+            overlay = self.make_overlay("combined" if optimized else "stock", f"full-stack-{optimized}-{no_dup}-{protobuf}",
+                                        isolated_cli=True, protobuf_cache=self.root / "upb-cache", **options)
             env = {**os.environ, "PYTHONPATH": str(overlay) + os.pathsep + str(self.root),
                    "PYTEST_PLUGINS": "hobl_cov_lab", "PYTHONDONTWRITEBYTECODE": "1",
-                   "ALL_OPTIMIZED": "1" if optimized else "0", "NO_DUP": no_dup}
+                   "ALL_OPTIMIZED": "1" if optimized else "0", "NO_DUP": no_dup,
+                   "PROTOBUF_IMPL": "upb" if protobuf == "on" else "python"}
             env.pop("PYTEST_CURRENT_TEST", None)
             result = subprocess.run([sys.executable, "-m", "pytest", "-n", "2", "--dist", "loadgroup",
                                      "--cov", "--cov-context=test", "--cov-report=term", "tests"],
@@ -839,6 +877,25 @@ print("SQLITE_HANDLES_PASS")
                 self.assertEqual(receipt["sqldata_variant"], "bitmap+keepopen+buffered")
                 self.assertEqual(receipt["xdist_workermanage_variant"], "parallel+early_exit")
                 self.assertTrue(all(receipt[key] == value for key, value in options.items()))
+            if protobuf == "on":
+                extension = overlay / "google" / "_upb" / "_message.pyd"
+                self.assertEqual(receipt["protobuf_upb_impl"], "upb")
+                self.assertEqual(receipt["protobuf_upb_path"], str(extension))
+                self.assertEqual(receipt["protobuf_upb_sha256"], hashlib.sha256(extension.read_bytes()).hexdigest())
+                self.assertEqual(len(list((overlay / "_protobuf_upb").glob("*.json"))), 1)
+                extension.write_bytes(b"tampered")
+                for worker in (False, True):
+                    code = ("from pathlib import Path\nfrom types import SimpleNamespace\nimport hobl_cov_lab\n"
+                            "config = SimpleNamespace(rootpath=Path.cwd())\n"
+                            + ("config.workerinput = {'workerid': 'gw0'}\n" if worker else "")
+                            + "hobl_cov_lab.pytest_sessionstart(SimpleNamespace(config=config))\n")
+                    rejected = subprocess.run([sys.executable, "-B", "-c", code], env=env,
+                                              capture_output=True, text=True, timeout=30)
+                    self.assertNotEqual(rejected.returncode, 0)
+                    self.assertIn("SHA-256 mismatch", rejected.stderr)
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    lab.finalize(overlay, metrics, self.root / "trials.jsonl", self.root / "receipt.json",
+                                 "2", 1, 0, **options)
 
     @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
     def test_native_iocp_wakeup_concurrency_signals_fallback_and_time_wait(self):
@@ -1054,7 +1111,7 @@ print("EARLY_TWO_MODULES_PASS")
             "'test_all_optimizations_with_real_coverage_subprocess_patch_and_telemetry')); "
             "sys.exit(not unittest.TextTestRunner().run(suite).wasSuccessful())"
         )
-        result = subprocess.run([python, "-I", "-B", "-c", code], capture_output=True, text=True, timeout=120)
+        result = subprocess.run([python, "-I", "-B", "-c", code], capture_output=True, text=True, timeout=240)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Ran 2 tests", result.stderr)
 

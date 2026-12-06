@@ -210,17 +210,20 @@ def xdist_session_variant(early_exit, no_dup_cov):
 
 def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="off", cov_numbits="off",
             cov_sqlite_keepopen="off", xdist_parallel_start="off", xdist_early_exit="off", cov_buffered_lines="off",
-            xdist_no_dup_cov="off", win_nt_finalpath="off"):
+            xdist_no_dup_cov="off", win_nt_finalpath="off", protobuf_upb="off", protobuf_cache=None, protobuf_index_url=None):
     if overlay.name not in VARIANTS:
         raise ValueError(f"Unknown coverage lab variant: {overlay.name}")
     if (cov_winabs not in ("off", "on") or realpath_variant not in ("off", "stock", "exact")
             or proactor_wakeup not in ("off", "iocp") or cov_numbits not in ("off", "on")
             or cov_sqlite_keepopen not in ("off", "on") or xdist_parallel_start not in ("off", "on")
             or xdist_early_exit not in ("off", "on") or cov_buffered_lines not in ("off", "on")
-            or xdist_no_dup_cov not in ("off", "on") or win_nt_finalpath not in ("off", "on")):
+            or xdist_no_dup_cov not in ("off", "on") or win_nt_finalpath not in ("off", "on")
+            or protobuf_upb not in ("off", "on")):
         raise ValueError("Invalid Windows path optimization selection")
     if (cov_winabs != "off" or realpath_variant != "off" or proactor_wakeup != "off" or win_nt_finalpath != "off") and sys.platform != "win32":
         raise ValueError("Path optimizations require Windows")
+    if protobuf_upb == "on":
+        load_helper("hobl_protobuf_upb").check_runtime()
     report, reader = VARIANTS[overlay.name]
     pytest_cov = venv_package("pytest-cov", "pytest_cov", "7.1.0")
     coverage = venv_package("coverage", "coverage", "7.17.2")
@@ -288,12 +291,15 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
     if proactor_wakeup == "iocp":
         prepare_proactor(git, overlay)
     prepare_startup(overlay, proactor_wakeup, win_nt_finalpath)
+    if protobuf_upb == "on":
+        load_helper("hobl_protobuf_upb").prepare(overlay, protobuf_cache, protobuf_index_url)
+        shutil.copyfile(Path(__file__).with_name("hobl_protobuf_upb.py"), overlay / "hobl_protobuf_upb.py")
     (overlay / "settings.json").write_text(json.dumps(
         {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup,
          "cov_numbits": cov_numbits, "cov_sqlite_keepopen": cov_sqlite_keepopen,
          "xdist_parallel_start": xdist_parallel_start, "xdist_early_exit": xdist_early_exit,
          "cov_buffered_lines": cov_buffered_lines, "xdist_no_dup_cov": xdist_no_dup_cov,
-         "win_nt_finalpath": win_nt_finalpath}), encoding="utf-8")
+         "win_nt_finalpath": win_nt_finalpath, "protobuf_upb": protobuf_upb}), encoding="utf-8")
     shutil.copyfile(__file__, overlay / Path(__file__).name)
     (overlay / "source.txt").write_text(str(Path.cwd().resolve()), encoding="utf-8")
     for package in ("coverage", "pytest_cov", "xdist"):
@@ -305,13 +311,13 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
 
 def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="off", cov_numbits="off",
              cov_sqlite_keepopen="off", xdist_parallel_start="off", xdist_early_exit="off", cov_buffered_lines="off",
-             xdist_no_dup_cov="off", win_nt_finalpath="off"):
+             xdist_no_dup_cov="off", win_nt_finalpath="off", protobuf_upb="off"):
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
     if settings != {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup,
                     "cov_numbits": cov_numbits, "cov_sqlite_keepopen": cov_sqlite_keepopen,
                     "xdist_parallel_start": xdist_parallel_start, "xdist_early_exit": xdist_early_exit,
                     "cov_buffered_lines": cov_buffered_lines, "xdist_no_dup_cov": xdist_no_dup_cov,
-                    "win_nt_finalpath": win_nt_finalpath}:
+                    "win_nt_finalpath": win_nt_finalpath, "protobuf_upb": protobuf_upb}:
         raise ValueError("Overlay path settings do not match requested variants")
     report, reader = VARIANTS[overlay.name]
     engine = overlay / "pytest_cov" / "engine.py"
@@ -341,7 +347,11 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
                 numbits_sha256=check_source(numbits, NUMBITS_SHA256[numbits_variant]), numbits_path=str(numbits),
                 python=sys.version.split()[0], python_executable=sys.executable,
                 xdist_parallel_start=xdist_parallel_start, xdist_early_exit=xdist_early_exit,
-                xdist_no_dup_cov=xdist_no_dup_cov, win_nt_finalpath=win_nt_finalpath)
+                xdist_no_dup_cov=xdist_no_dup_cov, win_nt_finalpath=win_nt_finalpath, protobuf_upb=protobuf_upb)
+    if protobuf_upb == "on":
+        result.update(load_helper("hobl_protobuf_upb").identity(overlay))
+    elif (overlay / "google").exists():
+        raise ValueError("Disabled protobuf overlay must not contain a google namespace")
     if win_nt_finalpath == "on":
         helper = overlay / "_hobl_finalpath_lab.py"
         result.update(finalpath_path=str(helper), finalpath_sha256=check_source(helper, FINALPATH_SHA256))
@@ -400,6 +410,10 @@ def pytest_sessionstart(session):
     if session.config.rootpath.resolve() != Path((overlay / "source.txt").read_text(encoding="utf-8")):
         return
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
+    if settings["protobuf_upb"] == "on":
+        load_helper("hobl_protobuf_upb").verify_loaded(overlay)
+    elif (overlay / "google").exists():
+        raise RuntimeError("Disabled protobuf overlay must not contain a google namespace")
     if settings["win_nt_finalpath"] == "on":
         check_finalpath_loaded(overlay)
     numbits = Path(sys.modules["coverage.numbits"].__file__).resolve(strict=True)
@@ -467,9 +481,9 @@ def pytest_sessionstart(session):
 
 def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, cov_winabs="off", realpath_variant="off",
              proactor_wakeup="off", cov_numbits="off", cov_sqlite_keepopen="off", xdist_parallel_start="off", xdist_early_exit="off",
-             cov_buffered_lines="off", xdist_no_dup_cov="off", win_nt_finalpath="off"):
+             cov_buffered_lines="off", xdist_no_dup_cov="off", win_nt_finalpath="off", protobuf_upb="off"):
     expected = identity(overlay, cov_winabs, realpath_variant, proactor_wakeup, cov_numbits, cov_sqlite_keepopen,
-                        xdist_parallel_start, xdist_early_exit, cov_buffered_lines, xdist_no_dup_cov, win_nt_finalpath)
+                        xdist_parallel_start, xdist_early_exit, cov_buffered_lines, xdist_no_dup_cov, win_nt_finalpath, protobuf_upb)
     path = overlay / "loaded.json"
     if not path.is_file():
         raise ValueError("The pytest controller did not attest the requested coverage variant; see the test log")
@@ -527,6 +541,8 @@ if __name__ == "__main__":
     commands = parser.add_subparsers(dest="action", required=True)
     prep = commands.add_parser("prepare")
     prep.add_argument("overlay", type=Path)
+    prep.add_argument("--protobuf-cache", type=Path)
+    prep.add_argument("--protobuf-index-url", default=os.environ.get("PIP_INDEX_URL") or "https://packagefeedproxy.microsoft.io/pypi/simple")
     result = commands.add_parser("finalize")
     result.add_argument("overlay", type=Path)
     result.add_argument("--metrics", type=Path, required=True)
@@ -546,16 +562,17 @@ if __name__ == "__main__":
         command.add_argument("--cov-buffered-lines", choices=("off", "on"), default="off")
         command.add_argument("--xdist-no-dup-cov", choices=("off", "on"), default="off")
         command.add_argument("--win-nt-finalpath", choices=("off", "on"), default="off")
+        command.add_argument("--protobuf-upb", choices=("off", "on"), default="off")
     args = parser.parse_args()
     try:
         if args.action == "prepare":
             prepare(args.overlay.resolve(), args.cov_winabs, args.realpath_variant, args.proactor_wakeup, args.cov_numbits,
                     args.cov_sqlite_keepopen, args.xdist_parallel_start, args.xdist_early_exit, args.cov_buffered_lines,
-                    args.xdist_no_dup_cov, args.win_nt_finalpath)
+                    args.xdist_no_dup_cov, args.win_nt_finalpath, args.protobuf_upb, args.protobuf_cache, args.protobuf_index_url)
         else:
             finalize(args.overlay.resolve(), args.metrics, args.trials, args.receipt,
                      args.workers, args.loop, args.exit_code, args.cov_winabs, args.realpath_variant, args.proactor_wakeup,
                      args.cov_numbits, args.cov_sqlite_keepopen, args.xdist_parallel_start, args.xdist_early_exit,
-                     args.cov_buffered_lines, args.xdist_no_dup_cov, args.win_nt_finalpath)
+                     args.cov_buffered_lines, args.xdist_no_dup_cov, args.win_nt_finalpath, args.protobuf_upb)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f" ERROR - Coverage variant: {error}")

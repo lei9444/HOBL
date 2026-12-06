@@ -276,7 +276,7 @@ For an entirely stock comparison also set `fast_api:cov_variant=stock`,
 `fast_api:proactor_wakeup=off`, and both path switches to `off`.
 Also disable `cov_numbits`, `cov_sqlite_keepopen`, `xdist_parallel_start`, and
 `xdist_early_exit` using the comparison block below, and set `cov_buffered_lines=off`
-and `xdist_no_dup_cov=off`, `win_nt_finalpath=off`.
+and `xdist_no_dup_cov=off`, `win_nt_finalpath=off`, `protobuf_upb=off`.
 `realpath_variant=stock` loads verified original
 code rather than disabling the activation mechanism; use stock versus exact
 to isolate the code change from its receipt overhead.
@@ -502,6 +502,52 @@ prep still refreshes individual runner/helper files without replacing the venv.
 The shared CLI defaults finalpath to `off`; Mac scenario files are unchanged.
 Native fixture coverage parity is not a full FastAPI speedup result: measure
 Build/Test and total wall time on the DUT, separating cold and repeated loops.
+
+### Windows ARM64 native protobuf
+
+`fast_api:protobuf_upb=on` (default on ARM64) builds the `protobuf==6.33.5`
+upb extension from the approved proxy's source archive, pinned to SHA-256
+`6ddcac2a081f8b7b9642c09406bc6a4290128fce5f471cddd165960bb9119e5c`.
+It uses the already-installed VS ARM64 tools discovered with `vswhere` and
+the selected interpreter's headers/import library, including a staged Dev Drive
+runtime. No pip install, setuptools/wheel bootstrap, prep change or committed
+binary is involved. Windows x64 disables this overlay and retains its installed
+native `win_amd64` wheel; macOS is unchanged.
+
+The first cache miss downloads and builds **outside timed Build/Test and selected
+ETL capture**. The initial compiler smoke test took about 4 seconds; the helper
+logs actual compile time, and DUT/toolchain/download overhead varies. Verified
+cache hits perform no download or compilation. The persistent cache is beside
+the workload `.venv`, in `protobuf-upb-cache/6.33.5-cp312-win_arm64` (or `cp313`).
+It survives loop cleanup and later runs. ABI/Python/source metadata and the
+binary SHA-256 are checked before reuse; invalid entries are logged and rebuilt.
+Builds are serialized per cache key and published by directory rename.
+
+Each fresh overlay stages only `google/_upb/_message.pyd` in the implicit
+`google` namespace: the installed `google.protobuf` Python files and `.venv`
+are untouched. Controller and every worker check the loaded extension path,
+binary hash and `api_implementation.Type() == "upb"` at session start.
+Finalization rechecks source/binary identity; receipts include `protobuf_upb`,
+`protobuf_upb_impl`, `protobuf_upb_sha256`, `protobuf_upb_path` and
+`protobuf_sdist_sha256`. No per-process protobuf receipt files are created.
+Incompatible protobuf versions, failed compilation, missing tools/development
+files and activation mismatch fail explicitly rather than silently falling back.
+The shared helper defaults `--protobuf-upb` to `off`.
+
+Update the host fork branch, retain the same workers/loops/coverage and other
+optimization settings, then compare:
+
+```text
+fast_api:protobuf_upb=off
+fast_api:protobuf_upb=on
+```
+
+`off` uses the installed implementation (currently pure Python on the prepared
+ARM64 venv), without deleting its reusable cache. Windows prep 13 / Mac prep 11
+are unchanged; no re-prep is needed for this experiment. Compare full FastAPI
+wall time on the DUT, separating cold setup from repeated measured loops.
+Local native builds and worker/telemetry coverage parity are not a Lab speedup
+measurement.
 
 ## Notes
 

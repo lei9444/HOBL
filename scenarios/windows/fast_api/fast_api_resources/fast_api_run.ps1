@@ -20,6 +20,7 @@ param(
     [ValidateSet('off', 'on')][string]$CovBufferedLines = "on",
     [ValidateSet('off', 'on')][string]$XdistNoDupCov = "on",
     [ValidateSet('off', 'on')][string]$WinNtFinalpath = "on",
+    [ValidateSet('off', 'on')][string]$ProtobufUpb = "on",
     [ValidateRange(1, 2147483647)][int]$LoopNum = 1
 )
 # Require PowerShell > 7
@@ -384,6 +385,12 @@ foreach ($name in 'UV_INDEX', 'UV_EXTRA_INDEX_URL', 'UV_INDEX_URL', 'UV_FIND_LIN
 "Using package index: $env:PIP_INDEX_URL" | log
 
 $labRoot = Join-Path (Split-Path -Parent $workload.Venv) ("cov-lab-" + [guid]::NewGuid().ToString("N"))
+$protobufCache = Join-Path (Split-Path -Parent $workload.Venv) "protobuf-upb-cache"
+$effectiveProtobufUpb = $ProtobufUpb.ToLowerInvariant()
+if ($logSuffix -ne "ARM64") {
+    $effectiveProtobufUpb = "off"
+    "Protobuf ARM64 overlay disabled on $logSuffix; retaining the installed win_amd64 protobuf wheel." | log
+}
 $overlay = Join-Path $labRoot $CovVariant.ToLowerInvariant()
 $coverageHelper = Join-Path $PSScriptRoot "hobl_cov_lab.py"
 $savedPlugins = $env:PYTEST_PLUGINS
@@ -396,7 +403,8 @@ try {
         --xdist-parallel-start $XdistParallelStart.ToLowerInvariant() --xdist-early-exit $XdistEarlyExit.ToLowerInvariant() `
         --cov-buffered-lines $CovBufferedLines.ToLowerInvariant() `
         --xdist-no-dup-cov $XdistNoDupCov.ToLowerInvariant() `
-        --win-nt-finalpath $WinNtFinalpath.ToLowerInvariant() 2>&1 | log
+        --win-nt-finalpath $WinNtFinalpath.ToLowerInvariant() `
+        --protobuf-upb $effectiveProtobufUpb --protobuf-cache $protobufCache --protobuf-index-url $env:PIP_INDEX_URL 2>&1 | log
     if ($LASTEXITCODE -ne 0) { throw " ERROR - Could not prepare coverage variant '$CovVariant'; refusing to run." }
     "Building FastAPI..." | log
     Write-RunPhaseMarker "phase.run_prep.end"
@@ -481,6 +489,7 @@ test_time,$testTime
         --cov-buffered-lines $CovBufferedLines.ToLowerInvariant() `
         --xdist-no-dup-cov $XdistNoDupCov.ToLowerInvariant() `
         --win-nt-finalpath $WinNtFinalpath.ToLowerInvariant() `
+        --protobuf-upb $effectiveProtobufUpb `
         --trials (Join-Path $latestLogDir "fast_api_cov_trials.jsonl") `
         --receipt (Join-Path $LOG_DIR "fast_api_cov_receipt.json") --workers $Workers --loop $LoopNum --exit-code $testExitCode 2>&1 | log
     if ($LASTEXITCODE -ne 0) {

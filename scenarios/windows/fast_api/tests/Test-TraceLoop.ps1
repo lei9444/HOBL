@@ -145,7 +145,8 @@ if ($Case) {
                 $args[[array]::IndexOf($args, '--xdist-early-exit') + 1] -ne $XdistEarlyExit -or
                 $args[[array]::IndexOf($args, '--cov-buffered-lines') + 1] -ne $CovBufferedLines -or
                 $args[[array]::IndexOf($args, '--xdist-no-dup-cov') + 1] -ne $XdistNoDupCov -or
-                $args[[array]::IndexOf($args, '--win-nt-finalpath') + 1] -ne $WinNtFinalpath) {
+                $args[[array]::IndexOf($args, '--win-nt-finalpath') + 1] -ne $WinNtFinalpath -or
+                $args[[array]::IndexOf($args, '--protobuf-upb') + 1] -ne $(if ($logSuffix -eq 'ARM64') { $ProtobufUpb } else { 'off' })) {
                 throw 'Path variant options not passed to overlay preparation/finalization.'
             }
             if ($args[3] -eq 'prepare') {
@@ -153,6 +154,13 @@ if ($Case) {
                 if (-not ([IO.Path]::GetFullPath($args[4]).StartsWith($workloadRoot + [IO.Path]::DirectorySeparatorChar))) {
                     throw 'Coverage overlay left the workload volume.'
                 }
+                $cache = $args[[array]::IndexOf($args, '--protobuf-cache') + 1]
+                if ($cache -ne (Join-Path $workloadRoot 'protobuf-upb-cache') -or
+                    $args[[array]::IndexOf($args, '--protobuf-index-url') + 1] -ne $env:PIP_INDEX_URL) {
+                    throw 'Protobuf cache/index were not passed outside the per-run overlay.'
+                }
+                New-Item -ItemType Directory -Path $cache -Force | Out-Null
+                Set-Content -LiteralPath (Join-Path $cache 'sentinel.txt') -Value 'preserve cache'
                 New-Item -ItemType Directory -Path $args[4] -ErrorAction Stop | Out-Null
                 $global:LASTEXITCODE = if ($Case -eq 'OverlayFailure') { 1 } else { 0 }
                 return
@@ -240,6 +248,9 @@ if ($Case) {
     $CovBufferedLines = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $XdistNoDupCov = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $WinNtFinalpath = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    $ProtobufUpb = if ($Case -eq 'SelectedSerial') { 'off' } else { 'on' }
+    $logSuffix = if ($Case -eq 'Default') { 'x64' } else { 'ARM64' }
+    $env:PIP_INDEX_URL = 'https://packagefeedproxy.microsoft.io/pypi/simple'
     $LoopNum = 2
     $Workers = if ($Case -eq 'SelectedSerial') { '0' } else { 'auto' }
     $timeTraceFile = Join-Path $data 'result_time.trace'
@@ -275,11 +286,13 @@ $bindNoDup = [scriptblock]::Create($runnerParameters + "`n`$XdistNoDupCov")
 Assert ((& $bindNoDup) -eq 'on' -and (& $bindNoDup -XdistNoDupCov off) -eq 'off') 'No-duplicate coverage defaults/override changed.'
 $bindFinalpath = [scriptblock]::Create($runnerParameters + "`n`$WinNtFinalpath")
 Assert ((& $bindFinalpath) -eq 'on' -and (& $bindFinalpath -WinNtFinalpath off) -eq 'off') 'NT final-path defaults/override changed.'
+$bindProtobuf = [scriptblock]::Create($runnerParameters + "`n`$ProtobufUpb")
+Assert ((& $bindProtobuf) -eq 'on' -and (& $bindProtobuf -ProtobufUpb off) -eq 'off') 'Protobuf upb defaults/override changed.'
 foreach ($options in @(@{CovWinabs='off'; RealpathVariant='stock'}, @{CovWinabs='on'; RealpathVariant='off'})) {
     $bound = & $bindRunner @options
     Assert ($bound.CovWinabs -eq $options.CovWinabs -and $bound.RealpathVariant -eq $options.RealpathVariant) 'Path overrides not bound.'
 }
-foreach ($options in @(@{CovWinabs='invalid'}, @{RealpathVariant='invalid'}, @{ProactorWakeup='invalid'}, @{CovNumbits='invalid'}, @{CovSqliteKeepopen='invalid'}, @{XdistParallelStart='invalid'}, @{XdistEarlyExit='invalid'}, @{CovBufferedLines='invalid'}, @{XdistNoDupCov='invalid'}, @{WinNtFinalpath='invalid'})) {
+foreach ($options in @(@{CovWinabs='invalid'}, @{RealpathVariant='invalid'}, @{ProactorWakeup='invalid'}, @{CovNumbits='invalid'}, @{CovSqliteKeepopen='invalid'}, @{XdistParallelStart='invalid'}, @{XdistEarlyExit='invalid'}, @{CovBufferedLines='invalid'}, @{XdistNoDupCov='invalid'}, @{WinNtFinalpath='invalid'}, @{ProtobufUpb='invalid'})) {
     $rejected = $false
     try { & $bindRunner @options | Out-Null } catch { $rejected = $true }
     Assert $rejected 'Invalid path variant accepted by runner.'
@@ -346,12 +359,16 @@ try {
         $workloadRoot = Join-Path $fixturePath 'workload volume'
         if (Test-Path -LiteralPath $workloadRoot) {
             Assert (-not @(Get-ChildItem -LiteralPath $workloadRoot -Directory -Filter 'cov-lab-*').Count) 'Per-run coverage overlay leaked.'
+            Assert ((Get-Content -LiteralPath (Join-Path $workloadRoot 'protobuf-upb-cache\sentinel.txt') -Raw).Trim() -eq
+                'preserve cache') 'Persistent protobuf cache was removed by loop cleanup.'
         }
         if ($caseName -eq 'OverlayFailure') {
             Assert (($events -join ',') -eq 'cov.prepare') 'Workload/tracing ran after overlay preparation failed.'
             continue
         }
         if ($caseName -eq 'Default') {
+            Assert ((Get-Content (Join-Path $fixturePath 'console.log') -Raw).Contains(
+                'Protobuf ARM64 overlay disabled on x64')) 'x64 did not explain its native-wheel fallback.'
             Assert (-not @($events | Where-Object { $_ -like 'wpr.*' }).Count) 'Default runner controlled WPR.'
             Assert (Test-Path (Join-Path $data 'fast_api_results.csv')) 'Default metrics missing.'
             continue
