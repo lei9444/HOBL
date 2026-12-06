@@ -24,10 +24,12 @@ from unittest.mock import Mock, patch
 SCENARIO = Path(__file__).resolve().parents[1]
 RESOURCES = SCENARIO / 'mac_fast_api_resources'
 CROSS_PLATFORM_SWITCHES = ('cov_numbits', 'cov_sqlite_keepopen', 'xdist_parallel_start',
-                           'xdist_early_exit', 'cov_buffered_lines', 'xdist_no_dup_cov')
+                           'xdist_early_exit', 'cov_buffered_lines', 'xdist_no_dup_cov', 'cov_sysmon', 'xdist_fast_worker_exit')
 SHARED_FILES = ['hobl_cov_lab.py', 'report-reuse.patch', 'coverage-bitmap.patch',
                 'coverage-numbits.patch', 'coverage-sqlite-keepopen.patch', 'coverage-buffered-lines.patch',
-                'xdist-parallel-start.patch', 'xdist-early-exit.patch', 'xdist-no-dup-cov.patch']
+                'xdist-parallel-start.patch', 'xdist-early-exit.patch', 'xdist-no-dup-cov.patch',
+                'coverage-sysmon-ctx.patch', 'xdist-fast-worker-exit.patch',
+                'pytest-cov-no-dup-worker.patch', 'pytest-cov-early-exit.patch']
 
 
 def switch_args(values=None):
@@ -97,9 +99,9 @@ class HostTests(unittest.TestCase):
         commands = [shlex.split(call.args[0][1]) for call in s._call.call_args_list]
         self.assertEqual(len(commands), 5)
         self.assertTrue(all(command[1] == '8' for command in commands))
-        self.assertEqual([i + 1 for i, command in enumerate(commands) if len(command) == 20], [2])
+        self.assertEqual([i + 1 for i, command in enumerate(commands) if len(command) == 8 + len(switch_args())], [2])
         self.assertTrue(all(command[3] == 'combined' for command in commands))
-        self.assertTrue(all(command[4:6] == ['--python-version', '3.13.17'] and command[6:18] == switch_args() for command in commands))
+        self.assertTrue(all(command[4:6] == ['--python-version', '3.13.17'] and command[6:6 + len(switch_args())] == switch_args() for command in commands))
         self.assertEqual(commands[1][-2], s.trace_dir)
         self.assertTrue(s.trace_dir.startswith(s.dut_data_path + '/mac_fast_api_loop_2_'))
 
@@ -714,7 +716,7 @@ exit 7
             ['auto', '2', '/trace/dir', 'token', 'stock', 'unexpected'],
             ['auto', '2', '--unknown', 'on'],
         ]
-        accepted = [(args, expected + ['on'] * 6) for args, expected in accepted]
+        accepted = [(args, expected + ['on'] * len(CROSS_PLATFORM_SWITCHES)) for args, expected in accepted]
         for name in CROSS_PLATFORM_SWITCHES:
             options = switch_args({name: 'off'})
             expected = ['2', '3', 'combined', '/trace/dir', 'token']
@@ -728,11 +730,11 @@ exit 7
             rejected.extend(['auto', '1', 'combined', flag, value] for value in ('', 'ON', 'invalid', 'on;exit 0'))
         off_args = switch_args(dict.fromkeys(CROSS_PLATFORM_SWITCHES, 'off'))
         accepted.extend([
-            (['auto', '1'] + off_args, ['auto', '1', 'combined', '', ''] + ['off'] * 6),
+            (['auto', '1'] + off_args, ['auto', '1', 'combined', '', ''] + ['off'] * len(CROSS_PLATFORM_SWITCHES)),
             (['auto', '2'] + off_args + ['stock', '/trace/dir', 'token'],
-             ['auto', '2', 'stock', '/trace/dir', 'token'] + ['off'] * 6),
+             ['auto', '2', 'stock', '/trace/dir', 'token'] + ['off'] * len(CROSS_PLATFORM_SWITCHES)),
             (['auto', '2', 'stock', '/trace/dir', 'token'] + off_args,
-             ['auto', '2', 'stock', '/trace/dir', 'token'] + ['off'] * 6),
+             ['auto', '2', 'stock', '/trace/dir', 'token'] + ['off'] * len(CROSS_PLATFORM_SWITCHES)),
         ])
         versioned = []
         for args, expected in accepted:
@@ -901,7 +903,7 @@ fixture_python() {
                 --metrics) metrics="$2" ;;
                 --trials) trials="$2" ;;
                 --receipt) receipt="$2" ;;
-                --cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov)
+                --cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit)
                     printf '%s %s\n' "$1" "$2" >> "$action-options.log" ;;
             esac
             shift 2

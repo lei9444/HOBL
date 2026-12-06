@@ -15,6 +15,8 @@ XDIST_PARALLEL_START="on"
 XDIST_EARLY_EXIT="on"
 COV_BUFFERED_LINES="on"
 XDIST_NO_DUP_COV="on"
+COV_SYSMON="on"
+XDIST_FAST_WORKER_EXIT="on"
 if [ "$#" -gt 0 ]; then shift; fi
 if [ "$#" -gt 0 ]; then shift; fi
 POSITION=0
@@ -28,7 +30,7 @@ while [ "$#" -gt 0 ]; do
             esac
             shift 2
             ;;
-        --cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov)
+        --cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit)
             case "${2:-}" in
                 on|off) ;;
                 *) echo " ERROR - $1 requires on or off."; exit 1 ;;
@@ -40,6 +42,8 @@ while [ "$#" -gt 0 ]; do
                 --xdist-early-exit) XDIST_EARLY_EXIT="$2" ;;
                 --cov-buffered-lines) COV_BUFFERED_LINES="$2" ;;
                 --xdist-no-dup-cov) XDIST_NO_DUP_COV="$2" ;;
+                --cov-sysmon) COV_SYSMON="$2" ;;
+                --xdist-fast-worker-exit) XDIST_FAST_WORKER_EXIT="$2" ;;
             esac
             shift 2
             ;;
@@ -290,7 +294,8 @@ COVERAGE_HELPER="$SCRIPT_DIR/hobl_cov_lab.py"
 "$VENV_PYTHON" -I -B "$COVERAGE_HELPER" prepare "$OVERLAY" \
     --cov-numbits "$COV_NUMBITS" --cov-sqlite-keepopen "$COV_SQLITE_KEEPOPEN" \
     --xdist-parallel-start "$XDIST_PARALLEL_START" --xdist-early-exit "$XDIST_EARLY_EXIT" \
-    --cov-buffered-lines "$COV_BUFFERED_LINES" --xdist-no-dup-cov "$XDIST_NO_DUP_COV"
+    --cov-buffered-lines "$COV_BUFFERED_LINES" --xdist-no-dup-cov "$XDIST_NO_DUP_COV" \
+    --cov-sysmon "$COV_SYSMON" --xdist-fast-worker-exit "$XDIST_FAST_WORKER_EXIT"
 if [ $? -ne 0 ]; then
     log " ERROR - Could not prepare coverage variant $COV_VARIANT; refusing to run."
     exit 1
@@ -397,6 +402,7 @@ EOF
     --cov-numbits "$COV_NUMBITS" --cov-sqlite-keepopen "$COV_SQLITE_KEEPOPEN" \
     --xdist-parallel-start "$XDIST_PARALLEL_START" --xdist-early-exit "$XDIST_EARLY_EXIT" \
     --cov-buffered-lines "$COV_BUFFERED_LINES" --xdist-no-dup-cov "$XDIST_NO_DUP_COV" \
+    --cov-sysmon "$COV_SYSMON" --xdist-fast-worker-exit "$XDIST_FAST_WORKER_EXIT" \
     --trials "$ROOT_LOG_DIR/mac_fast_api_cov_trials.jsonl" --receipt "$LOG_DIR/mac_fast_api_cov_receipt.json" \
     --workers "$WORKERS" --loop "$LOOP_NUM" --exit-code "$test_status"
 receipt_status=$?

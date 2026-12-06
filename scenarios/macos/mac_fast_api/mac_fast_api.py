@@ -35,6 +35,8 @@ class MacFastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'xdist_early_exit', 'on', desc="Overlap xdist worker exit with session-finish reporting.", valOptions=['off', 'on'])
     Params.setDefault(module, 'cov_buffered_lines', 'on', desc="Buffer coverage line contexts and skip empty collector sets.", valOptions=['off', 'on'])
     Params.setDefault(module, 'xdist_no_dup_cov', 'on', desc="Avoid duplicate startup coverage in pytest-cov xdist workers.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'cov_sysmon', 'on', desc="Use context-aware sys.monitoring line coverage.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'xdist_fast_worker_exit', 'on', desc="Skip worker interpreter finalization after acknowledged shutdown and exit handlers.", valOptions=['off', 'on'])
 
     def _ensure_askpass(self):
         helper = posixpath.join(self.dut_exec_path, "get_password.sh")
@@ -94,6 +96,12 @@ class MacFastApi(core.app_scenario.Scenario):
         self.xdist_no_dup_cov = Params.get(self.module, 'xdist_no_dup_cov')
         if self.xdist_no_dup_cov not in ('off', 'on'):
             raise ValueError(f"{self.module}:xdist_no_dup_cov must be 'off' or 'on'.")
+        self.cov_sysmon = Params.get(self.module, 'cov_sysmon')
+        if self.cov_sysmon not in ('off', 'on'):
+            raise ValueError(f"{self.module}:cov_sysmon must be 'off' or 'on'.")
+        self.xdist_fast_worker_exit = Params.get(self.module, 'xdist_fast_worker_exit')
+        if self.xdist_fast_worker_exit not in ('off', 'on'):
+            raise ValueError(f"{self.module}:xdist_fast_worker_exit must be 'off' or 'on'.")
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -130,7 +138,9 @@ class MacFastApi(core.app_scenario.Scenario):
                          self.target, check_modified=False)
         for name in ("hobl_cov_lab.py", "report-reuse.patch", "coverage-bitmap.patch",
                      "coverage-numbits.patch", "coverage-sqlite-keepopen.patch", "coverage-buffered-lines.patch",
-                     "xdist-parallel-start.patch", "xdist-early-exit.patch", "xdist-no-dup-cov.patch"):
+                     "xdist-parallel-start.patch", "xdist-early-exit.patch", "xdist-no-dup-cov.patch",
+                     "coverage-sysmon-ctx.patch", "xdist-fast-worker-exit.patch",
+                     "pytest-cov-no-dup-worker.patch", "pytest-cov-early-exit.patch"):
             self._upload(os.path.join("scenarios", "shared", "fast_api_cov", name), self.target, check_modified=False)
 
         if needs_prep:
@@ -167,7 +177,8 @@ class MacFastApi(core.app_scenario.Scenario):
             args.extend(["--python-version", self.python_version])
             args.extend(["--cov-numbits", self.cov_numbits, "--cov-sqlite-keepopen", self.cov_sqlite_keepopen,
                          "--xdist-parallel-start", self.xdist_parallel_start, "--xdist-early-exit", self.xdist_early_exit,
-                         "--cov-buffered-lines", self.cov_buffered_lines, "--xdist-no-dup-cov", self.xdist_no_dup_cov])
+                         "--cov-buffered-lines", self.cov_buffered_lines, "--xdist-no-dup-cov", self.xdist_no_dup_cov,
+                         "--cov-sysmon", self.cov_sysmon, "--xdist-fast-worker-exit", self.xdist_fast_worker_exit])
             if i + 1 == self.trace_loop:
                 args.extend([self.trace_dir, self.trace_token])
                 self.trace_pending = True

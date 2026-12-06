@@ -103,6 +103,7 @@ class TraceLoopTests(unittest.TestCase):
         self.assertTrue(all('-XdistNoDupCov on' in command for command in runners))
         self.assertTrue(all('-WinNtFinalpath on' in command for command in runners))
         self.assertTrue(all('-ProtobufUpb on' in command for command in runners))
+        self.assertTrue(all('-CovSysmon on -XdistFastWorkerExit on' in command for command in runners))
         self.assertTrue(all('-PythonVersion 3.13.17' in command for command in runners))
         s.tearDown()
         self.assertEqual(len(self.commands('-stop')), 1)
@@ -326,7 +327,9 @@ class TraceLoopTests(unittest.TestCase):
                                  'coverage-winabs.patch', 'ntpath-312-realpath.patch', 'ntpath-313-realpath.patch', 'hobl_realpath_lab.py',
                                  'proactor-312-iocp-wakeup.patch', 'proactor-313-iocp-wakeup.patch', 'hobl_proactor_lab.py', 'coverage-numbits.patch',
                                  'coverage-sqlite-keepopen.patch', 'xdist-parallel-start.patch', 'xdist-early-exit.patch',
-                                 'coverage-buffered-lines.patch', 'xdist-no-dup-cov.patch', 'hobl_finalpath_lab.py', 'hobl_protobuf_upb.py'):
+                                 'coverage-buffered-lines.patch', 'xdist-no-dup-cov.patch', 'hobl_finalpath_lab.py', 'hobl_protobuf_upb.py',
+                                 'coverage-sysmon-ctx.patch', 'xdist-fast-worker-exit.patch',
+                                 'pytest-cov-no-dup-worker.patch', 'pytest-cov-early-exit.patch'):
                         s._upload.assert_any_call(os.path.join('scenarios', 'shared', 'fast_api_cov', name),
                                                   s.target, check_modified=False)
                     for call in s._upload.call_args_list:
@@ -521,6 +524,24 @@ class TraceLoopTests(unittest.TestCase):
                 self.scenario.setUp()
             self.scenario._call.assert_not_called()
             self.scenario._upload.assert_not_called()
+
+    def test_sysmon_and_fast_worker_exit_switches_validate_and_forward_independently(self):
+        for name, flag in (('cov_sysmon', 'CovSysmon'), ('xdist_fast_worker_exit', 'XdistFastWorkerExit')):
+            for value in ('off', 'on'):
+                self.values['fast_api', name] = value
+                self.scenario._call.reset_mock()
+                self.scenario.setUp()
+                self.scenario.runTest()
+                self.assertTrue(all(f'-{flag} {value}' in command for command in self.commands('fast_api_run.ps1')))
+            for value in ('', 'ON', 'invalid', 'off -OtherOption'):
+                self.values['fast_api', name] = value
+                self.scenario._call.reset_mock()
+                self.scenario._upload.reset_mock()
+                with self.assertRaisesRegex(ValueError, name):
+                    self.scenario.setUp()
+                self.scenario._call.assert_not_called()
+                self.scenario._upload.assert_not_called()
+            self.values['fast_api', name] = 'on'
 
     def test_python_pins_and_venv_guard_reject_old_interpreter(self):
         resources = Path(__file__).parents[1] / 'fast_api_resources'

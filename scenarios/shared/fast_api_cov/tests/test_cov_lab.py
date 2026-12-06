@@ -431,6 +431,188 @@ print("SQLITE_HANDLES_PASS")
                     lab.prepare(overlay)
         self.assertTrue(all(hashlib.sha256(path.read_bytes()).hexdigest() == digest for path, digest in self.before.items()))
 
+    def test_sysmon_lifecycle_fallbacks_and_worker_exit_order(self):
+        options = dict(cov_sysmon="on", xdist_fast_worker_exit="on", xdist_no_dup_cov="on", xdist_early_exit="on")
+        overlay = self.make_overlay("combined", "lifecycle", isolated_cli=True, **options)
+        shutil.copyfile(ROOT / "tests" / "sysmon_subject.py", self.root / "subject.py")
+        for fixture in ("sysmon_fixture.py", "worker_exit_fixture.py"):
+            result = subprocess.run([sys.executable, "-B", ROOT / "tests" / fixture, "-v"],
+                                    cwd=self.root, env={**os.environ, "PYTHONPATH": str(overlay) + os.pathsep + str(self.root)},
+                                    capture_output=True, text=True, timeout=45)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn("skipped", result.stderr)
+
+    def test_sysmon_resumed_frames_and_generator_contexts_match_ctracer(self):
+        shutil.copyfile(ROOT / "tests" / "sysmon_subject.py", self.root / "subject.py")
+        script = r'''
+import coverage, json, subject
+cov = coverage.Coverage(config_file=False, source=["subject"], data_file=None)
+cov.start()
+try:
+    cov.switch_context("paused-frame")
+    subject.pause_inside(cov._collector.pause, cov._collector.resume)
+    for name in ("generate", "single_generate"):
+        generator = getattr(subject, name)()
+        cov.switch_context(name + "-first")
+        next(generator)
+        cov.switch_context(name + "-second")
+        next(generator)
+        cov.switch_context(name + "-last")
+        list(generator)
+    generator = subject.generate()
+    cov.switch_context("suspended-first")
+    next(generator)
+    cov._collector.pause()
+    cov._collector.resume()
+    cov.switch_context("suspended-second")
+    next(generator)
+finally:
+    cov.stop()
+data = cov.get_data()
+print(json.dumps(sorted((context, line) for file in data.measured_files()
+                        for line, contexts in data.contexts_by_lineno(file).items() for context in contexts)))
+'''
+        baseline = None
+        for enabled in ("off", "on"):
+            overlay = self.make_overlay("combined", "resumed-" + enabled, cov_sysmon=enabled)
+            result = subprocess.run([sys.executable, "-B", "-c", script],
+                                    env={**os.environ, "PYTHONPATH": str(overlay) + os.pathsep + str(self.root)},
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            snapshot = json.loads(result.stdout)
+            baseline = snapshot if baseline is None else baseline
+            self.assertEqual(snapshot, baseline)
+
+    def test_pytest_cov_lifecycle_patch_combinations_compose_in_both_orders(self):
+        for early, no_dup, reverse in itertools.product(("off", "on"), ("off", "on"), (False, True)):
+            root = self.root / f"cov-plugin-{early}-{no_dup}-{reverse}"
+            root.mkdir()
+            shutil.copytree(self.source_packages[0], root / "pytest_cov", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+            target = root / "pytest_cov" / "plugin.py"
+            patches = (["pytest-cov-no-dup-worker.patch"] if no_dup == "on" else []) + (["pytest-cov-early-exit.patch"] if early == "on" else [])
+            for name in reversed(patches) if reverse else patches:
+                lab.apply_delta(shutil.which("git"), root, target, name, 1)
+            lab.check_source(target, lab.PLUGIN_SHA256[lab.xdist_session_variant(early, no_dup)])
+
+    def test_sysmon_attestation_rejects_stopped_tracer_and_modified_sources(self):
+        options = dict(cov_sysmon="on", xdist_fast_worker_exit="on", xdist_no_dup_cov="on", xdist_early_exit="on")
+        overlay = self.make_overlay("combined", "sysmon-identity", **options)
+        (self.root / "subject.py").write_text("value = 42\n")
+        env = {**os.environ, "PYTHONPATH": str(overlay)}
+        env.pop("PYTEST_CURRENT_TEST", None)
+        for worker in (False, True):
+            script = ("import coverage, hobl_cov_lab\nfrom pathlib import Path\nfrom types import SimpleNamespace\n"
+                      "cov = coverage.Coverage(config_file=False, source=['subject']); cov.start(); cov.stop()\n"
+                      "plugin = SimpleNamespace(cov_controller=SimpleNamespace(cov=cov))\n"
+                      "config = SimpleNamespace(rootpath=Path.cwd(), pluginmanager=SimpleNamespace(getplugin=lambda name: plugin))\n"
+                      + ("config.workerinput = {'workerid':'gw0'}\n" if worker else "")
+                      + "hobl_cov_lab.pytest_sessionstart(SimpleNamespace(config=config))\n")
+            result = subprocess.run([sys.executable, "-B", "-c", script], env=env, capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Expected active SysMonitor", result.stderr)
+        for name in ("coverage/core.py", "coverage/sysmon.py", "pytest_cov/plugin.py", "xdist/remote.py"):
+            path = overlay / name
+            original = path.read_bytes()
+            path.write_bytes(original + b"\n# modified\n")
+            try:
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    lab.identity(overlay, **options)
+            finally:
+                path.write_bytes(original)
+        for name in ("cov_sysmon", "xdist_fast_worker_exit"):
+            with self.assertRaisesRegex(ValueError, "Invalid"):
+                lab.prepare(self.root / "combined", **{name: "invalid"})
+
+    def test_sysmon_exact_context_parity_and_worker_shutdown_matrix(self):
+        shutil.copyfile(ROOT / "tests" / "sysmon_subject.py", self.root / "subject.py")
+        (self.root / "tests" / "test_telemetry").mkdir(parents=True)
+        (self.root / "tests" / "__init__.py").touch()
+        (self.root / "tests" / "test_telemetry" / "__init__.py").touch()
+        (self.root / "tests" / "test_telemetry" / "_subprocess.py").write_text(
+            "import os, coverage\nfrom subject import exercise, child_only\n"
+            "assert coverage.Coverage.current()._collector.tracer_name() == os.environ['EXPECTED_TRACER']\n"
+            "exercise()\nassert child_only() == 'telemetry'\nos._exit(0)\n", encoding="utf-8")
+        (self.root / "conftest.py").write_text(
+            "import atexit, os\nfrom pathlib import Path\n"
+            "def pytest_configure(config):\n"
+            "    if hasattr(config, 'workerinput'):\n"
+            "        path = Path('exit-' + config.workerinput['workerid'])\n"
+            "        atexit.register(path.write_text, 'handlers-ran')\n"
+            "        native = __import__(os.name)\n"
+            "        original_exit = native._exit\n"
+            "        def record_exit(code):\n"
+            "            assert path.read_text() == 'handlers-ran'\n"
+            "            Path('raw-' + config.workerinput['workerid']).write_text(str(code))\n"
+            "            original_exit(code)\n"
+            "        native._exit = record_exit\n", encoding="utf-8")
+        (self.root / "test_subject.py").write_text(
+            "import asyncio, os, subprocess, sys, coverage, pytest\n"
+            "import subject\n"
+            "from coverage.collector import Collector\n"
+            "@pytest.mark.parametrize('repeat', range(4))\n"
+            "def test_context(repeat):\n"
+            "    expected = os.environ['EXPECTED_TRACER']\n"
+            "    assert coverage.Coverage.current()._collector.tracer_name() == expected\n"
+            "    if os.environ.get('PYTEST_XDIST_WORKER'):\n"
+            "        assert len(Collector._collectors) == (1 if os.environ['NO_DUP'] == 'on' else 3)\n"
+            "    subject.exercise()\n"
+            "    assert asyncio.run(subject.coroutine()) == 4\n"
+            "def test_telemetry():\n"
+            "    subprocess.run([sys.executable, '-m', 'tests.test_telemetry._subprocess'], check=True)\n", encoding="utf-8")
+        (self.root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+        (self.root / ".coveragerc").write_text(
+            "[run]\ncore = ctrace\nsource = subject\npatch =\n    subprocess\n    _exit\n", encoding="utf-8")
+        baseline = None
+        cases = [("0", "off", "on", "on", "on"), ("0", "on", "on", "on", "on"),
+                 ("2", "on", "on", "on", "on"), ("2", "off", "on", "on", "on"),
+                 ("2", "on", "off", "on", "on"), ("2", "on", "on", "off", "on"),
+                 ("2", "on", "on", "on", "off"), ("2", "on", "on", "off", "off")]
+        for workers, sysmon, fast_exit, early, no_dup in cases:
+            options = dict(cov_sysmon=sysmon, xdist_fast_worker_exit=fast_exit, xdist_early_exit=early,
+                           xdist_no_dup_cov=no_dup, xdist_parallel_start="on", cov_numbits="on",
+                           cov_sqlite_keepopen="on", cov_buffered_lines="on")
+            label = "-".join((workers, sysmon, fast_exit, early, no_dup))
+            overlay = self.make_overlay("combined", "ctx-" + label, isolated_cli=True, **options)
+            tracer = "SysMonitor" if sysmon == "on" else "CTracer"
+            env = {**os.environ, "PYTHONPATH": str(overlay) + os.pathsep + str(self.root),
+                   "PYTEST_PLUGINS": "hobl_cov_lab", "PYTHONDONTWRITEBYTECODE": "1",
+                   "EXPECTED_TRACER": tracer, "NO_DUP": no_dup}
+            env.pop("PYTEST_CURRENT_TEST", None)
+            for path in self.root.glob("exit-gw*"):
+                path.unlink()
+            for path in self.root.glob("raw-gw*"):
+                path.unlink()
+            result = subprocess.run([sys.executable, "-m", "pytest", "-n", workers, "--dist",
+                                     "no" if workers == "0" else "loadgroup", "--cov", "--cov-context=test",
+                                     "--cov-report=term", "test_subject.py"],
+                                    cwd=self.root, env=env, capture_output=True, text=True, timeout=90)
+            self.assertEqual(result.returncode, 0, label + "\n" + result.stdout + result.stderr)
+            self.assertIn("5 passed", result.stdout)
+            self.assertNotRegex(result.stdout + result.stderr, "SQLITE_CANTOPEN|DataError|INTERNALERROR")
+            from coverage import CoverageData
+            data = CoverageData(basename=str(self.root / ".coverage"))
+            data.read()
+            snapshot = sorted((Path(file).name, context, line)
+                              for file in data.measured_files() for line, contexts in data.contexts_by_lineno(file).items()
+                              for context in contexts)
+            data.close(force=True)
+            baseline = snapshot if baseline is None else baseline
+            self.assertEqual(snapshot, baseline, label)
+            self.assertEqual(sorted(p.name for p in self.root.glob("exit-gw*")), [f"exit-gw{i}" for i in range(int(workers))])
+            self.assertEqual(sorted(p.name for p in self.root.glob("raw-gw*")),
+                             [f"raw-gw{i}" for i in range(int(workers))] if fast_exit == "on" else [])
+            metrics = self.root / "metrics.csv"
+            metrics.write_text("scenario_runtime,3\nbuild_time,1\ntest_time,2\n", encoding="utf-8")
+            receipt = self.root / "receipt.json"
+            lab.finalize(overlay, metrics, self.root / "trials.jsonl", receipt, workers, 1, 0, **options)
+            saved = json.loads(receipt.read_text())
+            self.assertEqual(saved["tracer_class"], tracer)
+            self.assertEqual(saved["xdist_fast_worker_exit"], fast_exit)
+            self.assertEqual(saved["pytest_cov_plugin_variant"], lab.xdist_session_variant(early, no_dup))
+            for relative, key in (("coverage/core.py", "core_sha256"), ("coverage/sysmon.py", "sysmon_sha256"),
+                                  ("xdist/remote.py", "xdist_remote_sha256")):
+                self.assertEqual(saved[key], hashlib.sha256((overlay / relative).read_bytes()).hexdigest())
+
     def test_fail_closed_on_unexpected_source_or_checkout(self):
         source = self.root / "source.py"
         source.write_bytes(b"line\r\n")
@@ -616,7 +798,9 @@ print("SQLITE_HANDLES_PASS")
         resources.mkdir()
         for name in ("hobl_cov_lab.py", "report-reuse.patch", "coverage-bitmap.patch",
                      "coverage-numbits.patch", "coverage-sqlite-keepopen.patch", "coverage-buffered-lines.patch",
-                     "xdist-parallel-start.patch", "xdist-early-exit.patch", "xdist-no-dup-cov.patch"):
+                     "xdist-parallel-start.patch", "xdist-early-exit.patch", "xdist-no-dup-cov.patch",
+                     "pytest-cov-no-dup-worker.patch", "pytest-cov-early-exit.patch",
+                     "coverage-sysmon-ctx.patch", "xdist-fast-worker-exit.patch"):
             shutil.copyfile(ROOT / name, resources / name)
         baseline = None
         git = shutil.which("git")
@@ -804,8 +988,7 @@ print("SQLITE_HANDLES_PASS")
             "def check_collectors():\n"
             "    nodup = os.environ['NO_DUP'] == 'on'\n"
             "    assert hasattr(coverage.process_startup, 'coverage') is not nodup\n"
-            # pytest-cov 7.1.0 starts Central before DistWorker; only the .pth tracer is suppressed.
-            "    assert len(Collector._collectors) == (2 if nodup else 3)\n"
+            "    assert len(Collector._collectors) == (1 if nodup else 3)\n"
             "def test_main():\n"
             "    async def work(): return answer(1)\n"
             "    assert asyncio.run(work()) == 41\n"
@@ -836,7 +1019,7 @@ print("SQLITE_HANDLES_PASS")
                 options = dict(cov_winabs="on", realpath_variant="exact", proactor_wakeup="iocp",
                                cov_numbits="on", cov_sqlite_keepopen="on", xdist_parallel_start="on",
                                xdist_early_exit="on", cov_buffered_lines="on", xdist_no_dup_cov=no_dup, win_nt_finalpath="on",
-                               protobuf_upb=protobuf)
+                               protobuf_upb=protobuf, cov_sysmon="on", xdist_fast_worker_exit="on")
             overlay = self.make_overlay("combined" if optimized else "stock", f"full-stack-{optimized}-{no_dup}-{protobuf}",
                                         isolated_cli=True, protobuf_cache=self.root / "upb-cache", **options)
             env = {**os.environ, "PYTHONPATH": str(overlay) + os.pathsep + str(self.root),

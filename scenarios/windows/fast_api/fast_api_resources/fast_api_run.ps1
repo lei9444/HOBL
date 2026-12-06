@@ -22,7 +22,9 @@ param(
     [ValidateSet('off', 'on')][string]$WinNtFinalpath = "on",
     [ValidateSet('off', 'on')][string]$ProtobufUpb = "on",
     [ValidateRange(1, 2147483647)][int]$LoopNum = 1,
-    [ValidateSet('3.12.10', '3.13.17')][string]$PythonVersion = "3.13.17"
+    [ValidateSet('3.12.10', '3.13.17')][string]$PythonVersion = "3.13.17",
+    [ValidateSet('off', 'on')][string]$CovSysmon = "on",
+    [ValidateSet('off', 'on')][string]$XdistFastWorkerExit = "on"
 )
 # Require PowerShell > 7
 $required = [version]"7.0"
@@ -405,6 +407,7 @@ try {
         --cov-buffered-lines $CovBufferedLines.ToLowerInvariant() `
         --xdist-no-dup-cov $XdistNoDupCov.ToLowerInvariant() `
         --win-nt-finalpath $WinNtFinalpath.ToLowerInvariant() `
+        --cov-sysmon $CovSysmon.ToLowerInvariant() --xdist-fast-worker-exit $XdistFastWorkerExit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb --protobuf-cache $protobufCache --protobuf-index-url $env:PIP_INDEX_URL 2>&1 | log
     if ($LASTEXITCODE -ne 0) { throw " ERROR - Could not prepare coverage variant '$CovVariant'; refusing to run." }
     "Building FastAPI..." | log
@@ -490,6 +493,7 @@ test_time,$testTime
         --cov-buffered-lines $CovBufferedLines.ToLowerInvariant() `
         --xdist-no-dup-cov $XdistNoDupCov.ToLowerInvariant() `
         --win-nt-finalpath $WinNtFinalpath.ToLowerInvariant() `
+        --cov-sysmon $CovSysmon.ToLowerInvariant() --xdist-fast-worker-exit $XdistFastWorkerExit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb `
         --trials (Join-Path $latestLogDir "fast_api_cov_trials.jsonl") `
         --receipt (Join-Path $LOG_DIR "fast_api_cov_receipt.json") --workers $Workers --loop $LoopNum --exit-code $testExitCode 2>&1 | log

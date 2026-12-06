@@ -277,7 +277,8 @@ For an entirely stock comparison also set `fast_api:cov_variant=stock`,
 `fast_api:proactor_wakeup=off`, and both path switches to `off`.
 Also disable `cov_numbits`, `cov_sqlite_keepopen`, `xdist_parallel_start`, and
 `xdist_early_exit` using the comparison block below, and set `cov_buffered_lines=off`
-and `xdist_no_dup_cov=off`, `win_nt_finalpath=off`, `protobuf_upb=off`.
+and `xdist_no_dup_cov=off`, `win_nt_finalpath=off`, `protobuf_upb=off`,
+`cov_sysmon=off`, `xdist_fast_worker_exit=off`.
 `realpath_variant=stock` loads verified original
 code rather than disabling the activation mechanism; use stock versus exact
 to isolate the code change from its receipt overhead.
@@ -375,18 +376,20 @@ into the private overlay when either xdist experiment is enabled and attests the
 
 ### Windows overlapped xdist teardown
 
-`fast_api:xdist_early_exit=on` (default) sends nonblocking exit requests to
-direct gateways at the start of sessionfinish, overlaps worker exit with
-reporting, then joins/reaps all gateways in `finally`, including gateways
-already unregistered from the group. The patch is pure xdist and has no
-pytest-cov dependency. It also cleans up if another sessionfinish hook fails.
+`fast_api:xdist_early_exit=on` (default) now signals direct gateways immediately
+after pytest-cov finishes combining shards, before its coverage report. The
+original sessionfinish-only signal happened after reporting and did not overlap
+that work. The idempotent sessionfinish hook remains as a fallback and
+joins/reaps all gateways in `finally`, including already-unregistered gateways
+and failures in another sessionfinish hook.
 `xdist_early_exit=off` keeps the original teardown. Both startup/teardown
 switches work independently; all four `workermanage.py` combinations and
-stock/patched `dsession.py` have verified source hashes. Trials add
+stock/patched `dsession.py` and the four pytest-cov plugin combinations have
+verified source hashes. Trials add
 `xdist_early_exit`, `xdist_dsession_variant`, `xdist_dsession_sha256`, and
-`xdist_dsession_path`. With all three xdist switches off, the installed xdist is
+`xdist_dsession_path`. With all four xdist switches off, the installed xdist is
 used; enabling any switch copies xdist into the private overlay. Mac helper
-defaults all three switches off.
+CLI defaults remain off, while both scenario runners default them on.
 
 For four-step Windows A/B comparisons, keep the earlier coverage/path/IOCP,
 buffered-lines, drive, loops, worker count and tracing settings fixed, and change only these:
@@ -444,9 +447,11 @@ collection and re-enables coverage for telemetry subprocesses. External
 `coverage run -m pytest` without an active pytest-cov controller is unchanged.
 Import-time coverage before pytest-cov takes ownership is deliberately excluded;
 the test workload, per-test contexts and telemetry child coverage are preserved.
-With pinned pytest-cov 7.1.0, the native fixture has three worker collectors off
-and two on: pytest-cov also starts Central before DistWorker. This switch removes
-only the `.pth` collector, not either pytest-cov-owned collector.
+This switch also fixes pytest-cov 7.1.0's premature Central/DistMaster startup in
+workers: initialization is deferred until workerinput exists, then DistWorker
+starts once. The native fixture has three worker collectors off and one on.
+This removes the throwaway collector's concurrent coverage-file erase as well
+as the `.pth` tracer; telemetry subprocess coverage remains enabled.
 
 Keep every other setting fixed and compare:
 
@@ -549,6 +554,47 @@ are unchanged; no re-prep is needed for this experiment. Compare full FastAPI
 wall time on the DUT, separating cold setup from repeated measured loops.
 Local native builds and worker/telemetry coverage parity are not a Lab speedup
 measurement.
+
+### Context-aware monitoring and acknowledged worker exit
+
+Both platforms default `cov_sysmon=on` and `xdist_fast_worker_exit=on`; change
+only one switch at a time for A/B, using `fast_api:` or `mac_fast_api:`:
+
+```text
+fast_api:cov_sysmon=off
+fast_api:cov_sysmon=on
+fast_api:xdist_fast_worker_exit=off
+fast_api:xdist_fast_worker_exit=on
+```
+
+The private coverage 7.17.2 patch selects SysMonitor for line coverage, including
+the release's explicit `core=ctrace`, and supports pytest-cov's external
+`switch_context()` calls. Each context re-arms only dirty code objects, never a
+global `restart_events()`. Single-line functions/lambdas use PY_START to avoid
+Python 3.13's RESUME/LINE re-arming quirk. Stop flushes preserve activity; resume
+restores only interrupted frames/resumable code while clearing other code caches.
+Branch coverage, automatic `dynamic_context=test_function`, plugins and
+greenlet/eventlet/gevent retain CTracer; timid mode retains PyTracer. FastAPI's
+line-mode controller and workers attest an active SysMonitor on / CTracer off.
+Receipts include `cov_sysmon`, `core_sha256`, `sysmon_sha256`, `tracer_class`.
+
+Fast worker exit waits for the controller's closed channel, runs Python atexit
+callbacks and flushes stdout/stderr, then calls native `nt._exit` / `posix._exit`.
+It never invokes coverage's wrapped `os._exit`, which could save shards after
+combine. An acknowledgment failure warns and uses normal finalization;
+callback/flush failures propagate without reporting raw success. Missing native
+exit also warns and keeps normal finalization. Only worker interpreter
+finalization (including remaining module destructors) is skipped, not pytest
+teardown or exit callbacks; `off` restores ordinary Py_FinalizeEx behavior.
+Receipts attest `xdist_fast_worker_exit`, `xdist_remote_path`,
+`xdist_remote_sha256`, and `pytest_cov_plugin_variant/path/sha256`.
+
+Prep versions stay Windows 13 / Mac 11; cached prep uploads the new patch files
+individually. Python selection, complete test workload, coverage contexts,
+timing boundaries and CSV keys are unchanged. Deterministic context/line parity
+and shutdown regressions run on both supported Windows ARM64 interpreters;
+native Mac and full Lab performance remain for the DUT run, not inferred from
+these correctness fixtures.
 
 ## Notes
 

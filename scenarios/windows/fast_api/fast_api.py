@@ -41,6 +41,8 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'xdist_no_dup_cov', 'on', desc="Avoid duplicate startup coverage in pytest-cov xdist workers.", valOptions=['off', 'on'])
     Params.setDefault(module, 'win_nt_finalpath', 'on', desc="Use live NT-volume final paths with DOS fallback.", valOptions=['off', 'on'])
     Params.setDefault(module, 'protobuf_upb', 'on', desc="Build and stage native Windows ARM64 protobuf upb extension from approved feed.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'cov_sysmon', 'on', desc="Use context-aware sys.monitoring line coverage.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'xdist_fast_worker_exit', 'on', desc="Skip worker interpreter finalization after acknowledged shutdown and exit handlers.", valOptions=['off', 'on'])
 
 
     def setUp(self):
@@ -92,6 +94,12 @@ class FastApi(core.app_scenario.Scenario):
         self.protobuf_upb = Params.get(self.module, 'protobuf_upb')
         if self.protobuf_upb not in ('off', 'on'):
             raise ValueError(f"{self.module}:protobuf_upb must be 'off' or 'on'.")
+        self.cov_sysmon = Params.get(self.module, 'cov_sysmon')
+        if self.cov_sysmon not in ('off', 'on'):
+            raise ValueError(f"{self.module}:cov_sysmon must be 'off' or 'on'.")
+        self.xdist_fast_worker_exit = Params.get(self.module, 'xdist_fast_worker_exit')
+        if self.xdist_fast_worker_exit not in ('off', 'on'):
+            raise ValueError(f"{self.module}:xdist_fast_worker_exit must be 'off' or 'on'.")
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -165,7 +173,9 @@ class FastApi(core.app_scenario.Scenario):
                      "coverage-winabs.patch", "ntpath-312-realpath.patch", "ntpath-313-realpath.patch", "hobl_realpath_lab.py",
                      "proactor-312-iocp-wakeup.patch", "proactor-313-iocp-wakeup.patch", "hobl_proactor_lab.py", "coverage-numbits.patch",
                      "coverage-sqlite-keepopen.patch", "xdist-parallel-start.patch", "xdist-early-exit.patch",
-                     "coverage-buffered-lines.patch", "xdist-no-dup-cov.patch", "hobl_finalpath_lab.py", "hobl_protobuf_upb.py"):
+                     "coverage-buffered-lines.patch", "xdist-no-dup-cov.patch", "hobl_finalpath_lab.py", "hobl_protobuf_upb.py",
+                     "coverage-sysmon-ctx.patch", "xdist-fast-worker-exit.patch",
+                     "pytest-cov-no-dup-worker.patch", "pytest-cov-early-exit.patch"):
             self._upload(os.path.join("scenarios", "shared", "fast_api_cov", name), self.target, check_modified=False)
 
         if needs_prep:
@@ -231,6 +241,7 @@ class FastApi(core.app_scenario.Scenario):
                             f' -WinNtFinalpath {self.win_nt_finalpath}'
                             f' -ProtobufUpb {self.protobuf_upb}'
                             f' -PythonVersion {self.python_version}'
+                            f' -CovSysmon {self.cov_sysmon} -XdistFastWorkerExit {self.xdist_fast_worker_exit}'
                             f'{self.drive_arg}{trace_arg}'], timeout=3600)
             except Exception:
                 try:

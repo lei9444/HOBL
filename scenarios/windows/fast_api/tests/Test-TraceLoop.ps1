@@ -146,7 +146,9 @@ if ($Case) {
                 $args[[array]::IndexOf($args, '--cov-buffered-lines') + 1] -ne $CovBufferedLines -or
                 $args[[array]::IndexOf($args, '--xdist-no-dup-cov') + 1] -ne $XdistNoDupCov -or
                 $args[[array]::IndexOf($args, '--win-nt-finalpath') + 1] -ne $WinNtFinalpath -or
-                $args[[array]::IndexOf($args, '--protobuf-upb') + 1] -ne $(if ($logSuffix -eq 'ARM64') { $ProtobufUpb } else { 'off' })) {
+                $args[[array]::IndexOf($args, '--protobuf-upb') + 1] -ne $(if ($logSuffix -eq 'ARM64') { $ProtobufUpb } else { 'off' }) -or
+                $args[[array]::IndexOf($args, '--cov-sysmon') + 1] -ne $CovSysmon -or
+                $args[[array]::IndexOf($args, '--xdist-fast-worker-exit') + 1] -ne $XdistFastWorkerExit) {
                 throw 'Path variant options not passed to overlay preparation/finalization.'
             }
             if ($args[3] -eq 'prepare') {
@@ -248,6 +250,8 @@ if ($Case) {
     $CovBufferedLines = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $XdistNoDupCov = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $WinNtFinalpath = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    $CovSysmon = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    $XdistFastWorkerExit = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $ProtobufUpb = if ($Case -eq 'SelectedSerial') { 'off' } else { 'on' }
     $logSuffix = if ($Case -eq 'Default') { 'x64' } else { 'ARM64' }
     $env:PIP_INDEX_URL = 'https://packagefeedproxy.microsoft.io/pypi/simple'
@@ -358,11 +362,15 @@ $bindFinalpath = [scriptblock]::Create($runnerParameters + "`n`$WinNtFinalpath")
 Assert ((& $bindFinalpath) -eq 'on' -and (& $bindFinalpath -WinNtFinalpath off) -eq 'off') 'NT final-path defaults/override changed.'
 $bindProtobuf = [scriptblock]::Create($runnerParameters + "`n`$ProtobufUpb")
 Assert ((& $bindProtobuf) -eq 'on' -and (& $bindProtobuf -ProtobufUpb off) -eq 'off') 'Protobuf upb defaults/override changed.'
+$bindSysmon = [scriptblock]::Create($runnerParameters + "`n`$CovSysmon")
+Assert ((& $bindSysmon) -eq 'on' -and (& $bindSysmon -CovSysmon off) -eq 'off') 'Sysmon defaults/override changed.'
+$bindFastExit = [scriptblock]::Create($runnerParameters + "`n`$XdistFastWorkerExit")
+Assert ((& $bindFastExit) -eq 'on' -and (& $bindFastExit -XdistFastWorkerExit off) -eq 'off') 'Fast worker exit defaults/override changed.'
 foreach ($options in @(@{CovWinabs='off'; RealpathVariant='stock'}, @{CovWinabs='on'; RealpathVariant='off'})) {
     $bound = & $bindRunner @options
     Assert ($bound.CovWinabs -eq $options.CovWinabs -and $bound.RealpathVariant -eq $options.RealpathVariant) 'Path overrides not bound.'
 }
-foreach ($options in @(@{CovWinabs='invalid'}, @{RealpathVariant='invalid'}, @{ProactorWakeup='invalid'}, @{CovNumbits='invalid'}, @{CovSqliteKeepopen='invalid'}, @{XdistParallelStart='invalid'}, @{XdistEarlyExit='invalid'}, @{CovBufferedLines='invalid'}, @{XdistNoDupCov='invalid'}, @{WinNtFinalpath='invalid'}, @{ProtobufUpb='invalid'})) {
+foreach ($options in @(@{CovWinabs='invalid'}, @{RealpathVariant='invalid'}, @{ProactorWakeup='invalid'}, @{CovNumbits='invalid'}, @{CovSqliteKeepopen='invalid'}, @{XdistParallelStart='invalid'}, @{XdistEarlyExit='invalid'}, @{CovBufferedLines='invalid'}, @{XdistNoDupCov='invalid'}, @{WinNtFinalpath='invalid'}, @{ProtobufUpb='invalid'}, @{CovSysmon='invalid'}, @{XdistFastWorkerExit='invalid'})) {
     $rejected = $false
     try { & $bindRunner @options | Out-Null } catch { $rejected = $true }
     Assert $rejected 'Invalid path variant accepted by runner.'
