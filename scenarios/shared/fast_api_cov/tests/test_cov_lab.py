@@ -569,6 +569,79 @@ print("SQLITE_HANDLES_PASS")
                 with self.assertRaisesRegex(ValueError, "Windows"):
                     helper.check_runtime()
 
+    def test_cross_platform_flags_with_darwin_prepare_finalize_and_real_subprocess_coverage(self):
+        (self.root / "subject.py").write_text(
+            "def answer(value):\n    if value == 3:\n        return 43\n    return 40 + value\n", encoding="utf-8")
+        (self.root / "telemetry.py").write_text(
+            "import os, coverage\nfrom coverage.collector import Collector\n"
+            "assert os.environ.get('COVERAGE_PROCESS_CONFIG')\n"
+            "assert len(Collector._collectors) == 1\n"
+            "from subject import answer\nassert answer(3) == 43\nos._exit(0)\n", encoding="utf-8")
+        (self.root / "test_subject.py").write_text(
+            "import os, sys, subprocess, coverage\nfrom subject import answer\n"
+            "def test_one():\n"
+            "    assert hasattr(coverage.process_startup, 'coverage') == (os.environ['NO_DUP'] == 'off')\n"
+            "    assert answer(1) == 41\n"
+            "def test_two(): assert answer(2) == 42\n"
+            "def test_child(): subprocess.run([sys.executable, '-m', 'telemetry'], check=True)\n", encoding="utf-8")
+        (self.root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+        (self.root / ".coveragerc").write_text(
+            "[run]\nsource = subject\npatch =\n    subprocess\n    _exit\n", encoding="utf-8")
+        resources = self.root / "resources"
+        resources.mkdir()
+        for name in ("hobl_cov_lab.py", "report-reuse.patch", "coverage-bitmap.patch",
+                     "coverage-numbits.patch", "coverage-sqlite-keepopen.patch", "coverage-buffered-lines.patch",
+                     "xdist-parallel-start.patch", "xdist-early-exit.patch", "xdist-no-dup-cov.patch"):
+            shutil.copyfile(ROOT / name, resources / name)
+        baseline = None
+        git = shutil.which("git")
+        for enabled in ("off", "on"):
+            cross_platform = dict.fromkeys(("cov_numbits", "cov_sqlite_keepopen", "xdist_parallel_start",
+                                           "xdist_early_exit", "cov_buffered_lines", "xdist_no_dup_cov"), enabled)
+            windows_only = dict.fromkeys(("cov_winabs", "realpath_variant", "proactor_wakeup", "win_nt_finalpath"), "off")
+            options = dict(cross_platform, **windows_only)
+            with patch.object(lab.sys, "platform", "darwin"), patch.object(lab.shutil, "which", return_value=git), \
+                    patch.object(lab, "__file__", str(resources / "hobl_cov_lab.py")), \
+                    patch.object(lab, "load_helper", side_effect=AssertionError("Windows helper loaded on macOS")):
+                overlay = self.make_overlay("combined" if enabled == "on" else "stock",
+                                            "darwin-" + enabled, **options)
+            self.assertFalse((overlay / "sitecustomize.py").exists())
+            self.assertFalse((overlay / "realpath").exists())
+            self.assertFalse((overlay / "proactor").exists())
+            self.assertEqual(list(overlay.rglob("*_lab.py")), [overlay / "hobl_cov_lab.py"])
+            env = {**os.environ, "PYTHONPATH": str(overlay) + os.pathsep + str(self.root),
+                   "PYTEST_PLUGINS": "hobl_cov_lab", "PYTHONDONTWRITEBYTECODE": "1", "NO_DUP": enabled}
+            env.pop("PYTEST_CURRENT_TEST", None)
+            result = subprocess.run([sys.executable, "-m", "pytest", "-n", "2", "--dist", "loadgroup",
+                                     "--cov", "--cov-context=test", "--cov-report=term", "test_subject.py"],
+                                    cwd=self.root, env=env, capture_output=True, text=True, timeout=90)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("3 passed", result.stdout)
+            from coverage import CoverageData
+            data = CoverageData(basename=str(self.root / ".coverage"))
+            data.read()
+            snapshot = {Path(file).name: (sorted(data.lines(file)),
+                        {line: sorted(contexts) for line, contexts in data.contexts_by_lineno(file).items()})
+                        for file in data.measured_files()}
+            data.close(force=True)
+            baseline = snapshot if baseline is None else baseline
+            self.assertEqual(snapshot, baseline)
+            self.assertEqual(snapshot["subject.py"][0], [1, 2, 3, 4], "Telemetry _exit lost its branch coverage")
+            metrics, receipt = self.root / "metrics.csv", self.root / "receipt.json"
+            metrics.write_text("scenario_runtime,3\nbuild_time,1\ntest_time,2\n", encoding="utf-8")
+            with patch.object(lab.sys, "platform", "darwin"), \
+                    patch.object(lab, "load_helper", side_effect=AssertionError("Windows helper verified on macOS")):
+                lab.finalize(overlay, metrics, self.root / "trials.jsonl", receipt, "2", 1, 0, **options)
+            saved = json.loads(receipt.read_text())
+            self.assertTrue(all(saved[key] == value for key, value in options.items()))
+            if enabled == "on":
+                self.assertEqual(saved["sqldata_variant"], "bitmap+keepopen+buffered")
+                self.assertEqual(saved["numbits_variant"], "int_or")
+                self.assertEqual(saved["collector_variant"], "buffered")
+                self.assertEqual(saved["xdist_workermanage_variant"], "parallel+early_exit")
+                self.assertEqual(saved["xdist_dsession_variant"], "early_exit+no_dup_cov")
+        self.assertTrue(all(hashlib.sha256(path.read_bytes()).hexdigest() == digest for path, digest in self.before.items()))
+
     @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
     def test_version_keyed_realpath_and_iocp_fingerprints_and_settings(self):
         import ntpath

@@ -9,21 +9,61 @@ LOOP_NUM="${2:-1}"
 TRACE_DIR=""
 TRACE_TOKEN=""
 COV_VARIANT="combined"
-case "${3:-}" in
-    "") ;;
-    stock|reuse|combined)
-        COV_VARIANT="$3"
-        TRACE_DIR="${4:-}"
-        TRACE_TOKEN="${5:-}"
-        ;;
-    /*)
-        # Legacy callers pass the trace directory before the optional variant.
-        TRACE_DIR="$3"
-        TRACE_TOKEN="${4:-}"
-        COV_VARIANT="${5:-combined}"
-        ;;
-    *) echo " ERROR - Invalid coverage variant or trace directory: $3"; exit 1 ;;
-esac
+COV_NUMBITS="on"
+COV_SQLITE_KEEPOPEN="on"
+XDIST_PARALLEL_START="on"
+XDIST_EARLY_EXIT="on"
+COV_BUFFERED_LINES="on"
+XDIST_NO_DUP_COV="on"
+if [ "$#" -gt 0 ]; then shift; fi
+if [ "$#" -gt 0 ]; then shift; fi
+POSITION=0
+LEGACY_TRACE_FIRST=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov)
+            case "${2:-}" in
+                on|off) ;;
+                *) echo " ERROR - $1 requires on or off."; exit 1 ;;
+            esac
+            case "$1" in
+                --cov-numbits) COV_NUMBITS="$2" ;;
+                --cov-sqlite-keepopen) COV_SQLITE_KEEPOPEN="$2" ;;
+                --xdist-parallel-start) XDIST_PARALLEL_START="$2" ;;
+                --xdist-early-exit) XDIST_EARLY_EXIT="$2" ;;
+                --cov-buffered-lines) COV_BUFFERED_LINES="$2" ;;
+                --xdist-no-dup-cov) XDIST_NO_DUP_COV="$2" ;;
+            esac
+            shift 2
+            ;;
+        --*) echo " ERROR - Unknown option: $1"; exit 1 ;;
+        *)
+            case "$POSITION" in
+                0)
+                    case "$1" in
+                        "") POSITION=1 ;;
+                        stock|reuse|combined) COV_VARIANT="$1"; POSITION=1 ;;
+                        /*)
+                            # Legacy callers put the trace pair before the optional variant.
+                            TRACE_DIR="$1"; POSITION=2; LEGACY_TRACE_FIRST=1
+                            ;;
+                        *) echo " ERROR - Invalid coverage variant or trace directory: $1"; exit 1 ;;
+                    esac
+                    ;;
+                1) TRACE_DIR="$1"; POSITION=2 ;;
+                2) TRACE_TOKEN="$1"; POSITION=3 ;;
+                3)
+                    if [ "$LEGACY_TRACE_FIRST" -ne 1 ]; then
+                        echo " ERROR - Unexpected argument: $1"; exit 1
+                    fi
+                    COV_VARIANT="${1:-combined}"; POSITION=4
+                    ;;
+                *) echo " ERROR - Unexpected argument: $1"; exit 1 ;;
+            esac
+            shift
+            ;;
+    esac
+done
 case "$COV_VARIANT" in
     stock|reuse|combined) ;;
     *) echo " ERROR - Invalid coverage variant: $COV_VARIANT"; exit 1 ;;
@@ -238,7 +278,10 @@ trap 'exit 143' TERM
 LAB_ROOT=$(mktemp -d "$SCRIPT_DIR/cov-lab-XXXXXXXX") || exit 1
 OVERLAY="$LAB_ROOT/$COV_VARIANT"
 COVERAGE_HELPER="$SCRIPT_DIR/hobl_cov_lab.py"
-"$VENV_PYTHON" -I -B "$COVERAGE_HELPER" prepare "$OVERLAY"
+"$VENV_PYTHON" -I -B "$COVERAGE_HELPER" prepare "$OVERLAY" \
+    --cov-numbits "$COV_NUMBITS" --cov-sqlite-keepopen "$COV_SQLITE_KEEPOPEN" \
+    --xdist-parallel-start "$XDIST_PARALLEL_START" --xdist-early-exit "$XDIST_EARLY_EXIT" \
+    --cov-buffered-lines "$COV_BUFFERED_LINES" --xdist-no-dup-cov "$XDIST_NO_DUP_COV"
 if [ $? -ne 0 ]; then
     log " ERROR - Could not prepare coverage variant $COV_VARIANT; refusing to run."
     exit 1
@@ -342,6 +385,9 @@ test_cputime,$test_cputime
 EOF
 
 "$VENV_PYTHON" -I -B "$COVERAGE_HELPER" finalize "$OVERLAY" --metrics "$METRICS_FILE" \
+    --cov-numbits "$COV_NUMBITS" --cov-sqlite-keepopen "$COV_SQLITE_KEEPOPEN" \
+    --xdist-parallel-start "$XDIST_PARALLEL_START" --xdist-early-exit "$XDIST_EARLY_EXIT" \
+    --cov-buffered-lines "$COV_BUFFERED_LINES" --xdist-no-dup-cov "$XDIST_NO_DUP_COV" \
     --trials "$ROOT_LOG_DIR/mac_fast_api_cov_trials.jsonl" --receipt "$LOG_DIR/mac_fast_api_cov_receipt.json" \
     --workers "$WORKERS" --loop "$LOOP_NUM" --exit-code "$test_status"
 receipt_status=$?

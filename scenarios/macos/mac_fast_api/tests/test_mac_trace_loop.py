@@ -23,6 +23,16 @@ from unittest.mock import Mock, patch
 
 SCENARIO = Path(__file__).resolve().parents[1]
 RESOURCES = SCENARIO / 'mac_fast_api_resources'
+CROSS_PLATFORM_SWITCHES = ('cov_numbits', 'cov_sqlite_keepopen', 'xdist_parallel_start',
+                           'xdist_early_exit', 'cov_buffered_lines', 'xdist_no_dup_cov')
+SHARED_FILES = ['hobl_cov_lab.py', 'report-reuse.patch', 'coverage-bitmap.patch',
+                'coverage-numbits.patch', 'coverage-sqlite-keepopen.patch', 'coverage-buffered-lines.patch',
+                'xdist-parallel-start.patch', 'xdist-early-exit.patch', 'xdist-no-dup-cov.patch']
+
+
+def switch_args(values=None):
+    values = values or {}
+    return [token for name in CROSS_PLATFORM_SWITCHES for token in ('--' + name.replace('_', '-'), values.get(name, 'on'))]
 
 
 def load(name, path):
@@ -61,14 +71,15 @@ class HostTests(unittest.TestCase):
         s = self.scenario
         s.setUp()
         self.assertEqual([Path(call.args[0]).name for call in s._upload.call_args_list],
-                         ['mac_fast_api_run.sh', 'hobl_cov_lab.py', 'report-reuse.patch', 'coverage-bitmap.patch'])
+                         ['mac_fast_api_run.sh'] + SHARED_FILES)
         self.assertTrue(all(not call.kwargs['check_modified'] for call in s._upload.call_args_list))
         s._check_remote_file_exists.assert_not_called()
         s.runTest()
         self.assertEqual(len(s._call.call_args_list), 5)
         for index, call in enumerate(s._call.call_args_list, 1):
             self.assertEqual(call.args[0][0], 'zsh')
-            self.assertEqual(shlex.split(call.args[0][1]), [s.target + '/mac_fast_api_run.sh', 'auto', str(index), 'combined'])
+            self.assertEqual(shlex.split(call.args[0][1]),
+                             [s.target + '/mac_fast_api_run.sh', 'auto', str(index), 'combined'] + switch_args())
         self.assertEqual(s.prep_version, '11')
         s.checkPrepStatus.assert_called_once_with(['mac_fast_api11'])
 
@@ -77,7 +88,7 @@ class HostTests(unittest.TestCase):
         s = self.scenario
         s.setUp()
         self.assertEqual([Path(call.args[0]).name for call in s._upload.call_args_list],
-                         ['mac_fast_api_run.sh', 'mac_fast_api_trace.py', 'hobl_cov_lab.py', 'report-reuse.patch', 'coverage-bitmap.patch'])
+                         ['mac_fast_api_run.sh', 'mac_fast_api_trace.py'] + SHARED_FILES)
         self.assertTrue(all(call.args[1] == s.target and not call.kwargs['check_modified']
                             for call in s._upload.call_args_list))
         s.createPrepStatusControlFile.assert_not_called()
@@ -85,9 +96,10 @@ class HostTests(unittest.TestCase):
         commands = [shlex.split(call.args[0][1]) for call in s._call.call_args_list]
         self.assertEqual(len(commands), 5)
         self.assertTrue(all(command[1] == '8' for command in commands))
-        self.assertEqual([i + 1 for i, command in enumerate(commands) if len(command) == 6], [2])
+        self.assertEqual([i + 1 for i, command in enumerate(commands) if len(command) == 18], [2])
         self.assertTrue(all(command[3] == 'combined' for command in commands))
-        self.assertEqual(commands[1][4], s.trace_dir)
+        self.assertTrue(all(command[4:16] == switch_args() for command in commands))
+        self.assertEqual(commands[1][-2], s.trace_dir)
         self.assertTrue(s.trace_dir.startswith(s.dut_data_path + '/mac_fast_api_loop_2_'))
 
     def test_invalid_or_disabled_capture_fails_before_rpc(self):
@@ -184,12 +196,15 @@ class HostTests(unittest.TestCase):
                     s._upload.reset_mock()
                     s._call.reset_mock()
                     s.setUp()
-                    for name in ('hobl_cov_lab.py', 'report-reuse.patch', 'coverage-bitmap.patch'):
+                    for name in SHARED_FILES:
                         s._upload.assert_any_call(os.path.join('scenarios', 'shared', 'fast_api_cov', name),
                                                   s.target, check_modified=False)
                     for call in s._upload.call_args_list:
                         self.assertTrue(Path(call.args[0]).is_file())
                         self.assertFalse(call.kwargs['check_modified'])
+                    uploaded_shared = [Path(call.args[0]).name for call in s._upload.call_args_list
+                                       if Path(call.args[0]).parent.name == 'fast_api_cov']
+                    self.assertEqual(uploaded_shared, SHARED_FILES, 'Unexpected Windows-only helper/patch upload')
                     s.runTest()
                     runners = [shlex.split(call.args[0][1]) for call in s._call.call_args_list
                                if 'mac_fast_api_run.sh' in call.args[0][1]]
@@ -212,10 +227,47 @@ class HostTests(unittest.TestCase):
                     command = call.args[0][1]
                     self.assertNotIn("'", command)
                     self.assertNotIn('"', command)
-                    expected = [s.target + '/mac_fast_api_run.sh', 'auto', str(loop), 'combined']
+                    expected = [s.target + '/mac_fast_api_run.sh', 'auto', str(loop), 'combined'] + switch_args()
                     if selection == '2' and loop == 2:
                         expected.extend([s.trace_dir, s.trace_token])
                     # The RPC splitter does not interpret POSIX quotes.
+                    self.assertEqual(command.split(), expected)
+
+    def test_cross_platform_switches_validate_before_remote_operations(self):
+        for name in CROSS_PLATFORM_SWITCHES:
+            self.assertEqual(self.values['mac_fast_api', name], 'on')
+            for value in ('', 'ON', 'invalid', 'off --other'):
+                with self.subTest(name=name, value=value):
+                    self.values['mac_fast_api', name] = value
+                    with self.assertRaisesRegex(ValueError, name):
+                        self.scenario.setUp()
+            self.values['mac_fast_api', name] = 'on'
+        for name in ('cov_winabs', 'realpath_variant', 'proactor_wakeup', 'win_nt_finalpath'):
+            self.assertNotIn(('mac_fast_api', name), self.values)
+        self.scenario._call.assert_not_called()
+        self.scenario._upload.assert_not_called()
+        self.scenario.checkPrepStatus.assert_not_called()
+
+    def test_each_cross_platform_switch_forwards_independently_with_and_without_trace(self):
+        s = self.scenario
+        s.dut_exec_path = '/Users/Shared/hobl_bin'
+        s.dut_data_path = '/Users/Shared/hobl_data'
+        self.values['mac_fast_api', 'workers'] = '2'
+        for selection, name in itertools.product(('0', '2'), CROSS_PLATFORM_SWITCHES):
+            with self.subTest(trace_loop=selection, switch=name):
+                values = {key: 'off' if key == name else 'on' for key in CROSS_PLATFORM_SWITCHES}
+                self.values.update({('mac_fast_api', key): value for key, value in values.items()})
+                self.values['mac_fast_api', 'trace_loop'] = selection
+                s._call.reset_mock()
+                s.setUp()
+                s.runTest()
+                for loop, call in enumerate(s._call.call_args_list, 1):
+                    command = call.args[0][1]
+                    self.assertNotIn("'", command)
+                    self.assertNotIn('"', command)
+                    expected = [s.target + '/mac_fast_api_run.sh', '2', str(loop), 'combined'] + switch_args(values)
+                    if selection == '2' and loop == 2:
+                        expected.extend([s.trace_dir, s.trace_token])
                     self.assertEqual(command.split(), expected)
 
 
@@ -540,6 +592,7 @@ exit 7
         source = (RESOURCES / 'mac_fast_api_run.sh').read_text(encoding='utf-8')
         parser = source[:source.index('ROOT_LOG_DIR=')]
         parser += """printf '%s\\n' "$WORKERS" "$LOOP_NUM" "$COV_VARIANT" "$TRACE_DIR" "$TRACE_TOKEN"\n"""
+        parser += "printf '%s\\n' " + " ".join(f'"${name.upper()}"' for name in CROSS_PLATFORM_SWITCHES) + "\n"
         accepted = [
             ([], ['auto', '1', 'combined', '', '']),
             (['auto', '1'], ['auto', '1', 'combined', '', '']),
@@ -561,7 +614,30 @@ exit 7
             ['auto', '2', '/trace/dir', 'token', 'invalid'],
             ['auto', '1', 'invalid'],
             ['auto', '2', 'relative/trace', 'token'],
+            ['auto', '2', 'combined', '/trace/dir', 'token', 'unexpected'],
+            ['auto', '2', '/trace/dir', 'token', 'stock', 'unexpected'],
+            ['auto', '2', '--unknown', 'on'],
         ]
+        accepted = [(args, expected + ['on'] * 6) for args, expected in accepted]
+        for name in CROSS_PLATFORM_SWITCHES:
+            options = switch_args({name: 'off'})
+            expected = ['2', '3', 'combined', '/trace/dir', 'token']
+            expected += ['off' if key == name else 'on' for key in CROSS_PLATFORM_SWITCHES]
+            accepted.extend([
+                (['2', '3', 'combined'] + options + ['/trace/dir', 'token'], expected),
+                (['2', '3', '/trace/dir', 'token'] + options + ['combined'], expected),
+            ])
+            flag = '--' + name.replace('_', '-')
+            rejected.extend([['auto', '1', flag], ['auto', '1', 'combined', flag, '--other']])
+            rejected.extend(['auto', '1', 'combined', flag, value] for value in ('', 'ON', 'invalid', 'on;exit 0'))
+        off_args = switch_args(dict.fromkeys(CROSS_PLATFORM_SWITCHES, 'off'))
+        accepted.extend([
+            (['auto', '1'] + off_args, ['auto', '1', 'combined', '', ''] + ['off'] * 6),
+            (['auto', '2'] + off_args + ['stock', '/trace/dir', 'token'],
+             ['auto', '2', 'stock', '/trace/dir', 'token'] + ['off'] * 6),
+            (['auto', '2', 'stock', '/trace/dir', 'token'] + off_args,
+             ['auto', '2', 'stock', '/trace/dir', 'token'] + ['off'] * 6),
+        ])
         shells = [shutil.which('bash')]
         if shutil.which('sh'):
             shells.append(shutil.which('sh'))
@@ -598,11 +674,16 @@ exit 7
             self.assertNotRegex(text, r'pyenv install[^\n]*(?:\s-f(?:\s|$)|--force)')
             self.assertNotIn('brew reinstall', text)
         text = script.read_text(encoding='utf-8')
+        self.assertTrue(text.startswith('#!/bin/sh\n'))
         self.assertIn('"$UV" build --python "$VENV_PYTHON" --no-python-downloads --no-config --default-index "$PIP_INDEX_URL" --system-certs', text)
         self.assertIn('"$VENV_PYTHON" -m pytest -n "$WORKERS" --dist "$DISTRIBUTION" --cov --cov-context=test --cov-report=term tests scripts/tests', text)
         self.assertNotIn('[[', text)
         self.assertNotIn('${BASH_', text)
         self.assertNotIn('PIPESTATUS', text)
+        self.assertNotIn('--win-nt-finalpath', text)
+        self.assertNotIn('--proactor-wakeup', text)
+        self.assertNotIn('--realpath-variant', text)
+        self.assertNotIn('--cov-winabs', text)
 
     def test_conditional_python_install_refreshes_only_missing_definitions(self):
         text = (RESOURCES / 'mac_fast_api_prep.sh').read_text(encoding='utf-8')
@@ -704,19 +785,23 @@ fixture_python() {
         shift 3
         action="$1"; shift
         echo "cov.$action" >> events.log
-        if [ "$action" = prepare ]; then
-            mkdir "$1" || return 1
-            return "${PREPARE_RC:-0}"
-        fi
+        overlay="$1"
         shift
+        : > "$action-options.log"
         while [ "$#" -gt 0 ]; do
             case "$1" in
                 --metrics) metrics="$2" ;;
                 --trials) trials="$2" ;;
                 --receipt) receipt="$2" ;;
+                --cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov)
+                    printf '%s %s\n' "$1" "$2" >> "$action-options.log" ;;
             esac
             shift 2
         done
+        if [ "$action" = prepare ]; then
+            mkdir "$overlay" || return 1
+            return "${PREPARE_RC:-0}"
+        fi
         if [ "${RECEIPT_RC:-0}" -ne 0 ]; then return "$RECEIPT_RC"; fi
         printf 'coverage_report_time_s,0.2\ncoverage_bitmap_read_time_s,0.1\n' >> "$metrics"
         printf '{"variant":"combined"}\n' >> "$trials"
@@ -744,6 +829,8 @@ fixture_time() {
             command = [bash, str(path), 'auto', '2', 'combined', 'data/mac_fast_api_loop_2_fixture', 'token']
             result = subprocess.run(command, cwd=root, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
+            for action in ('prepare', 'finalize'):
+                self.assertEqual((root / f'{action}-options.log').read_text().split(), switch_args())
             events = (root / 'events.log').read_text().splitlines()
             self.assertEqual([line.split()[0] for line in events],
                              ['cov.prepare', '--start', '--mark', 'time.begin', 'time.end', '--mark',
@@ -756,8 +843,13 @@ fixture_time() {
             self.assertFalse(list(root.glob('cov-lab-*')), 'Overlay not cleaned after capture stopped')
             original_build = (selected / 'mac_fast_api_build.log').read_text()
             for loop in (3, 4, 5):
-                result = subprocess.run([bash, str(path), 'auto', str(loop)], cwd=root, capture_output=True, text=True)
+                values = {name: 'off' if (index + loop) % 2 else 'on'
+                          for index, name in enumerate(CROSS_PLATFORM_SWITCHES)}
+                result = subprocess.run([bash, str(path), 'auto', str(loop)] + switch_args(values),
+                                        cwd=root, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
+                for action in ('prepare', 'finalize'):
+                    self.assertEqual((root / f'{action}-options.log').read_text().split(), switch_args(values))
             self.assertEqual((selected / 'mac_fast_api_build.log').read_text(), original_build)
             self.assertIn('build 5', (root / 'data' / 'mac_fast_api_build.log').read_text())
             with (root / 'data' / 'mac_result_time.trace').open(newline='') as stream:

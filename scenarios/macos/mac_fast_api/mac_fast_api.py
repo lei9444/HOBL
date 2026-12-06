@@ -28,6 +28,12 @@ class MacFastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'workers', 'auto')
     Params.setDefault(module, 'trace_loop', '0', desc="Capture detailed macOS diagnostics only during this 1-based loop's Build/Test; 0 disables detailed loop capture.")
     Params.setDefault(module, 'cov_variant', 'combined', desc="Coverage report optimization variant.", valOptions=['stock', 'reuse', 'combined'])
+    Params.setDefault(module, 'cov_numbits', 'on', desc="Coverage integer bitmap union.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'cov_sqlite_keepopen', 'on', desc="Reuse coverage SQLite connections.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'xdist_parallel_start', 'on', desc="Start direct local xdist gateways in parallel.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'xdist_early_exit', 'on', desc="Overlap xdist worker exit with session-finish reporting.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'cov_buffered_lines', 'on', desc="Buffer coverage line contexts and skip empty collector sets.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'xdist_no_dup_cov', 'on', desc="Avoid duplicate startup coverage in pytest-cov xdist workers.", valOptions=['off', 'on'])
 
     def _ensure_askpass(self):
         helper = posixpath.join(self.dut_exec_path, "get_password.sh")
@@ -61,6 +67,24 @@ class MacFastApi(core.app_scenario.Scenario):
         self.cov_variant = Params.get(self.module, 'cov_variant')
         if self.cov_variant not in ('stock', 'reuse', 'combined'):
             raise ValueError(f"{self.module}:cov_variant must be 'stock', 'reuse', or 'combined'.")
+        self.cov_numbits = Params.get(self.module, 'cov_numbits')
+        if self.cov_numbits not in ('off', 'on'):
+            raise ValueError(f"{self.module}:cov_numbits must be 'off' or 'on'.")
+        self.cov_sqlite_keepopen = Params.get(self.module, 'cov_sqlite_keepopen')
+        if self.cov_sqlite_keepopen not in ('off', 'on'):
+            raise ValueError(f"{self.module}:cov_sqlite_keepopen must be 'off' or 'on'.")
+        self.xdist_parallel_start = Params.get(self.module, 'xdist_parallel_start')
+        if self.xdist_parallel_start not in ('off', 'on'):
+            raise ValueError(f"{self.module}:xdist_parallel_start must be 'off' or 'on'.")
+        self.xdist_early_exit = Params.get(self.module, 'xdist_early_exit')
+        if self.xdist_early_exit not in ('off', 'on'):
+            raise ValueError(f"{self.module}:xdist_early_exit must be 'off' or 'on'.")
+        self.cov_buffered_lines = Params.get(self.module, 'cov_buffered_lines')
+        if self.cov_buffered_lines not in ('off', 'on'):
+            raise ValueError(f"{self.module}:cov_buffered_lines must be 'off' or 'on'.")
+        self.xdist_no_dup_cov = Params.get(self.module, 'xdist_no_dup_cov')
+        if self.xdist_no_dup_cov not in ('off', 'on'):
+            raise ValueError(f"{self.module}:xdist_no_dup_cov must be 'off' or 'on'.")
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -94,7 +118,9 @@ class MacFastApi(core.app_scenario.Scenario):
         for name in files:
             self._upload(os.path.join("scenarios", "macos", self.module, self.resources, name),
                          self.target, check_modified=False)
-        for name in ("hobl_cov_lab.py", "report-reuse.patch", "coverage-bitmap.patch"):
+        for name in ("hobl_cov_lab.py", "report-reuse.patch", "coverage-bitmap.patch",
+                     "coverage-numbits.patch", "coverage-sqlite-keepopen.patch", "coverage-buffered-lines.patch",
+                     "xdist-parallel-start.patch", "xdist-early-exit.patch", "xdist-no-dup-cov.patch"):
             self._upload(os.path.join("scenarios", "shared", "fast_api_cov", name), self.target, check_modified=False)
 
         if needs_prep:
@@ -127,6 +153,9 @@ class MacFastApi(core.app_scenario.Scenario):
         for i in range(int(self.loops)):
             logging.info(f"Running loop {i + 1}")
             args = [f"{self.target}/{self.module}_run.sh", self.workers, str(i + 1), self.cov_variant]
+            args.extend(["--cov-numbits", self.cov_numbits, "--cov-sqlite-keepopen", self.cov_sqlite_keepopen,
+                         "--xdist-parallel-start", self.xdist_parallel_start, "--xdist-early-exit", self.xdist_early_exit,
+                         "--cov-buffered-lines", self.cov_buffered_lines, "--xdist-no-dup-cov", self.xdist_no_dup_cov])
             if i + 1 == self.trace_loop:
                 args.extend([self.trace_dir, self.trace_token])
                 self.trace_pending = True
