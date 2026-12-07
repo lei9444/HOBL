@@ -1,5 +1,18 @@
 # macOS FastAPI comparisons
 
+`opt_profile` is a symmetric master dropdown: `custom` (default) preserves
+individual settings; `all` enables `cov_variant=combined` and all eight shared
+switches; `windows_only` and `stock` use `cov_variant=stock` and all eight switches
+`off` on macOS. Non-`custom` presets override valid individual selections for the
+run, without changing their saved values. `hobl.log` lists the profile and every
+effective switch.
+
+To isolate Windows-only gains, select `mac_fast_api:opt_profile=windows_only`
+and `fast_api:opt_profile=windows_only`: Mac is stock, while Windows enables only
+`cov_winabs`, `realpath_variant`, `proactor_wakeup`, `win_nt_finalpath` and
+`protobuf_upb`. Keep Python, worker count and loops fixed. No re-prep is needed;
+the host resolves existing runner arguments, with no workload/script changes.
+
 The symmetric `python_version` dropdown selects **3.13.17 (default)** or
 **3.12.10**, using `mac_fast_api:python_version=3.12.10` (Windows:
 `fast_api:python_version=3.12.10`). Prep version stays 11: 3.12.10 preserves

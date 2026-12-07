@@ -27,6 +27,7 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'loops', '5')
     Params.setDefault(module, 'workers', 'auto')
     Params.setDefault(module, 'python_version', '3.13.17', desc="Python runtime with an isolated per-version environment.", valOptions=['3.12.10', '3.13.17'])
+    Params.setDefault(module, 'opt_profile', 'custom', desc="Optimization preset; custom preserves individual switches, other presets override them.", valOptions=['custom', 'all', 'windows_only', 'stock'])
     Params.setDefault(module, 'workload_drive', '', desc="Optional DUT drive letter (e.g. E:) or 'devdrive' to require the DUT's only fixed, lettered Windows Dev Drive.")
     Params.setDefault(module, 'trace_loop', '0', desc="Capture combined ETL profiles only during this 1-based loop's Build/Test; 0 keeps whole-scenario tracing.")
     Params.setDefault(module, 'cov_variant', 'combined', desc="Coverage report optimization variant.", valOptions=['stock', 'reuse', 'combined'])
@@ -50,6 +51,9 @@ class FastApi(core.app_scenario.Scenario):
         self.platform = Params.get('global', 'platform')
         self.loops = Params.get(self.module, 'loops')
         self.workers = Params.get(self.module, 'workers')
+        self.opt_profile = Params.get(self.module, 'opt_profile')
+        if self.opt_profile not in ('custom', 'all', 'windows_only', 'stock'):
+            raise ValueError(f"{self.module}:opt_profile must be 'custom', 'all', 'windows_only', or 'stock'.")
         self.python_version = Params.get(self.module, 'python_version')
         if self.python_version not in ('3.12.10', '3.13.17'):
             raise ValueError(f"{self.module}:python_version must be '3.12.10' or '3.13.17'.")
@@ -100,6 +104,22 @@ class FastApi(core.app_scenario.Scenario):
         self.xdist_fast_worker_exit = Params.get(self.module, 'xdist_fast_worker_exit')
         if self.xdist_fast_worker_exit not in ('off', 'on'):
             raise ValueError(f"{self.module}:xdist_fast_worker_exit must be 'off' or 'on'.")
+        cross_platform = {
+            'cov_variant': 'combined', 'cov_numbits': 'on', 'cov_sqlite_keepopen': 'on',
+            'xdist_parallel_start': 'on', 'xdist_early_exit': 'on', 'cov_buffered_lines': 'on',
+            'xdist_no_dup_cov': 'on', 'cov_sysmon': 'on', 'xdist_fast_worker_exit': 'on',
+        }
+        windows_only = {
+            'cov_winabs': 'on', 'realpath_variant': 'exact', 'proactor_wakeup': 'iocp',
+            'win_nt_finalpath': 'on', 'protobuf_upb': 'on',
+        }
+        optimizations = {**cross_platform, **windows_only}
+        if self.opt_profile != 'custom':
+            for name, enabled_value in optimizations.items():
+                enabled = self.opt_profile == 'all' or (self.opt_profile == 'windows_only' and name in windows_only)
+                setattr(self, name, enabled_value if enabled else ('stock' if name == 'cov_variant' else 'off'))
+        logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,
+                     ", ".join(f"{name}={getattr(self, name)}" for name in optimizations))
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 

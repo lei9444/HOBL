@@ -76,6 +76,59 @@ class TraceLoopTests(unittest.TestCase):
     def commands(self, text):
         return [call.args[0][1] for call in self.scenario._call.call_args_list if text in call.args[0][1]]
 
+    def test_optimization_profiles_resolve_exact_values_and_log_forwarded_switches(self):
+        cross_platform = {
+            'cov_variant': 'combined', 'cov_numbits': 'on', 'cov_sqlite_keepopen': 'on',
+            'xdist_parallel_start': 'on', 'xdist_early_exit': 'on', 'cov_buffered_lines': 'on',
+            'xdist_no_dup_cov': 'on', 'cov_sysmon': 'on', 'xdist_fast_worker_exit': 'on',
+        }
+        windows_only = {'cov_winabs': 'on', 'realpath_variant': 'exact', 'proactor_wakeup': 'iocp',
+                        'win_nt_finalpath': 'on', 'protobuf_upb': 'on'}
+        all_on = {**cross_platform, **windows_only}
+        stock = {name: 'stock' if name == 'cov_variant' else 'off' for name in all_on}
+        self.assertEqual(self.values['fast_api', 'opt_profile'], 'custom')
+        self.assertEqual({name: self.values['fast_api', name] for name in all_on}, all_on)
+        overrides = {**stock, 'cov_variant': 'reuse', 'realpath_variant': 'stock'}
+        for profile in ('custom', 'all', 'windows_only', 'stock', 'custom'):
+            for individual in (all_on, overrides):
+                with self.subTest(profile=profile, individual=individual):
+                    self.values['fast_api', 'opt_profile'] = profile
+                    self.values.update({('fast_api', name): value for name, value in individual.items()})
+                    expected = {'custom': individual, 'all': all_on, 'windows_only': {**stock, **windows_only},
+                                'stock': stock}[profile]
+                    self.scenario._call.reset_mock()
+                    self.scenario.checkPrepStatus.reset_mock()
+                    with self.assertLogs(level='INFO') as captured:
+                        self.scenario.setUp()
+                    self.assertEqual({name: getattr(self.scenario, name) for name in all_on}, expected)
+                    profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
+                    logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
+                    self.assertEqual(logged, expected)
+                    self.assertEqual({name: self.values['fast_api', name] for name in all_on}, individual)
+                    self.scenario.checkPrepStatus.assert_called_once_with(['fast_api13_py3_13_17'])
+                    self.scenario.runTest()
+                    runners = self.commands('fast_api_run.ps1')
+                    self.assertEqual(len(runners), 5)
+                    for command in runners:
+                        for name, value in expected.items():
+                            flag = ''.join(part.title() for part in name.split('_'))
+                            match = re.search(rf'-{flag} (\S+)(?:\s|$)', command)
+                            self.assertIsNotNone(match, command)
+                            self.assertEqual(match[1], value)
+                        self.assertNotIn('-OptProfile', command)
+
+    def test_invalid_optimization_profile_precedes_dut_probe(self):
+        self.values['fast_api', 'workload_drive'] = 'devdrive'
+        for profile in ('', 'Custom', 'ALL', 'windows-only', 'stock -Other'):
+            with self.subTest(profile=profile):
+                self.values['fast_api', 'opt_profile'] = profile
+                with self.assertRaisesRegex(ValueError, 'opt_profile'):
+                    self.scenario.setUp()
+        self.scenario._call.assert_not_called()
+        self.scenario._upload.assert_not_called()
+        self.scenario._remote_make_dir.assert_not_called()
+        self.scenario.checkPrepStatus.assert_not_called()
+
     def test_default_whole_scenario_trace_and_five_loops_are_unchanged(self):
         s = self.scenario
         s.setUp()

@@ -852,6 +852,43 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
         self.assertTrue(all(hashlib.sha256(path.read_bytes()).hexdigest() == digest for path, digest in self.before.items()))
 
     @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
+    def test_windows_only_profile_matches_mock_darwin_stock_with_real_workers(self):
+        if sysconfig.get_platform() != "win-arm64":
+            self.skipTest("Windows-only preset includes native ARM64 protobuf")
+        cross_platform = dict.fromkeys(
+            ("cov_numbits", "cov_sqlite_keepopen", "xdist_parallel_start", "xdist_early_exit",
+             "cov_buffered_lines", "xdist_no_dup_cov", "cov_sysmon", "xdist_fast_worker_exit"), "off")
+        windows_only = dict(cov_winabs="on", realpath_variant="exact", proactor_wakeup="iocp",
+                            win_nt_finalpath="on", protobuf_upb="on")
+        stock = {**cross_platform, **dict.fromkeys(windows_only, "off")}
+        # Mock only the helper's platform; child interpreters still execute natively.
+        darwin = SimpleNamespace(**{**vars(sys), "platform": "darwin"})
+        with patch.object(lab, "sys", darwin), \
+                patch.object(lab, "load_helper", side_effect=AssertionError("Stock Mac loaded a Windows helper")):
+            mac = self.make_overlay("stock", "profile-mac-stock", **stock)
+            mac_receipt, baseline = self.small_trial(mac, workers="2", **stock)
+        self.assertEqual(mac_receipt["variant"], "stock")
+        self.assertEqual(mac_receipt["tracer_class"], "CTracer")
+        self.assertTrue(all(mac_receipt[name] == value for name, value in stock.items()))
+        self.assertFalse((mac / "xdist").exists() or (mac / "google").exists() or (mac / "sitecustomize.py").exists())
+        options = {**cross_platform, **windows_only}
+        windows = self.make_overlay("stock", "profile-windows-only", isolated_cli=True,
+                                    protobuf_cache=self.root / "upb-cache", **options)
+        receipt, snapshot = self.small_trial(windows, workers="2", **options)
+        self.assertEqual(snapshot, baseline)
+        self.assertEqual(receipt["variant"], "stock")
+        self.assertTrue(all(receipt[name] == value for name, value in options.items()))
+        self.assertEqual(receipt["tracer_class"], "CTracer")
+        self.assertEqual(receipt["report_variant"], "stock")
+        self.assertEqual(receipt["reader_variant"], "stock")
+        self.assertEqual(receipt["pytest_cov_plugin_variant"], "stock")
+        self.assertEqual(receipt["collector_variant"], "stock")
+        self.assertEqual(receipt["realpath_workers"], 2)
+        self.assertEqual(receipt["proactor_workers"], 2)
+        self.assertEqual(receipt["protobuf_upb_impl"], "upb")
+        self.assertFalse((windows / "xdist").exists())
+
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
     def test_version_keyed_realpath_and_iocp_fingerprints_and_settings(self):
         import ntpath
         import sysconfig

@@ -13,6 +13,30 @@ their sum as the scenario runtime — a proxy for Python package build + test pe
 - Git (winget)
 - Clones `https://github.com/fastapi/fastapi.git` to `<drive>\fastapi` by default
 
+## Master optimization preset
+
+Both `fast_api:opt_profile` and `mac_fast_api:opt_profile` offer:
+
+| Preset | Windows | macOS |
+| --- | --- | --- |
+| `custom` (default) | Preserve individual switch values | Preserve individual switch values |
+| `all` | All 14 optimization selections enabled | All 9 cross-platform selections enabled |
+| `windows_only` | Five Windows-only selections enabled; all cross-platform selections stock/off | All selections stock/off |
+| `stock` | All selections stock/off | All selections stock/off |
+
+For the Windows-only comparison select `opt_profile=windows_only` on **both**
+machines, retaining identical Python version, workers, loops and workload.
+The five Windows-only selections are `cov_winabs=on`, `realpath_variant=exact`,
+`proactor_wakeup=iocp`, `win_nt_finalpath=on`, `protobuf_upb=on` (the existing x64
+runner still disables the ARM64 protobuf overlay). The nine shared selections
+are `cov_variant` plus the eight cross-platform on/off switches; their disabled
+values are `stock` and `off`, respectively.
+
+Non-`custom` presets override valid individual selections without changing their
+saved values; switch back to `custom` to resume individual A/B controls.
+`hobl.log` records the resolved profile and every effective switch. No re-prep,
+runner/workload changes or prep-version bump is required.
+
 ## Run it standalone (Windows)
 
 ```powershell

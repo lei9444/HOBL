@@ -69,6 +69,48 @@ class HostTests(unittest.TestCase):
         s.checkPrepStatus = Mock(return_value=False)
         s._check_remote_file_exists = Mock(return_value=True)
 
+    def test_optimization_profiles_resolve_exact_values_and_log_forwarded_switches(self):
+        all_on = dict(cov_variant='combined', **dict.fromkeys(CROSS_PLATFORM_SWITCHES, 'on'))
+        stock = dict(cov_variant='stock', **dict.fromkeys(CROSS_PLATFORM_SWITCHES, 'off'))
+        self.assertEqual(self.values['mac_fast_api', 'opt_profile'], 'custom')
+        self.assertEqual({name: self.values['mac_fast_api', name] for name in all_on}, all_on)
+        overrides = dict(stock, cov_variant='reuse')
+        s = self.scenario
+        s.dut_exec_path = '/Users/Shared/hobl_bin'
+        s.dut_data_path = '/Users/Shared/hobl_data'
+        for profile in ('custom', 'all', 'windows_only', 'stock', 'custom'):
+            for individual in (all_on, overrides):
+                with self.subTest(profile=profile, individual=individual):
+                    self.values['mac_fast_api', 'opt_profile'] = profile
+                    self.values.update({('mac_fast_api', name): value for name, value in individual.items()})
+                    expected = {'custom': individual, 'all': all_on, 'windows_only': stock, 'stock': stock}[profile]
+                    s._call.reset_mock()
+                    s.checkPrepStatus.reset_mock()
+                    with self.assertLogs(level='INFO') as captured:
+                        s.setUp()
+                    self.assertEqual({name: getattr(s, name) for name in all_on}, expected)
+                    profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
+                    logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
+                    self.assertEqual(logged, expected)
+                    self.assertEqual({name: self.values['mac_fast_api', name] for name in all_on}, individual)
+                    s.checkPrepStatus.assert_called_once_with(['mac_fast_api11_py3_13_17'])
+                    s.runTest()
+                    self.assertEqual(len(s._call.call_args_list), 5)
+                    for loop, call in enumerate(s._call.call_args_list, 1):
+                        command = call.args[0][1]
+                        self.assertNotIn("'", command)
+                        self.assertEqual(command.split(), [s.target + '/mac_fast_api_run.sh', 'auto', str(loop),
+                                         expected['cov_variant'], '--python-version', '3.13.17'] + switch_args(expected))
+
+    def test_invalid_optimization_profile_precedes_rpc_or_prep(self):
+        for profile in ('', 'Custom', 'ALL', 'windows-only', 'stock --other'):
+            self.values['mac_fast_api', 'opt_profile'] = profile
+            with self.assertRaisesRegex(ValueError, 'opt_profile'):
+                self.scenario.setUp()
+        self.scenario._call.assert_not_called()
+        self.scenario._upload.assert_not_called()
+        self.scenario.checkPrepStatus.assert_not_called()
+
     def test_default_uploads_only_runner_and_executes_five_auto_loops(self):
         s = self.scenario
         s.setUp()
