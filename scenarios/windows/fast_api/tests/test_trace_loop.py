@@ -103,7 +103,7 @@ class TraceLoopTests(unittest.TestCase):
                     self.assertEqual({name: getattr(self.scenario, name) for name in all_on}, expected)
                     profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
                     logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
-                    self.assertEqual(logged, {**expected, 'python_dll_clang': 'off'})
+                    self.assertEqual(logged, {**expected, 'python_dll_clang': 'off', 'cpu_only': 'off'})
                     self.assertEqual({name: self.values['fast_api', name] for name in all_on}, individual)
                     self.scenario.checkPrepStatus.assert_called_once_with(['fast_api13_py3_13_17'])
                     self.scenario.runTest()
@@ -156,6 +156,30 @@ class TraceLoopTests(unittest.TestCase):
         self.scenario._upload.assert_not_called()
         self.scenario.checkPrepStatus.assert_not_called()
 
+    def test_cpu_only_independent_selection_and_rpc_forwarding(self):
+        self.assertEqual(self.values['fast_api', 'cpu_only'], 'off')
+        for profile in ('custom', 'all', 'windows_only', 'stock'):
+            for selection in ('off', 'on'):
+                self.values.update({('fast_api', 'cpu_only'): selection, ('fast_api', 'opt_profile'): profile})
+                self.scenario._call.reset_mock()
+                with self.assertLogs(level='INFO') as captured:
+                    self.scenario.setUp()
+                self.assertEqual(self.scenario.cpu_only, selection)
+                self.assertTrue(any(f'cpu_only={selection}' in row and 'opt_profile=' in row for row in captured.output))
+                self.scenario._upload.assert_any_call(
+                    os.path.join('scenarios', 'shared', 'fast_api_cov', 'hobl_cpu_probe.py'),
+                    self.scenario.target, check_modified=False)
+                self.scenario.runTest()
+                self.assertTrue(all(f'-CpuOnly {selection}' in command for command in self.commands('fast_api_run.ps1')))
+        for selection in ('', 'ON', 'invalid', 'off -Other'):
+            self.values['fast_api', 'cpu_only'] = selection
+            self.scenario._call.reset_mock()
+            self.scenario._upload.reset_mock()
+            with self.assertRaisesRegex(ValueError, 'cpu_only'):
+                self.scenario.setUp()
+            self.scenario._call.assert_not_called()
+            self.scenario._upload.assert_not_called()
+
     def test_invalid_optimization_profile_precedes_dut_probe(self):
         self.values['fast_api', 'workload_drive'] = 'devdrive'
         for profile in ('', 'Custom', 'ALL', 'windows-only', 'stock -Other'):
@@ -196,6 +220,7 @@ class TraceLoopTests(unittest.TestCase):
         self.assertTrue(all('-WinNtFinalpath on' in command for command in runners))
         self.assertTrue(all('-ProtobufUpb on' in command for command in runners))
         self.assertTrue(all('-PythonDllClang off' in command for command in runners))
+        self.assertTrue(all('-CpuOnly off' in command for command in runners))
         self.assertTrue(all('-CovSysmon on -XdistFastWorkerExit on' in command for command in runners))
         self.assertTrue(all('-PythonVersion 3.13.17' in command for command in runners))
         s.tearDown()
@@ -416,7 +441,7 @@ class TraceLoopTests(unittest.TestCase):
                     s._upload.reset_mock()
                     s._call.reset_mock()
                     s.setUp()
-                    for name in ('hobl_cov_lab.py', 'report-reuse.patch', 'coverage-bitmap.patch',
+                    for name in ('hobl_cov_lab.py', 'hobl_cpu_probe.py', 'report-reuse.patch', 'coverage-bitmap.patch',
                                  'coverage-winabs.patch', 'ntpath-312-realpath.patch', 'ntpath-313-realpath.patch', 'hobl_realpath_lab.py',
                                  'proactor-312-iocp-wakeup.patch', 'proactor-313-iocp-wakeup.patch', 'hobl_proactor_lab.py', 'coverage-numbits.patch',
                                  'coverage-sqlite-keepopen.patch', 'xdist-parallel-start.patch', 'xdist-early-exit.patch',

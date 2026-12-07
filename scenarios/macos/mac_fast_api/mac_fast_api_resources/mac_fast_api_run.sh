@@ -9,6 +9,7 @@ LOOP_NUM="${2:-1}"
 TRACE_DIR=""
 TRACE_TOKEN=""
 COV_VARIANT="combined"
+CPU_ONLY="off"
 COV_NUMBITS="on"
 COV_SQLITE_KEEPOPEN="on"
 XDIST_PARALLEL_START="on"
@@ -30,12 +31,13 @@ while [ "$#" -gt 0 ]; do
             esac
             shift 2
             ;;
-        --cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit)
+        --cpu-only|--cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit)
             case "${2:-}" in
                 on|off) ;;
                 *) echo " ERROR - $1 requires on or off."; exit 1 ;;
             esac
             case "$1" in
+                --cpu-only) CPU_ONLY="$2" ;;
                 --cov-numbits) COV_NUMBITS="$2" ;;
                 --cov-sqlite-keepopen) COV_SQLITE_KEEPOPEN="$2" ;;
                 --xdist-parallel-start) XDIST_PARALLEL_START="$2" ;;
@@ -213,14 +215,15 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 check_status "Locating scenario resources"
 VENV_PYTHON="$SCRIPT_DIR/$VENV_NAME/bin/python"
 UV="$SCRIPT_DIR/$VENV_NAME/bin/uv"
-if [ ! -x "$VENV_PYTHON" ] || [ ! -x "$UV" ]; then
+if [ ! -x "$VENV_PYTHON" ] || { [ "$CPU_ONLY" = off ] && [ ! -x "$UV" ]; }; then
     log " ERROR - FastAPI scenario python or uv is missing in $SCRIPT_DIR/$VENV_NAME/bin. Re-prep required."
     exit 1
 fi
-log "-- Using uv: $UV"
+if [ "$CPU_ONLY" = off ]; then log "-- Using uv: $UV"; fi
 export VIRTUAL_ENV="$SCRIPT_DIR/$VENV_NAME"
 export PATH="$VIRTUAL_ENV/bin:$PATH"
 
+if [ "$CPU_ONLY" = off ]; then
 log "-- Changing directory to: $BIN_DIR"
 
 # Change to fastapi directory
@@ -236,6 +239,7 @@ cd $BIN_DIR || {
     exit 1
 }
 log "✓ Current directory: $(pwd)"
+fi
 
 # Verify test modules are available
 VENV_PYTHON_VERSION=$("$VENV_PYTHON" -c "import sys; print(sys.version.split()[0])")
@@ -244,6 +248,7 @@ if [ $? -ne 0 ] || [ "$VENV_PYTHON_VERSION" != "$TARGET_PYTHON_VERSION" ]; then
     exit 1
 fi
 log "-- Venv Python version: $VENV_PYTHON_VERSION"
+if [ "$CPU_ONLY" = off ]; then
 "$VENV_PYTHON" -c "import coverage, pytest, fastapi.cli; from fastapi.testclient import TestClient; from coverage.tracer import CTracer"
 if [ $? -ne 0 ]; then
     log " ERROR - Required Python test modules are not installed"
@@ -251,6 +256,7 @@ if [ $? -ne 0 ]; then
     exit 1
 fi
 log "✓ Test modules are available"
+fi
 
 # uv does not read PIP_INDEX_URL; pass the approved index explicitly for build isolation.
 export PIP_INDEX_URL="https://packagefeedproxy.microsoft.io/pypi/simple"
@@ -288,6 +294,52 @@ cleanup_trace() {
 trap cleanup_trace EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+if [ "$CPU_ONLY" = on ]; then
+    CPU_LOG="$LOG_DIR/mac_fast_api_cpu_probe.log"
+    CPU_JSON="$LOG_DIR/mac_fast_api_cpu_probe.json"
+    if [ -n "$TRACE_DIR" ]; then
+        TRACE_RUNNING=1
+        "$VENV_PYTHON" "$SCRIPT_DIR/mac_fast_api_trace.py" --start --dir "$TRACE_DIR" \
+            --token "$TRACE_TOKEN" --runner-pid "$$" --checkout "$BIN_DIR" --uv "$UV"
+        capture_result=$?
+        if [ "$capture_result" -ne 0 ]; then exit "$capture_result"; fi
+    fi
+    trace_mark phase.run_test.start || exit $?
+    "$VENV_PYTHON" -I -B "$SCRIPT_DIR/hobl_cpu_probe.py" --workers "$WORKERS" --metrics "$METRICS_FILE" --json "$CPU_JSON" > "$CPU_LOG" 2>&1
+    cpu_status=$?
+    trace_mark phase.run_test.end
+    mark_status=$?
+    if [ -n "$TRACE_DIR" ]; then
+        "$VENV_PYTHON" "$SCRIPT_DIR/mac_fast_api_trace.py" --stop --dir "$TRACE_DIR"
+        capture_result=$?
+        if [ "$capture_result" -eq 0 ]; then TRACE_RUNNING=0; fi
+    else
+        capture_result=0
+    fi
+    cat "$CPU_LOG"
+    cat "$CPU_LOG" >> "$LOG_FILE"
+    if [ "$cpu_status" -ne 0 ]; then exit "$cpu_status"; fi
+    if [ "$mark_status" -ne 0 ]; then exit "$mark_status"; fi
+    if [ "$capture_result" -ne 0 ]; then exit "$capture_result"; fi
+    cpu_one=$(awk -F, '$1 == "cpu_1core_time_s" {print $2}' "$METRICS_FILE")
+    cpu_all=$(awk -F, '$1 == "cpu_allcore_time_s" {print $2}' "$METRICS_FILE")
+    cpu_total=$(awk -F, '$1 == "scenario_runtime" {print $2}' "$METRICS_FILE")
+    if [ -z "$cpu_one" ] || [ -z "$cpu_all" ] || [ -z "$cpu_total" ]; then
+        log " ERROR - CPU probe metrics are incomplete"
+        exit 1
+    fi
+    CPU_TIMELINE="$ROOT_LOG_DIR/mac_fast_api_cpu_time.trace"
+    if [ ! -f "$CPU_TIMELINE" ]; then
+        printf '%s\n' 'Loop,cpu_1core_time_s,cpu_allcore_time_s,scenario_runtime' > "$CPU_TIMELINE" || exit 1
+    fi
+    printf '%s,%s,%s,%s\n' "$LOOP_NUM" "$cpu_one" "$cpu_all" "$cpu_total" >> "$CPU_TIMELINE" || exit 1
+    if [ -n "$TRACE_DIR" ]; then
+        for output in mac_fast_api_run.log mac_fast_api_results.csv mac_fast_api_cpu_probe.json mac_fast_api_cpu_probe.log; do
+            cp "$TRACE_DIR/$output" "$ROOT_LOG_DIR/$output" || exit 1
+        done
+    fi
+    exit 0
+fi
 LAB_ROOT=$(mktemp -d "$SCRIPT_DIR/cov-lab-XXXXXXXX") || exit 1
 OVERLAY="$LAB_ROOT/$COV_VARIANT"
 COVERAGE_HELPER="$SCRIPT_DIR/hobl_cov_lab.py"

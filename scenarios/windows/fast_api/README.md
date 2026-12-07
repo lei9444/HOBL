@@ -79,6 +79,49 @@ Keep the profile, Python version, workers and loops fixed and compare
 `fast_api:python_dll_clang=off` versus `on`. No prep-version bump or re-prep is
 required, and macOS is unchanged.
 
+## CPU-only comparison in HOBL
+
+Set `fast_api:cpu_only=on` (macOS: `mac_fast_api:cpu_only=on`) to replace
+FastAPI Build/Test with the same stdlib CPU probe on both platforms. It defaults
+to `off`, is independent of `opt_profile`, and retains the selected Python
+runtime. Normal prep/venv selection still applies; an already-prepared version
+needs no re-prep. With `on`, the runner verifies Python but skips uv, test-package
+imports and all coverage/xdist overlays. On Windows it can be combined with
+`python_dll_clang=on`; backup/recovery and guaranteed normal-exit restoration
+surround the probe too.
+
+Each worker performs five warmup units, reports READY, and waits for GO.
+Only after all workers are ready does parent timing begin. Each unit executes
+40,000 Python dictionary-dispatch iterations plus in-memory AST parsing/compile,
+JSON round-trip and zlib level-6 compression. There is no file/network I/O in
+worker timed windows. Spawn, imports, warmup and interpreter exit are excluded;
+parent wall time includes small pipe-release/result-collection overhead.
+One process means one CPU thread, not affinity pinning; the OS chooses its core.
+
+The 1-core run executes 360 units; the all-core run distributes 7,200 units over
+`workers` (`auto` uses `os.cpu_count()`, `0`/`1` use one process). Non-divisible
+totals round to the nearest per-worker count and report the actual total.
+Console output and JSON include interpreter/AST/JSON/zlib 1-core breakdown,
+worker wall `[min..max]`, process CPU sum, normalized scaling and full
+`sys.version` including the compiler build. Scaling normalizes for different
+unit totals; this is a CPU probe, not a FastAPI speedup or a silicon-only score.
+
+The existing results CSV path contains the CPU keys `scenario_runtime`,
+`cpu_1core_time_s`, `cpu_allcore_time_s`, `cpu_allcore_worker_min_s`,
+`cpu_allcore_worker_max_s`, `cpu_allcore_cpu_sum_s`, `cpu_allcore_scaling`,
+`cpu_count`, `cpu_single_units`, `cpu_allcore_units`, and `python_version`.
+`scenario_runtime` sums the two parent wall times. Detailed results are in
+`fast_api_cpu_probe.json`; CPU rows use `fast_api_cpu_time.trace` rather than
+mislabeling them as build/test times. Selected-loop tracing brackets the probe
+(including its untimed preparation) and retains/copies its artifacts normally.
+`cpu_only=off` keeps the original build/test commands, metrics and timeline.
+
+For a quick standalone correctness check with the selected venv Python:
+
+```text
+python -I -B hobl_cpu_probe.py --workers 2 --single-units 4 --total-units 8 --metrics cpu.csv --json cpu.json
+```
+
 ## Run it standalone (Windows)
 
 ```powershell

@@ -25,7 +25,8 @@ param(
     [ValidateSet('3.12.10', '3.13.17')][string]$PythonVersion = "3.13.17",
     [ValidateSet('off', 'on')][string]$CovSysmon = "on",
     [ValidateSet('off', 'on')][string]$XdistFastWorkerExit = "on",
-    [ValidateSet('off', 'on')][string]$PythonDllClang = "off"
+    [ValidateSet('off', 'on')][string]$PythonDllClang = "off",
+    [ValidateSet('off', 'on')][string]$CpuOnly = "off"
 )
 # Require PowerShell > 7
 $required = [version]"7.0"
@@ -466,11 +467,11 @@ try {
 Initialize-HoblPythonDll -State $dllState -Workload $workload -WorkloadDrive $WorkloadDrive `
     -PythonVersion $PythonVersion -Architecture $logSuffix -Selection $PythonDllClang
 $reprep = "Remove this configuration's FastAPI marker (see hobl.log) from $scriptDrive\hobl_bin\prep_status on the DUT and re-run."
-if (-not (Test-Path -LiteralPath $workload.Checkout -PathType Container)) {
+if ($CpuOnly -eq 'off' -and -not (Test-Path -LiteralPath $workload.Checkout -PathType Container)) {
     " ERROR - FastAPI checkout missing at $($workload.Checkout). $reprep" | log
     Exit 1
 }
-Set-Location -LiteralPath $workload.Checkout -ErrorAction Stop
+if ($CpuOnly -eq 'off') { Set-Location -LiteralPath $workload.Checkout -ErrorAction Stop }
 
 # --- Validate per-scenario venv and required packages ---
 # Use the prepared venv directly, even if another scenario changed pyenv or PATH.
@@ -484,11 +485,11 @@ if (-not (Test-Path $venvPython)) {
 "Using venv python: $venvPython" | log
 
 $venvUv = Join-Path (Split-Path -Parent $venvPython) "uv.exe"
-if (-not (Test-Path -LiteralPath $venvUv -PathType Leaf)) {
+if ($CpuOnly -eq 'off' -and -not (Test-Path -LiteralPath $venvUv -PathType Leaf)) {
     " ERROR - uv missing at $venvUv. Re-run FastAPI prep." | log
     Exit 1
 }
-"Using uv: $venvUv" | log
+if ($CpuOnly -eq 'off') { "Using uv: $venvUv" | log }
 
 if ($WorkloadDrive) {
     $env:VIRTUAL_ENV = $workload.Venv
@@ -500,7 +501,8 @@ if ($WorkloadDrive) {
     }
 }
 
-"Validating venv has required packages..." | log
+if ($CpuOnly -eq 'on') { "Validating CPU probe Python runtime..." | log }
+else { "Validating venv has required packages..." | log }
 $expectedPythonVersion = $PythonVersion
 $validationCode = @"
 import sys
@@ -511,12 +513,55 @@ if actual != '$expectedPythonVersion':
 import coverage, pytest
 print('coverage', coverage.__version__, '| pytest', pytest.__version__)
 "@
+if ($CpuOnly -eq 'on') {
+    $validationCode = @"
+import sys
+actual = sys.version.split()[0]
+print('Python', actual, flush=True)
+if actual != '$expectedPythonVersion':
+    sys.exit(' ERROR - Wrong venv Python version: ' + actual + ' (expected $expectedPythonVersion). Re-prep required.')
+"@
+}
 & $venvPython -c $validationCode 2>&1 | log
 if ($LASTEXITCODE -ne 0) {
-    " ERROR - venv has the wrong Python version or missing/broken Python packages (coverage, pytest expected)." | log
+    if ($CpuOnly -eq 'on') { " ERROR - CPU probe venv has the wrong Python version or cannot start." | log }
+    else { " ERROR - venv has the wrong Python version or missing/broken Python packages (coverage, pytest expected)." | log }
     " ERROR - Possible causes: Defender quarantine, disk cleanup, or external tampering." | log
     " ERROR - $reprep" | log
     Exit 1
+}
+
+if ($CpuOnly -eq 'on') {
+    Write-RunPhaseMarker "phase.run_prep.end"
+    $cpuJson = Join-Path $LOG_DIR "fast_api_cpu_probe.json"
+    if ($selectedTrace) { Invoke-HoblTrace -Config $selectedTrace -Action Start }
+    try {
+        Write-RunPhaseMarker "phase.run_test.start"
+        & $venvPython -I -B "$PSScriptRoot\hobl_cpu_probe.py" --workers $Workers --metrics $METRICS_FILE --json $cpuJson 2>&1 | log
+        $testExitCode = $LASTEXITCODE
+        Write-RunPhaseMarker "phase.run_test.end"
+    } finally {
+        if ($selectedTrace) { Invoke-HoblTrace -Config $selectedTrace -Action Stop }
+    }
+    if ($testExitCode -ne 0) { Exit $testExitCode }
+    $cpuMetrics = Get-Content -LiteralPath $METRICS_FILE -ErrorAction Stop | ConvertFrom-Csv -Header Name, Value
+    $cpuValues = @{}
+    foreach ($row in $cpuMetrics) { $cpuValues[$row.Name] = $row.Value }
+    foreach ($key in 'cpu_1core_time_s', 'cpu_allcore_time_s', 'scenario_runtime') {
+        if (-not $cpuValues.ContainsKey($key)) { throw " ERROR - CPU probe metrics missing $key" }
+    }
+    $cpuTimeline = Join-Path $latestLogDir "fast_api_cpu_time.trace"
+    if (-not (Test-Path -LiteralPath $cpuTimeline)) {
+        Set-Content -LiteralPath $cpuTimeline -Value 'Timestamp,cpu_1core_time_s,cpu_allcore_time_s,scenario_runtime' -Encoding UTF8
+    }
+    $elapsedTime = ((Get-Date) - [DateTime]$startTime).TotalSeconds
+    Add-Content -LiteralPath $cpuTimeline -Value "$elapsedTime,$($cpuValues.cpu_1core_time_s),$($cpuValues.cpu_allcore_time_s),$($cpuValues.scenario_runtime)" -Encoding UTF8
+    if ($selectedTrace) {
+        foreach ($file in $logFile, $METRICS_FILE, $cpuJson) {
+            Copy-Item -LiteralPath $file -Destination $latestLogDir -Force -ErrorAction Stop
+        }
+    }
+    Exit 0
 }
 
 # uv does not read PIP_INDEX_URL; pass the approved index explicitly for build isolation.

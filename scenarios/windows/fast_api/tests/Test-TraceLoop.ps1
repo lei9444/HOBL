@@ -106,7 +106,7 @@ if ($Case) {
         Profiles = @('CPU', 'DiskIO', 'FileIO', (Join-Path $resources 'profile with spaces.wprp'))
         FileMode = $true
     }
-    $TraceConfig = if ($Case -eq 'Default') { '' } else {
+    $TraceConfig = if ($Case -in 'Default', 'CpuDefault') { '' } else {
         [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes(($config | ConvertTo-Json -Compress)))
     }
     $runner = Get-Command (Join-Path $resources 'fast_api_run.ps1')
@@ -155,6 +155,17 @@ if ($Case) {
         if ($args[0] -eq 'runtime-verify') {
             Record 'runtime.verify'
             if ($Case -eq 'DllValidationFailure') { throw 'injected runtime verification failure' }
+            return
+        }
+        if ($args[2] -like '*hobl_cpu_probe.py') {
+            Record 'cpu.probe'
+            if ($CpuOnly -ne 'on' -or $args[[array]::IndexOf($args, '--workers') + 1] -ne $Workers) {
+                throw 'CPU probe selection or worker forwarding failed.'
+            }
+            if ($Case -eq 'CpuFailure') { $global:LASTEXITCODE = 7; return }
+            Set-Content -LiteralPath $METRICS_FILE -Value "scenario_runtime,5`ncpu_1core_time_s,2`ncpu_allcore_time_s,3"
+            Set-Content -LiteralPath $args[[array]::IndexOf($args, '--json') + 1] -Value '{"cpu":"fixture"}'
+            $global:LASTEXITCODE = 0
             return
         }
         if ($args[0] -eq '-I') {
@@ -271,8 +282,9 @@ if ($Case) {
     Set-Content -LiteralPath $overrideDll -Value 'clang DLL fixture'
     $workload = @{ Venv = Join-Path $workloadRoot '.venv-3.13.17'; Runtime = $runtime }
     $PythonVersion = '3.13.17'
-    $WorkloadDrive = if ($Case -eq 'Default') { '' } else { Split-Path -Qualifier $runtime }
-    $PythonDllClang = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    $WorkloadDrive = if ($Case -in 'Default', 'CpuDefault') { '' } else { Split-Path -Qualifier $runtime }
+    $PythonDllClang = if ($Case -in 'Default', 'CpuDefault') { 'off' } else { 'on' }
+    $CpuOnly = if ($Case -like 'Cpu*') { 'on' } else { 'off' }
     function Assert-ActiveDll {
         if ($PythonDllClang -eq 'on' -and (Get-Content -LiteralPath $runtimeDll -Raw).Trim() -ne 'clang DLL fixture') {
             throw 'Clang DLL was not active before a Python/build invocation.'
@@ -292,7 +304,7 @@ if ($Case) {
     $CovSysmon = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $XdistFastWorkerExit = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $ProtobufUpb = if ($Case -eq 'SelectedSerial') { 'off' } else { 'on' }
-    $logSuffix = if ($Case -eq 'Default') { 'x64' } else { 'ARM64' }
+    $logSuffix = if ($Case -in 'Default', 'CpuDefault') { 'x64' } else { 'ARM64' }
     $env:PIP_INDEX_URL = 'https://packagefeedproxy.microsoft.io/pypi/simple'
     $LoopNum = 2
     $Workers = if ($Case -eq 'SelectedSerial') { '0' } else { 'auto' }
@@ -306,9 +318,11 @@ if ($Case) {
     $body = ($runStatements | Where-Object { $_.Extent.StartOffset -ge $begin } |
         ForEach-Object { $_.Extent.Text }) -join "`n"
     $initialize = $runStatements[0].Extent.Text
+    $cpuBranch = ($runStatements | Where-Object { $_.Extent.Text.StartsWith("if (`$CpuOnly -eq 'on')") -and
+        $_.Extent.Text.Contains('hobl_cpu_probe.py') }).Extent.Text
     $dllState = @{ RestoreRequired = $false; Lock = $null }
     $testExitCode = $null
-    $wrapped = "try {`n$initialize`nInvoke-FakePython runtime-verify`n$body`n} finally " + $transaction.Finally.Extent.Text
+    $wrapped = "try {`n$initialize`nInvoke-FakePython runtime-verify`n$cpuBranch`n$body`n} finally " + $transaction.Finally.Extent.Text
     Invoke-Expression ($wrapped.Replace('$PSScriptRoot', '$resources'))
     throw 'Runner did not exit with its workload status.'
 }
@@ -566,6 +580,11 @@ Assert ((& $bindClang) -eq 'off' -and (& $bindClang -PythonDllClang on) -eq 'on'
 $invalidClang = $false
 try { & $bindClang -PythonDllClang invalid | Out-Null } catch { $invalidClang = $true }
 Assert $invalidClang 'Runner accepted an invalid Clang DLL selection.'
+$bindCpu = [scriptblock]::Create($runnerParameters + "`n`$CpuOnly")
+Assert ((& $bindCpu) -eq 'off' -and (& $bindCpu -CpuOnly on) -eq 'on') 'CPU-only defaults/override changed.'
+$invalidCpu = $false
+try { & $bindCpu -CpuOnly invalid | Out-Null } catch { $invalidCpu = $true }
+Assert $invalidCpu 'Runner accepted invalid CPU-only selection.'
 foreach ($options in @(@{CovWinabs='off'; RealpathVariant='stock'}, @{CovWinabs='on'; RealpathVariant='off'})) {
     $bound = & $bindRunner @options
     Assert ($bound.CovWinabs -eq $options.CovWinabs -and $bound.RealpathVariant -eq $options.RealpathVariant) 'Path overrides not bound.'
@@ -621,11 +640,11 @@ try {
     foreach ($caseName in @('Selected', 'SelectedSerial', 'Default', 'BuildFailure', 'TestFailure', 'BuildException',
                             'StartFailure', 'StopFailure', 'StopCancelFailure', 'AbortBeforeStart',
                             'AbortRecording', 'RepeatStop', 'OverlayFailure', 'ReceiptFailure',
-                            'DllValidationFailure', 'DllRestoreFailure', 'DllRestoreTestFailure')) {
+                            'DllValidationFailure', 'DllRestoreFailure', 'DllRestoreTestFailure', 'CpuOnly', 'CpuDefault', 'CpuFailure')) {
         $fixturePath = (New-Item -ItemType Directory -Path (Join-Path $root.FullName $caseName)).FullName
         & $pwsh -NoProfile -File $PSCommandPath -Case $caseName -Fixture $fixturePath *> (Join-Path $fixturePath 'console.log')
         $exitCode = $LASTEXITCODE
-        $expectedExit = if ($caseName -in 'TestFailure', 'DllRestoreTestFailure') { 7 } elseif (
+        $expectedExit = if ($caseName -in 'TestFailure', 'DllRestoreTestFailure', 'CpuFailure') { 7 } elseif (
             $caseName -in @('BuildFailure', 'BuildException', 'StartFailure', 'StopFailure', 'StopCancelFailure', 'AbortBeforeStart',
                            'OverlayFailure', 'ReceiptFailure', 'DllValidationFailure', 'DllRestoreFailure')
         ) { 1 } else { 0 }
@@ -648,6 +667,26 @@ try {
             }
             Assert ((Get-Content -LiteralPath $dll -Raw).Trim() -eq 'stock DLL fixture' -and -not (Test-Path $backup)) 'Runner did not restore stock after exit/failure.'
             Assert (-not @(Get-ChildItem -LiteralPath $workloadRoot -Directory -Filter 'cov-lab-*').Count) 'Per-run coverage overlay leaked.'
+            if ($caseName -like 'Cpu*') {
+                Assert ($events -contains 'runtime.verify' -and $events -contains 'cpu.probe') 'CPU mode skipped runtime verification or probe.'
+                Assert (-not @($events | Where-Object { $_ -like 'cov.*' -or $_ -like 'uv *' -or $_ -like 'pytest *' -or $_ -like 'measure.*' }).Count) 'CPU mode ran the normal workload.'
+                Assert (-not (Test-Path (Join-Path $data 'result_time.trace'))) 'CPU rows polluted the Build/Test timeline.'
+                if ($caseName -eq 'CpuDefault') {
+                    Assert (-not @($events | Where-Object { $_ -like 'wpr.*' }).Count) 'Default CPU mode started selected tracing.'
+                } else {
+                    Assert ($events.IndexOf('dll.activate') -lt $events.IndexOf('runtime.verify')) 'CPU mode invoked Python before DLL activation.'
+                    Assert ($events.IndexOf('wpr.-start') -lt $events.IndexOf('cpu.probe') -and
+                        $events.IndexOf('wpr.-stop') -gt $events.IndexOf('cpu.probe')) 'CPU probe was not bracketed by selected trace.'
+                    Assert ($events.IndexOf('dll.restore') -gt $events.IndexOf('wpr.-stop')) 'Clang DLL restored before CPU trace stopped.'
+                }
+                if ($caseName -eq 'CpuFailure') {
+                    Assert (-not (Test-Path (Join-Path $data 'fast_api_cpu_time.trace'))) 'Failed CPU probe emitted success timeline.'
+                } else {
+                    Assert ((Get-Content (Join-Path $data 'fast_api_cpu_time.trace') -Raw) -match ',2,3,5') 'CPU timeline has wrong values.'
+                    Assert (Test-Path (Join-Path $data 'fast_api_cpu_probe.json')) 'CPU JSON was not retained/copied.'
+                }
+                continue
+            }
             if ($caseName -eq 'DllValidationFailure') {
                 Assert (($events -join ',') -eq 'dll.activate,runtime.verify,dll.restore') 'Runtime failure continued into timed work or skipped restore.'
                 continue

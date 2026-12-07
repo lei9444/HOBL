@@ -38,6 +38,7 @@ class MacFastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'xdist_no_dup_cov', 'on', desc="Avoid duplicate startup coverage in pytest-cov xdist workers.", valOptions=['off', 'on'])
     Params.setDefault(module, 'cov_sysmon', 'on', desc="Use context-aware sys.monitoring line coverage.", valOptions=['off', 'on'])
     Params.setDefault(module, 'xdist_fast_worker_exit', 'on', desc="Skip worker interpreter finalization after acknowledged shutdown and exit handlers.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
 
     def _ensure_askpass(self):
         helper = posixpath.join(self.dut_exec_path, "get_password.sh")
@@ -68,6 +69,9 @@ class MacFastApi(core.app_scenario.Scenario):
         self.platform = Params.get('global', 'platform')
         self.loops = Params.get(self.module, 'loops')
         self.workers = Params.get(self.module, 'workers')
+        self.cpu_only = Params.get(self.module, 'cpu_only')
+        if self.cpu_only not in ('off', 'on'):
+            raise ValueError(f"{self.module}:cpu_only must be 'off' or 'on'.")
         self.opt_profile = Params.get(self.module, 'opt_profile')
         if self.opt_profile not in ('custom', 'all', 'windows_only', 'stock'):
             raise ValueError(f"{self.module}:opt_profile must be 'custom', 'all', 'windows_only', or 'stock'.")
@@ -115,7 +119,7 @@ class MacFastApi(core.app_scenario.Scenario):
             for name, enabled_value in optimizations.items():
                 setattr(self, name, enabled_value if self.opt_profile == 'all' else ('stock' if name == 'cov_variant' else 'off'))
         logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,
-                     ", ".join(f"{name}={getattr(self, name)}" for name in optimizations))
+                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'cpu_only')))
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -150,7 +154,7 @@ class MacFastApi(core.app_scenario.Scenario):
         for name in files:
             self._upload(os.path.join("scenarios", "macos", self.module, self.resources, name),
                          self.target, check_modified=False)
-        for name in ("hobl_cov_lab.py", "report-reuse.patch", "coverage-bitmap.patch",
+        for name in ("hobl_cov_lab.py", "hobl_cpu_probe.py", "report-reuse.patch", "coverage-bitmap.patch",
                      "coverage-numbits.patch", "coverage-sqlite-keepopen.patch", "coverage-buffered-lines.patch",
                      "xdist-parallel-start.patch", "xdist-early-exit.patch", "xdist-no-dup-cov.patch",
                      "coverage-sysmon-ctx.patch", "xdist-fast-worker-exit.patch",
@@ -189,6 +193,7 @@ class MacFastApi(core.app_scenario.Scenario):
             logging.info(f"Running loop {i + 1}")
             args = [f"{self.target}/{self.module}_run.sh", self.workers, str(i + 1), self.cov_variant]
             args.extend(["--python-version", self.python_version])
+            args.extend(["--cpu-only", self.cpu_only])
             args.extend(["--cov-numbits", self.cov_numbits, "--cov-sqlite-keepopen", self.cov_sqlite_keepopen,
                          "--xdist-parallel-start", self.xdist_parallel_start, "--xdist-early-exit", self.xdist_early_exit,
                          "--cov-buffered-lines", self.cov_buffered_lines, "--xdist-no-dup-cov", self.xdist_no_dup_cov,

@@ -45,6 +45,7 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'cov_sysmon', 'on', desc="Use context-aware sys.monitoring line coverage.", valOptions=['off', 'on'])
     Params.setDefault(module, 'xdist_fast_worker_exit', 'on', desc="Skip worker interpreter finalization after acknowledged shutdown and exit handlers.", valOptions=['off', 'on'])
     Params.setDefault(module, 'python_dll_clang', 'off', desc="Swap private workload-drive python313.dll with DUT-staged python313_clang23_full_lto_lse_pgo.dll during run and restore stock afterward (Windows ARM64 3.13.17 only).", valOptions=['off', 'on'])
+    Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
 
 
     def setUp(self):
@@ -52,6 +53,9 @@ class FastApi(core.app_scenario.Scenario):
         self.platform = Params.get('global', 'platform')
         self.loops = Params.get(self.module, 'loops')
         self.workers = Params.get(self.module, 'workers')
+        self.cpu_only = Params.get(self.module, 'cpu_only')
+        if self.cpu_only not in ('off', 'on'):
+            raise ValueError(f"{self.module}:cpu_only must be 'off' or 'on'.")
         self.opt_profile = Params.get(self.module, 'opt_profile')
         if self.opt_profile not in ('custom', 'all', 'windows_only', 'stock'):
             raise ValueError(f"{self.module}:opt_profile must be 'custom', 'all', 'windows_only', or 'stock'.")
@@ -126,7 +130,7 @@ class FastApi(core.app_scenario.Scenario):
                 enabled = self.opt_profile == 'all' or (self.opt_profile == 'windows_only' and name in windows_only)
                 setattr(self, name, enabled_value if enabled else ('stock' if name == 'cov_variant' else 'off'))
         logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,
-                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'python_dll_clang')))
+                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'python_dll_clang', 'cpu_only')))
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -195,7 +199,7 @@ class FastApi(core.app_scenario.Scenario):
             files.extend([f"{self.module}_prep.ps1", ".vsconfig_arm64", ".vsconfig_x64"])
         for name in files:
             self._upload(os.path.join(source, name), self.target, check_modified=False)
-        for name in ("hobl_cov_lab.py", "report-reuse.patch", "coverage-bitmap.patch",
+        for name in ("hobl_cov_lab.py", "hobl_cpu_probe.py", "report-reuse.patch", "coverage-bitmap.patch",
                      "coverage-winabs.patch", "ntpath-312-realpath.patch", "ntpath-313-realpath.patch", "hobl_realpath_lab.py",
                      "proactor-312-iocp-wakeup.patch", "proactor-313-iocp-wakeup.patch", "hobl_proactor_lab.py", "coverage-numbits.patch",
                      "coverage-sqlite-keepopen.patch", "xdist-parallel-start.patch", "xdist-early-exit.patch",
@@ -269,6 +273,7 @@ class FastApi(core.app_scenario.Scenario):
                             f' -PythonVersion {self.python_version}'
                             f' -CovSysmon {self.cov_sysmon} -XdistFastWorkerExit {self.xdist_fast_worker_exit}'
                             f' -PythonDllClang {self.python_dll_clang}'
+                            f' -CpuOnly {self.cpu_only}'
                             f'{self.drive_arg}{trace_arg}'], timeout=3600)
             except Exception:
                 try:

@@ -25,7 +25,7 @@ SCENARIO = Path(__file__).resolve().parents[1]
 RESOURCES = SCENARIO / 'mac_fast_api_resources'
 CROSS_PLATFORM_SWITCHES = ('cov_numbits', 'cov_sqlite_keepopen', 'xdist_parallel_start',
                            'xdist_early_exit', 'cov_buffered_lines', 'xdist_no_dup_cov', 'cov_sysmon', 'xdist_fast_worker_exit')
-SHARED_FILES = ['hobl_cov_lab.py', 'report-reuse.patch', 'coverage-bitmap.patch',
+SHARED_FILES = ['hobl_cov_lab.py', 'hobl_cpu_probe.py', 'report-reuse.patch', 'coverage-bitmap.patch',
                 'coverage-numbits.patch', 'coverage-sqlite-keepopen.patch', 'coverage-buffered-lines.patch',
                 'xdist-parallel-start.patch', 'xdist-early-exit.patch', 'xdist-no-dup-cov.patch',
                 'coverage-sysmon-ctx.patch', 'xdist-fast-worker-exit.patch',
@@ -91,7 +91,7 @@ class HostTests(unittest.TestCase):
                     self.assertEqual({name: getattr(s, name) for name in all_on}, expected)
                     profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
                     logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
-                    self.assertEqual(logged, expected)
+                    self.assertEqual(logged, {**expected, 'cpu_only': 'off'})
                     self.assertEqual({name: self.values['mac_fast_api', name] for name in all_on}, individual)
                     s.checkPrepStatus.assert_called_once_with(['mac_fast_api11_py3_13_17'])
                     s.runTest()
@@ -100,7 +100,30 @@ class HostTests(unittest.TestCase):
                         command = call.args[0][1]
                         self.assertNotIn("'", command)
                         self.assertEqual(command.split(), [s.target + '/mac_fast_api_run.sh', 'auto', str(loop),
-                                         expected['cov_variant'], '--python-version', '3.13.17'] + switch_args(expected))
+                                         expected['cov_variant'], '--python-version', '3.13.17', '--cpu-only', 'off'] + switch_args(expected))
+
+    def test_cpu_only_independent_selection_and_rpc_forwarding(self):
+        self.assertEqual(self.values['mac_fast_api', 'cpu_only'], 'off')
+        for profile in ('custom', 'all', 'windows_only', 'stock'):
+            for selection in ('off', 'on'):
+                self.values.update({('mac_fast_api', 'cpu_only'): selection, ('mac_fast_api', 'opt_profile'): profile})
+                self.scenario._call.reset_mock()
+                with self.assertLogs(level='INFO') as captured:
+                    self.scenario.setUp()
+                self.assertEqual(self.scenario.cpu_only, selection)
+                self.assertTrue(any(f'cpu_only={selection}' in row and 'opt_profile=' in row for row in captured.output))
+                self.scenario._upload.assert_any_call(os.path.join('scenarios', 'shared', 'fast_api_cov', 'hobl_cpu_probe.py'),
+                                                     self.scenario.target, check_modified=False)
+                self.scenario.runTest()
+                self.assertTrue(all(f'--cpu-only {selection}' in call.args[0][1] for call in self.scenario._call.call_args_list))
+        for selection in ('', 'ON', 'invalid', 'off --other'):
+            self.values['mac_fast_api', 'cpu_only'] = selection
+            self.scenario._call.reset_mock()
+            self.scenario._upload.reset_mock()
+            with self.assertRaisesRegex(ValueError, 'cpu_only'):
+                self.scenario.setUp()
+            self.scenario._call.assert_not_called()
+            self.scenario._upload.assert_not_called()
 
     def test_invalid_optimization_profile_precedes_rpc_or_prep(self):
         for profile in ('', 'Custom', 'ALL', 'windows-only', 'stock --other'):
@@ -124,7 +147,7 @@ class HostTests(unittest.TestCase):
             self.assertEqual(call.args[0][0], 'zsh')
             self.assertEqual(shlex.split(call.args[0][1]),
                              [s.target + '/mac_fast_api_run.sh', 'auto', str(index), 'combined',
-                              '--python-version', '3.13.17'] + switch_args())
+                              '--python-version', '3.13.17', '--cpu-only', 'off'] + switch_args())
         self.assertEqual(s.prep_version, '11')
         s.checkPrepStatus.assert_called_once_with(['mac_fast_api11_py3_13_17'])
 
@@ -141,9 +164,9 @@ class HostTests(unittest.TestCase):
         commands = [shlex.split(call.args[0][1]) for call in s._call.call_args_list]
         self.assertEqual(len(commands), 5)
         self.assertTrue(all(command[1] == '8' for command in commands))
-        self.assertEqual([i + 1 for i, command in enumerate(commands) if len(command) == 8 + len(switch_args())], [2])
+        self.assertEqual([i + 1 for i, command in enumerate(commands) if len(command) == 10 + len(switch_args())], [2])
         self.assertTrue(all(command[3] == 'combined' for command in commands))
-        self.assertTrue(all(command[4:6] == ['--python-version', '3.13.17'] and command[6:6 + len(switch_args())] == switch_args() for command in commands))
+        self.assertTrue(all(command[4:8] == ['--python-version', '3.13.17', '--cpu-only', 'off'] and command[8:8 + len(switch_args())] == switch_args() for command in commands))
         self.assertEqual(commands[1][-2], s.trace_dir)
         self.assertTrue(s.trace_dir.startswith(s.dut_data_path + '/mac_fast_api_loop_2_'))
 
@@ -273,7 +296,7 @@ class HostTests(unittest.TestCase):
                     self.assertNotIn("'", command)
                     self.assertNotIn('"', command)
                     expected = [s.target + '/mac_fast_api_run.sh', 'auto', str(loop), 'combined',
-                                '--python-version', '3.13.17'] + switch_args()
+                                '--python-version', '3.13.17', '--cpu-only', 'off'] + switch_args()
                     if selection == '2' and loop == 2:
                         expected.extend([s.trace_dir, s.trace_token])
                     # The RPC splitter does not interpret POSIX quotes.
@@ -312,7 +335,7 @@ class HostTests(unittest.TestCase):
                     self.assertNotIn("'", command)
                     self.assertNotIn('"', command)
                     expected = [s.target + '/mac_fast_api_run.sh', '2', str(loop), 'combined',
-                                '--python-version', '3.13.17'] + switch_args(values)
+                                '--python-version', '3.13.17', '--cpu-only', 'off'] + switch_args(values)
                     if selection == '2' and loop == 2:
                         expected.extend([s.trace_dir, s.trace_token])
                     self.assertEqual(command.split(), expected)
@@ -654,14 +677,38 @@ class LifecycleTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('bash'), 'bash is required for portable shell fixtures')
 class ShellTests(unittest.TestCase):
+    def test_cpu_only_needs_runtime_but_not_uv_checkout_or_test_packages(self):
+        source = (RESOURCES / 'mac_fast_api_run.sh').read_text(encoding='utf-8')
+        block = source[source.index('VENV_PYTHON="$SCRIPT_DIR/'):source.index('# uv does not read PIP_INDEX_URL')]
+        fixture = r'''
+SCRIPT_DIR="$PWD"
+VENV_NAME=".venv-3.13.17"
+TARGET_PYTHON_VERSION="3.13.17"
+BIN_DIR="$PWD/absent-checkout"
+CPU_ONLY=on
+log() { printf '%s\n' "$1"; }
+'''
+        with tempfile.TemporaryDirectory(prefix='mac-cpu-runtime-') as temp:
+            root = Path(temp)
+            python = root / '.venv-3.13.17' / 'bin' / 'python'
+            python.parent.mkdir(parents=True)
+            python.write_text('#!/bin/sh\ncase "$*" in\n*"import sys"*) echo 3.13.17;;\n*) echo "Unexpected dependency import" >&2; exit 9;;\nesac\n',
+                              encoding='utf-8', newline='\n')
+            python.chmod(0o755)
+            result = subprocess.run([shutil.which('bash'), '-c', fixture + block], cwd=root,
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn('Unexpected dependency import', result.stderr)
+
     def test_prep_python_parser_and_per_version_venv_preservation(self):
         prep = (RESOURCES / 'mac_fast_api_prep.sh').read_text(encoding='utf-8')
         parser = prep[:prep.index('# Set BIN_DIR')]
         layout = prep[prep.index('VENV_DIR='):prep.index('log "-- Installing dependencies')]
         run = (RESOURCES / 'mac_fast_api_run.sh').read_text(encoding='utf-8')
-        run_layout = run[run.index('VENV_PYTHON="$SCRIPT_DIR/'):run.index('log "-- Changing directory')]
+        run_layout = run[run.index('VENV_PYTHON="$SCRIPT_DIR/'):run.index('if [ "$CPU_ONLY" = off ]; then\nlog "-- Changing directory')]
         fixture = r'''
 SCRIPT_DIR="$PWD"
+CPU_ONLY=off
 PYENV_PYTHON=fixture_python
 check_status() { code=$?; if [ "$code" -ne 0 ]; then exit "$code"; fi; }
 log() { printf '%s\n' "$1"; }
@@ -732,7 +779,7 @@ exit 7
         parser = source[:source.index('ROOT_LOG_DIR=')]
         parser += """printf '%s\\n' "$WORKERS" "$LOOP_NUM" "$COV_VARIANT" "$TRACE_DIR" "$TRACE_TOKEN"\n"""
         parser += "printf '%s\\n' " + " ".join(f'"${name.upper()}"' for name in CROSS_PLATFORM_SWITCHES) + "\n"
-        parser += """printf '%s\\n' "$TARGET_PYTHON_VERSION" "$VENV_NAME"\n"""
+        parser += """printf '%s\\n' "$TARGET_PYTHON_VERSION" "$VENV_NAME" "$CPU_ONLY"\n"""
         accepted = [
             ([], ['auto', '1', 'combined', '', '']),
             (['auto', '1'], ['auto', '1', 'combined', '', '']),
@@ -788,6 +835,14 @@ exit 7
                                   expected + [version, venv]))
                 versioned.append((explicit + ['--python-version', version], expected + [version, venv]))
         accepted = [(args, expected + ['3.13.17', '.venv-3.13.17']) for args, expected in accepted] + versioned
+        accepted = [(args, expected + ['off']) for args, expected in accepted]
+        accepted.extend([
+            (['2', '1', 'stock', '--cpu-only', 'on'], ['2', '1', 'stock', '', ''] +
+             ['on'] * len(CROSS_PLATFORM_SWITCHES) + ['3.13.17', '.venv-3.13.17', 'on']),
+            (['2', '1', '/trace/dir', 'token', '--cpu-only', 'on'], ['2', '1', 'combined', '/trace/dir', 'token'] +
+             ['on'] * len(CROSS_PLATFORM_SWITCHES) + ['3.13.17', '.venv-3.13.17', 'on']),
+        ])
+        rejected.extend([['2', '1', '--cpu-only'], ['2', '1', '--cpu-only', 'ON'], ['2', '1', '--cpu-only', 'invalid']])
         rejected.append(['auto', '1', '--python-version'])
         rejected.extend(['auto', '1', '--python-version', value] for value in ('', '3.13', '3.13.17-arm', '3.12.11', '3.13.17 --other'))
         shells = [shutil.which('bash')]
@@ -896,7 +951,7 @@ brew() {
     def test_stale_venv_fails_before_test_module_validation(self):
         text = (RESOURCES / 'mac_fast_api_run.sh').read_text(encoding='utf-8')
         start = text.index('VENV_PYTHON_VERSION=$(')
-        block = text[start:text.index('"$VENV_PYTHON" -c "import coverage', start)]
+        block = text[start:text.index('if [ "$CPU_ONLY" = off ]; then\n"$VENV_PYTHON" -c "import coverage', start)]
         fixture = '''
 TARGET_PYTHON_VERSION="3.12.10"
 VENV_PYTHON=fixture_python
@@ -934,6 +989,25 @@ fixture_uv() { echo "build $LOOP_NUM"; return "${BUILD_RC:-0}"; }
 fixture_python() {
     if [ "$1" = -m ]; then echo "tests $LOOP_NUM"; return "${TEST_RC:-0}"; fi
     if [ "$1" = -I ]; then
+        case "$3" in
+            */hobl_cpu_probe.py)
+                echo cpu.probe >> events.log
+                shift 3
+                while [ "$#" -gt 0 ]; do
+                    case "$1" in
+                        --metrics) metrics="$2" ;;
+                        --json) json="$2" ;;
+                        --workers) [ "$2" = "$WORKERS" ] || return 9 ;;
+                        *) return 9 ;;
+                    esac
+                    shift 2
+                done
+                if [ "${CPU_RC:-0}" -ne 0 ]; then return "$CPU_RC"; fi
+                printf 'scenario_runtime,5\ncpu_1core_time_s,2\ncpu_allcore_time_s,3\n' > "$metrics"
+                printf '{"cpu":"fixture"}\n' > "$json"
+                echo 'CPU probe summary'
+                return 0 ;;
+        esac
         shift 3
         action="$1"; shift
         echo "cov.$action" >> events.log
@@ -1023,6 +1097,26 @@ fixture_time() {
             result = subprocess.run(command, cwd=root, env={**os.environ, 'TEST_RC': '7', 'STOP_RC': '23'},
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 7, 'Cleanup masked real test failure')
+            timeline = (root / 'data' / 'mac_result_time.trace').read_bytes()
+            trials = (root / 'data' / 'mac_fast_api_cov_trials.jsonl').read_bytes()
+            for selected_cpu in (False, True):
+                (root / 'events.log').unlink(missing_ok=True)
+                args = [bash, str(path), '2', '6', 'stock', '--cpu-only', 'on']
+                if selected_cpu:
+                    args += ['data/cpu_loop', 'cpu-token']
+                result = subprocess.run(args, cwd=root, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                events = (root / 'events.log').read_text().splitlines()
+                self.assertEqual([line.split()[0] for line in events],
+                                 ['--start', '--mark', 'cpu.probe', '--mark', '--stop'] if selected_cpu else ['cpu.probe'])
+                self.assertEqual((root / 'data' / 'mac_result_time.trace').read_bytes(), timeline)
+                self.assertEqual((root / 'data' / 'mac_fast_api_cov_trials.jsonl').read_bytes(), trials)
+                self.assertIn('6,2,3,5', (root / 'data' / 'mac_fast_api_cpu_time.trace').read_text())
+                self.assertTrue((root / 'data' / 'mac_fast_api_cpu_probe.json').exists())
+                self.assertFalse(list(root.glob('cov-lab-*')))
+                result = subprocess.run(args, cwd=root, env={**os.environ, 'CPU_RC': '7', 'STOP_RC': '23'},
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 7, 'Trace cleanup masked CPU failure')
 
 
 if __name__ == '__main__':

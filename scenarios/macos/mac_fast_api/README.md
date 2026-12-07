@@ -1,5 +1,29 @@
 # macOS FastAPI comparisons
 
+`mac_fast_api:cpu_only=on` runs the same portable stdlib CPU probe as
+`fast_api:cpu_only=on` on Windows. The default is `off`, independent of
+`opt_profile`; Python selection and preparation markers are unchanged. CPU mode
+verifies the chosen runtime but skips uv build, pytest, test-package imports and
+coverage overlays. It measures one worker for 360 units, then `workers` processes
+sharing 7,200 units (`auto` = `os.cpu_count()`, `0`/`1` = one); non-divisible totals
+are rounded per worker and the actual total is reported.
+
+Workers import and warm up five units before the READY/GO barrier. Timed worker
+work is only dictionary dispatch, AST parse/compile, JSON and zlib in memory:
+no file/network I/O and no process startup. Parent wall includes the small pipe
+coordination overhead; worker CPU/wall and min/max spread are also reported.
+The OS schedules the processes; this does not pin a performance core.
+The JSON includes a 1-core component breakdown and full `sys.version`.
+
+CPU results use the normal `mac_fast_api_results.csv` path with the same CPU
+metric keys as Windows, `mac_fast_api_cpu_probe.json` for details, and a separate
+`mac_fast_api_cpu_time.trace`. `scenario_runtime` is the rounded sum of 1-core
+and all-core wall times. Selected-loop tracing still brackets the probe and
+retains outputs; trace setup/warmup are not included in the measured CPU windows.
+`cpu_only=off` preserves the original build/test CSV keys and timeline. No
+re-prep is needed for an existing selected venv. See the Windows README's
+CPU-only section for the exact shared metric list and standalone CLI.
+
 `opt_profile` is a symmetric master dropdown: `custom` (default) preserves
 individual settings; `all` enables `cov_variant=combined` and all eight shared
 switches; `windows_only` and `stock` use `cov_variant=stock` and all eight switches
