@@ -103,7 +103,7 @@ class TraceLoopTests(unittest.TestCase):
                     self.assertEqual({name: getattr(self.scenario, name) for name in all_on}, expected)
                     profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
                     logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
-                    self.assertEqual(logged, expected)
+                    self.assertEqual(logged, {**expected, 'python_dll_clang': 'off'})
                     self.assertEqual({name: self.values['fast_api', name] for name in all_on}, individual)
                     self.scenario.checkPrepStatus.assert_called_once_with(['fast_api13_py3_13_17'])
                     self.scenario.runTest()
@@ -116,6 +116,45 @@ class TraceLoopTests(unittest.TestCase):
                             self.assertIsNotNone(match, command)
                             self.assertEqual(match[1], value)
                         self.assertNotIn('-OptProfile', command)
+
+    def test_clang_dll_toggle_is_independent_of_every_profile(self):
+        s = self.scenario
+        volume = '11111111-2222-3333-4444-555555555555'
+        s._check_remote_file_exists = Mock(return_value=True)
+        s._call.side_effect = lambda command, **kw: (
+            '\\\\?\\Volume{%s}\\' % volume if command[0] == 'mountvol.exe' else
+            'F: \\\\?\\Volume{%s}\\' % volume if 'fast_api_dev_drive.ps1' in command[1] else self.rpc(command, **kw))
+        self.assertEqual(self.values['fast_api', 'python_dll_clang'], 'off')
+        for profile in ('custom', 'all', 'windows_only', 'stock'):
+            for selection in ('off', 'on'):
+                for drive in ('F:', 'devdrive'):
+                    with self.subTest(profile=profile, selection=selection, drive=drive):
+                        self.values.update({('fast_api', 'opt_profile'): profile, ('fast_api', 'python_dll_clang'): selection,
+                                            ('fast_api', 'workload_drive'): drive})
+                        s._call.reset_mock()
+                        with self.assertLogs(level='INFO') as captured:
+                            s.setUp()
+                        self.assertEqual(s.python_dll_clang, selection)
+                        self.assertTrue(any(f'python_dll_clang={selection}' in row and f'opt_profile={profile};' in row
+                                            for row in captured.output))
+                        s.runTest()
+                        self.assertTrue(all(f'-PythonDllClang {selection}' in command for command in self.commands('fast_api_run.ps1')))
+        s.createPrepStatusControlFile.assert_not_called()
+
+    def test_clang_dll_rejects_invalid_selection_or_unsafe_runtime_before_rpc(self):
+        for selection, version, drive in (
+            ('', '3.13.17', 'F:'), ('ON', '3.13.17', 'devdrive'), ('invalid', '3.13.17', 'F:'),
+            ('off -Other', '3.13.17', 'F:'), ('on', '3.12.10', 'F:'),
+            ('on', '3.13.17', ''), ('on', '3.13.17', '   '),
+        ):
+            with self.subTest(selection=selection, version=version, drive=drive):
+                self.values.update({('fast_api', 'python_dll_clang'): selection, ('fast_api', 'python_version'): version,
+                                    ('fast_api', 'workload_drive'): drive})
+                with self.assertRaisesRegex(ValueError, 'python_dll_clang'):
+                    self.scenario.setUp()
+        self.scenario._call.assert_not_called()
+        self.scenario._upload.assert_not_called()
+        self.scenario.checkPrepStatus.assert_not_called()
 
     def test_invalid_optimization_profile_precedes_dut_probe(self):
         self.values['fast_api', 'workload_drive'] = 'devdrive'
@@ -156,6 +195,7 @@ class TraceLoopTests(unittest.TestCase):
         self.assertTrue(all('-XdistNoDupCov on' in command for command in runners))
         self.assertTrue(all('-WinNtFinalpath on' in command for command in runners))
         self.assertTrue(all('-ProtobufUpb on' in command for command in runners))
+        self.assertTrue(all('-PythonDllClang off' in command for command in runners))
         self.assertTrue(all('-CovSysmon on -XdistFastWorkerExit on' in command for command in runners))
         self.assertTrue(all('-PythonVersion 3.13.17' in command for command in runners))
         s.tearDown()

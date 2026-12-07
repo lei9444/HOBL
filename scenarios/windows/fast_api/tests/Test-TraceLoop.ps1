@@ -4,6 +4,12 @@
 param([string]$Case, [string]$Fixture)
 $ErrorActionPreference = 'Stop'
 $resources = (Resolve-Path (Join-Path $PSScriptRoot '..\fast_api_resources')).Path
+$runnerAst = (Get-Command (Join-Path $resources 'fast_api_run.ps1')).ScriptBlock.Ast
+foreach ($definition in $runnerAst.EndBlock.Statements | Where-Object {
+    $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -like '*HoblPythonDll*'
+}) {
+    . ([scriptblock]::Create($definition.Extent.Text))
+}
 
 if ($Case -like 'Pyenv*') {
     $prep = Get-Command (Join-Path $resources 'fast_api_prep.ps1')
@@ -119,6 +125,15 @@ if ($Case) {
     Invoke-Expression $logSetup
 
     function Record([string]$Event) { Add-Content -LiteralPath $events -Value $Event }
+    $originalLog = (Get-Command log).ScriptBlock
+    function log {
+        param([Parameter(ValueFromPipeline)]$Message)
+        process {
+            if ($Message -like 'Activated Clang-CL*') { Record 'dll.activate' }
+            if ($Message -like 'Restored stock python313.dll*') { Record 'dll.restore' }
+            & $originalLog $Message
+        }
+    }
     function Write-RunPhaseMarker([string]$Marker) { Record $Marker }
     function Measure-Command([scriptblock]$Expression) {
         Record 'measure.begin'
@@ -126,6 +141,7 @@ if ($Case) {
         [pscustomobject]@{ TotalSeconds = 1 }
     }
     function Invoke-FakeUv {
+        Assert-ActiveDll
         if ($env:PYTEST_PLUGINS -ne 'fixture_plugin' -or $env:PYTHONPATH -ne 'fixture_path') {
             throw 'Coverage overlay polluted the build environment.'
         }
@@ -135,6 +151,12 @@ if ($Case) {
         $global:LASTEXITCODE = if ($Case -eq 'BuildFailure') { 1 } else { 0 }
     }
     function Invoke-FakePython {
+        Assert-ActiveDll
+        if ($args[0] -eq 'runtime-verify') {
+            Record 'runtime.verify'
+            if ($Case -eq 'DllValidationFailure') { throw 'injected runtime verification failure' }
+            return
+        }
         if ($args[0] -eq '-I') {
             if ($args[[array]::IndexOf($args, '--cov-winabs') + 1] -ne $CovWinabs -or
                 $args[[array]::IndexOf($args, '--realpath-variant') + 1] -ne $RealpathVariant -or
@@ -169,6 +191,9 @@ if ($Case) {
             }
             if ($args[3] -eq 'finalize') {
                 Record 'cov.finalize'
+                if ($Case -in 'DllRestoreFailure', 'DllRestoreTestFailure') {
+                    $script:restoreLock = [IO.File]::Open($runtimeDll, 'Open', 'Read', 'None')
+                }
                 if ($Case -eq 'ReceiptFailure') { $global:LASTEXITCODE = 1; return }
                 $metrics = $args[[array]::IndexOf($args, '--metrics') + 1]
                 $trials = $args[[array]::IndexOf($args, '--trials') + 1]
@@ -188,7 +213,7 @@ if ($Case) {
         }
         Record ('pytest ' + ($args -join ' '))
         "$Case test output"
-        $global:LASTEXITCODE = if ($Case -eq 'TestFailure') { 7 } else { 0 }
+        $global:LASTEXITCODE = if ($Case -in 'TestFailure', 'DllRestoreTestFailure') { 7 } else { 0 }
     }
     function Invoke-HoblWpr {
         param([string[]]$Arguments, [string]$LogPath)
@@ -238,7 +263,21 @@ if ($Case) {
     $env:PYTEST_PLUGINS = 'fixture_plugin'
     $env:PYTHONPATH = 'fixture_path'
     $workloadRoot = (New-Item -ItemType Directory -Path (Join-Path $Fixture 'workload volume') -Force).FullName
-    $workload = @{ Venv = Join-Path $workloadRoot '.venv' }
+    $runtime = (New-Item -ItemType Directory -Path (Join-Path $workloadRoot 'python-3.13.17-arm') -Force).FullName
+    Set-Content -LiteralPath (Join-Path $runtime '.hobl-runtime') -Value 'private'
+    $runtimeDll = Join-Path $runtime 'python313.dll'
+    $overrideDll = Join-Path $workloadRoot 'python313_clang23_full_lto_lse_pgo.dll'
+    Set-Content -LiteralPath $runtimeDll -Value 'stock DLL fixture'
+    Set-Content -LiteralPath $overrideDll -Value 'clang DLL fixture'
+    $workload = @{ Venv = Join-Path $workloadRoot '.venv-3.13.17'; Runtime = $runtime }
+    $PythonVersion = '3.13.17'
+    $WorkloadDrive = if ($Case -eq 'Default') { '' } else { Split-Path -Qualifier $runtime }
+    $PythonDllClang = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    function Assert-ActiveDll {
+        if ($PythonDllClang -eq 'on' -and (Get-Content -LiteralPath $runtimeDll -Raw).Trim() -ne 'clang DLL fixture') {
+            throw 'Clang DLL was not active before a Python/build invocation.'
+        }
+    }
     $CovVariant = 'combined'
     $CovWinabs = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $RealpathVariant = if ($Case -eq 'Default') { 'off' } elseif ($Case -eq 'SelectedSerial') { 'stock' } else { 'exact' }
@@ -259,10 +298,18 @@ if ($Case) {
     $Workers = if ($Case -eq 'SelectedSerial') { '0' } else { 'auto' }
     $timeTraceFile = Join-Path $data 'result_time.trace'
     $startTime = (Get-Date).ToString('o')
-    $begin = ($statements | Where-Object { $_.Extent.Text.StartsWith('$labRoot =') }).Extent.StartOffset
-    $body = ($statements | Where-Object { $_.Extent.StartOffset -ge $begin } |
+    $transaction = $statements | Where-Object {
+        $_ -is [System.Management.Automation.Language.TryStatementAst] -and $_.Body.Extent.Text.Contains('Initialize-HoblPythonDll -State')
+    }
+    $runStatements = $transaction.Body.Statements
+    $begin = ($runStatements | Where-Object { $_.Extent.Text.StartsWith('$labRoot =') }).Extent.StartOffset
+    $body = ($runStatements | Where-Object { $_.Extent.StartOffset -ge $begin } |
         ForEach-Object { $_.Extent.Text }) -join "`n"
-    Invoke-Expression ($body.Replace('$PSScriptRoot', '$resources'))
+    $initialize = $runStatements[0].Extent.Text
+    $dllState = @{ RestoreRequired = $false; Lock = $null }
+    $testExitCode = $null
+    $wrapped = "try {`n$initialize`nInvoke-FakePython runtime-verify`n$body`n} finally " + $transaction.Finally.Extent.Text
+    Invoke-Expression ($wrapped.Replace('$PSScriptRoot', '$resources'))
     throw 'Runner did not exit with its workload status.'
 }
 
@@ -270,6 +317,154 @@ function Assert([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw " ERROR - $Message" }
 }
 $pwsh = (Get-Process -Id $PID).Path
+& {
+    $root = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('hobl-dll-tests-' + [guid]::NewGuid()))).FullName
+    $runtime = (New-Item -ItemType Directory -Path (Join-Path $root 'python-3.13.17-arm')).FullName
+    Set-Content -LiteralPath (Join-Path $runtime '.hobl-runtime') -Value 'managed'
+    $runtimeDll = Join-Path $runtime 'python313.dll'
+    $backupDll = Join-Path $runtime 'python313.dll.stock.bak'
+    $overrideDll = Join-Path $root 'python313_clang23_full_lto_lse_pgo.dll'
+    $workload = @{ Runtime = $runtime; Venv = Join-Path $root '.venv-3.13.17' }
+    $drive = Split-Path -Qualifier $root
+    $messages = [System.Collections.Generic.List[string]]::new()
+    function log { param([Parameter(ValueFromPipeline)]$Message) process { $messages.Add([string]$Message) } }
+    function Reset-DllFiles {
+        foreach ($path in $runtimeDll, $backupDll, $overrideDll) {
+            if (Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue) { Remove-Item -LiteralPath $path -Force }
+        }
+        [IO.File]::WriteAllText($runtimeDll, 'stock')
+        [IO.File]::WriteAllText($overrideDll, 'clang')
+    }
+    function Invoke-DllFixture([string]$Selection, [scriptblock]$Body, [string]$Version = '3.13.17',
+                               [string]$Architecture = 'ARM64', [string]$Drive = $drive) {
+        $state = @{ RestoreRequired = $false; Lock = $null }
+        try {
+            Initialize-HoblPythonDll -State $state -Workload $workload -WorkloadDrive $Drive `
+                -PythonVersion $Version -Architecture $Architecture -Selection $Selection
+            & $Body
+        } finally {
+            try { Restore-HoblPythonDll $state } finally { if ($state.Lock) { $state.Lock.Dispose() } }
+        }
+    }
+    try {
+        Reset-DllFiles
+        $stockHash = Get-HoblPythonDllHash $runtimeDll
+        Invoke-DllFixture on {
+            Assert ((Get-HoblPythonDllHash $runtimeDll) -eq (Get-HoblPythonDllHash $overrideDll)) 'Clang activation hash mismatch.'
+            Assert ((Get-HoblPythonDllHash $backupDll) -eq $stockHash) 'Stock backup does not match the original.'
+        }
+        Assert ((Get-HoblPythonDllHash $runtimeDll) -eq $stockHash -and -not (Test-Path $backupDll)) 'Successful run did not restore and remove backup.'
+        $failed = $false
+        try { Invoke-DllFixture on { throw 'injected workload failure' } } catch { $failed = $_.Exception.Message -like '*injected workload failure*' }
+        Assert ($failed -and (Get-HoblPythonDllHash $runtimeDll) -eq $stockHash -and -not (Test-Path $backupDll)) 'Body failure did not restore stock.'
+
+        foreach ($selection in 'on', 'off') {
+            Reset-DllFiles
+            [IO.File]::Copy($runtimeDll, $backupDll)
+            [IO.File]::Copy($overrideDll, $runtimeDll, $true)
+            Invoke-DllFixture $selection {
+                if ($selection -eq 'on') {
+                    Assert ((Get-HoblPythonDllHash $backupDll) -eq $stockHash) 'Interrupted-run backup was overwritten.'
+                } else {
+                    Assert ((Get-HoblPythonDllHash $runtimeDll) -eq $stockHash -and -not (Test-Path $backupDll)) 'Off did not recover before workload.'
+                }
+            }
+            Assert ((Get-HoblPythonDllHash $runtimeDll) -eq $stockHash -and -not (Test-Path $backupDll)) 'Interrupted-run recovery failed.'
+        }
+        Reset-DllFiles
+        [IO.File]::Move($runtimeDll, $backupDll)
+        Invoke-DllFixture off { Assert ((Get-HoblPythonDllHash $runtimeDll) -eq $stockHash) 'Off did not recover a missing target.' }
+        Reset-DllFiles
+        Remove-Item -LiteralPath $overrideDll
+        Invoke-DllFixture off {}
+        foreach ($missing in 'override', 'runtime') {
+            Reset-DllFiles
+            Remove-Item -LiteralPath $(if ($missing -eq 'override') { $overrideDll } else { $runtimeDll })
+            $failed = $false
+            try { Invoke-DllFixture on { throw 'body must not execute' } } catch { $failed = $_.Exception.Message -like '*file is missing*' }
+            Assert ($failed -and -not (Test-Path $backupDll)) "Missing $missing DLL was not rejected."
+        }
+        Reset-DllFiles
+        [IO.File]::Copy($overrideDll, $runtimeDll, $true)
+        $failed = $false
+        try { Invoke-DllFixture on {} } catch { $failed = $_.Exception.Message -like '*without a stock backup*' }
+        Assert ($failed -and -not (Test-Path $backupDll)) 'Identical runtime/override created a bogus stock backup.'
+        foreach ($input in @(@{Version='3.12.10'}, @{Architecture='x64'}, @{Drive=''})) {
+            Reset-DllFiles
+            $failed = $false
+            try { Invoke-DllFixture on {} @input } catch { $failed = $_.Exception.Message -like '*requires Windows ARM64*' }
+            Assert ($failed -and (Get-HoblPythonDllHash $runtimeDll) -eq $stockHash) 'Unsupported runtime was modified.'
+        }
+
+        foreach ($path in $runtimeDll, $overrideDll, $backupDll) {
+            Reset-DllFiles
+            $external = Join-Path $root 'outside.dll'
+            [IO.File]::WriteAllText($external, 'outside must survive')
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
+            New-Item -ItemType SymbolicLink -Path $path -Target $external -ErrorAction Stop | Out-Null
+            $failed = $false
+            try { Invoke-DllFixture on {} } catch { $failed = $_.Exception.Message -like '*symlink/reparse point*' }
+            Assert $failed 'Reparse-point DLL path was accepted.'
+            Assert ([IO.File]::ReadAllText($external) -eq 'outside must survive') 'Reparse target was modified.'
+            Remove-Item -LiteralPath $path -Force
+        }
+        Reset-DllFiles
+        $relocated = Join-Path $root 'runtime-target'
+        [IO.Directory]::Move($runtime, $relocated)
+        New-Item -ItemType Junction -Path $runtime -Target $relocated -ErrorAction Stop | Out-Null
+        try {
+            $failed = $false
+            try { Invoke-DllFixture on {} } catch { $failed = $_.Exception.Message -like '*reparse point in the private Python runtime path*' }
+            Assert $failed 'A junction could redirect DLL writes outside the private runtime.'
+            Assert ((Get-HoblPythonDllHash (Join-Path $relocated 'python313.dll')) -eq $stockHash) 'Junction target DLL changed.'
+        } finally {
+            [IO.Directory]::Delete($runtime)
+            [IO.Directory]::Move($relocated, $runtime)
+        }
+        Reset-DllFiles
+        $failed = $false
+        try { Copy-HoblPythonDllVerified $overrideDll $backupDll ('0' * 64) } catch { $failed = $_.Exception.Message -like '*SHA-256 mismatch*' }
+        Assert ($failed -and -not (Test-Path $backupDll)) 'Unverified partial backup was published.'
+        $partial = Join-Path $runtime 'python313.dll.stock.bak.interrupted.tmp'
+        [IO.File]::WriteAllText($partial, 'partial copy')
+        Invoke-DllFixture on { Assert ((Get-HoblPythonDllHash $backupDll) -eq $stockHash) 'Partial temp file became authoritative stock.' }
+        Remove-Item -LiteralPath $partial
+
+        # A real sharing violation is released at the first backoff, without a long test sleep.
+        & {
+            $held = [IO.File]::Open($runtimeDll, 'Open', 'Read', 'None')
+            $retry = @{ Count = 0 }
+            function Start-Sleep { param($Milliseconds) $retry.Count++; $held.Dispose() }
+            try { Invoke-DllFixture on {} } finally { $held.Dispose() }
+            Assert ($retry.Count -ge 1 -and (Get-HoblPythonDllHash $runtimeDll) -eq $stockHash) 'Transient file lock was not retried.'
+        }
+        & {
+            function Start-Sleep { param($Milliseconds) }
+            $state = @{ RestoreRequired = $false; Lock = $null }
+            $held = $null
+            try {
+                Initialize-HoblPythonDll $state $workload $drive '3.13.17' 'ARM64' on
+                $competing = $false
+                try { Invoke-DllFixture off {} } catch { $competing = $true }
+                Assert ($competing -and [IO.File]::ReadAllText($runtimeDll) -eq 'clang') 'Concurrent off run restored a running transaction.'
+                $held = [IO.File]::Open($runtimeDll, 'Open', 'Read', 'None')
+                $failed = $false
+                try { Restore-HoblPythonDll $state } catch { $failed = $true }
+                Assert ($failed -and (Get-HoblPythonDllHash $backupDll) -eq $stockHash -and $state.RestoreRequired) 'Failed restore lost its stock backup.'
+            } finally {
+                if ($held) { $held.Dispose() }
+                try { Restore-HoblPythonDll $state } finally { if ($state.Lock) { $state.Lock.Dispose() } }
+            }
+        }
+        Assert (-not @(Get-ChildItem -LiteralPath $runtime -Filter '*.tmp').Count) 'DLL transaction leaked a partial copy.'
+        Assert (($messages -join "`n").Contains('Recovering stock python313.dll')) 'Recovery was not logged.'
+        Assert (($messages -join "`n").Contains('Activated Clang-CL python313.dll')) 'Activation was not logged.'
+        Assert (($messages -join "`n").Contains('Restored stock python313.dll')) 'Restoration was not logged.'
+    } finally {
+        Remove-Item -LiteralPath $root -Recurse -Force
+    }
+}
+Write-Host 'PASS: private DLL activation, verified atomic backup, failure restore, interrupted recovery, reparse refusal and lock retries (temporary files only).'
 foreach ($name in 'fast_api_prep.ps1', 'fast_api_run.ps1') {
     $ast = (Get-Command (Join-Path $resources $name)).ScriptBlock.Ast
     $binding = [scriptblock]::Create($ast.ParamBlock.Extent.Text + "`n`$PythonVersion")
@@ -366,6 +561,11 @@ $bindSysmon = [scriptblock]::Create($runnerParameters + "`n`$CovSysmon")
 Assert ((& $bindSysmon) -eq 'on' -and (& $bindSysmon -CovSysmon off) -eq 'off') 'Sysmon defaults/override changed.'
 $bindFastExit = [scriptblock]::Create($runnerParameters + "`n`$XdistFastWorkerExit")
 Assert ((& $bindFastExit) -eq 'on' -and (& $bindFastExit -XdistFastWorkerExit off) -eq 'off') 'Fast worker exit defaults/override changed.'
+$bindClang = [scriptblock]::Create($runnerParameters + "`n`$PythonDllClang")
+Assert ((& $bindClang) -eq 'off' -and (& $bindClang -PythonDllClang on) -eq 'on') 'Clang DLL defaults/override changed.'
+$invalidClang = $false
+try { & $bindClang -PythonDllClang invalid | Out-Null } catch { $invalidClang = $true }
+Assert $invalidClang 'Runner accepted an invalid Clang DLL selection.'
 foreach ($options in @(@{CovWinabs='off'; RealpathVariant='stock'}, @{CovWinabs='on'; RealpathVariant='off'})) {
     $bound = & $bindRunner @options
     Assert ($bound.CovWinabs -eq $options.CovWinabs -and $bound.RealpathVariant -eq $options.RealpathVariant) 'Path overrides not bound.'
@@ -420,13 +620,14 @@ try {
     Write-Host 'PASS: conditional Python install, validated active cache refresh, fallback, mirror restoration and shared-version preservation (mock tools only).'
     foreach ($caseName in @('Selected', 'SelectedSerial', 'Default', 'BuildFailure', 'TestFailure', 'BuildException',
                             'StartFailure', 'StopFailure', 'StopCancelFailure', 'AbortBeforeStart',
-                            'AbortRecording', 'RepeatStop', 'OverlayFailure', 'ReceiptFailure')) {
+                            'AbortRecording', 'RepeatStop', 'OverlayFailure', 'ReceiptFailure',
+                            'DllValidationFailure', 'DllRestoreFailure', 'DllRestoreTestFailure')) {
         $fixturePath = (New-Item -ItemType Directory -Path (Join-Path $root.FullName $caseName)).FullName
         & $pwsh -NoProfile -File $PSCommandPath -Case $caseName -Fixture $fixturePath *> (Join-Path $fixturePath 'console.log')
         $exitCode = $LASTEXITCODE
-        $expectedExit = if ($caseName -eq 'TestFailure') { 7 } elseif (
+        $expectedExit = if ($caseName -in 'TestFailure', 'DllRestoreTestFailure') { 7 } elseif (
             $caseName -in @('BuildFailure', 'BuildException', 'StartFailure', 'StopFailure', 'StopCancelFailure', 'AbortBeforeStart',
-                           'OverlayFailure', 'ReceiptFailure')
+                           'OverlayFailure', 'ReceiptFailure', 'DllValidationFailure', 'DllRestoreFailure')
         ) { 1 } else { 0 }
         if ($exitCode -ne $expectedExit) { Get-Content (Join-Path $fixturePath 'console.log') | Write-Host }
         Assert ($exitCode -eq $expectedExit) "$caseName returned $exitCode instead of $expectedExit."
@@ -436,12 +637,26 @@ try {
         $selected = Join-Path $data 'fast_api_loop_2_fixture'
         $workloadRoot = Join-Path $fixturePath 'workload volume'
         if (Test-Path -LiteralPath $workloadRoot) {
+            $runtime = Join-Path $workloadRoot 'python-3.13.17-arm'
+            $backup = Join-Path $runtime 'python313.dll.stock.bak'
+            $dll = Join-Path $runtime 'python313.dll'
+            if ($caseName -in 'DllRestoreFailure', 'DllRestoreTestFailure') {
+                Assert ((Get-Content -LiteralPath $backup -Raw).Trim() -eq 'stock DLL fixture') 'Restore failure lost the backup.'
+                Assert ((Get-Content -LiteralPath $dll -Raw).Trim() -eq 'clang DLL fixture') 'Locked restore falsely reported success.'
+                Assert ((Get-Content (Join-Path $fixturePath 'console.log') -Raw).Contains(' ERROR - Stock Python DLL restoration failed')) 'Restore error was not loud.'
+                continue
+            }
+            Assert ((Get-Content -LiteralPath $dll -Raw).Trim() -eq 'stock DLL fixture' -and -not (Test-Path $backup)) 'Runner did not restore stock after exit/failure.'
             Assert (-not @(Get-ChildItem -LiteralPath $workloadRoot -Directory -Filter 'cov-lab-*').Count) 'Per-run coverage overlay leaked.'
+            if ($caseName -eq 'DllValidationFailure') {
+                Assert (($events -join ',') -eq 'dll.activate,runtime.verify,dll.restore') 'Runtime failure continued into timed work or skipped restore.'
+                continue
+            }
             Assert ((Get-Content -LiteralPath (Join-Path $workloadRoot 'protobuf-upb-cache\sentinel.txt') -Raw).Trim() -eq
                 'preserve cache') 'Persistent protobuf cache was removed by loop cleanup.'
         }
         if ($caseName -eq 'OverlayFailure') {
-            Assert (($events -join ',') -eq 'cov.prepare') 'Workload/tracing ran after overlay preparation failed.'
+            Assert (($events -join ',') -eq 'dll.activate,runtime.verify,cov.prepare,dll.restore') 'Workload/tracing ran after overlay preparation failed.'
             continue
         }
         if ($caseName -eq 'Default') {
@@ -486,6 +701,15 @@ try {
             if ($event -eq 'measure.end') { $measuring = $false }
             if ($event -like 'wpr.*') { Assert (-not $measuring) 'WPR overhead entered build/test timing.' }
             if ($event -like 'cov.*') { Assert (-not $measuring) 'Coverage preparation/receipt overhead entered build/test timing.' }
+            if ($event -like 'dll.*') { Assert (-not $measuring) 'DLL management entered build/test timing.' }
+        }
+        if ($events -contains 'dll.activate') {
+            Assert ($events.IndexOf('dll.activate') -lt $events.IndexOf('runtime.verify')) 'Python ran before DLL activation.'
+            Assert ($events.IndexOf('dll.activate') -lt $events.IndexOf('wpr.-start')) 'DLL activation entered selected tracing.'
+            Assert ($events.IndexOf('dll.restore') -gt $events.IndexOf('wpr.-stop')) 'DLL restoration entered selected tracing.'
+            if ($events -contains 'cov.finalize') {
+                Assert ($events.IndexOf('dll.restore') -gt $events.IndexOf('cov.finalize')) 'DLL restored before final Python invocation.'
+            }
         }
         if ($events -contains 'cov.prepare') {
             Assert ($events.IndexOf('cov.prepare') -lt $events.IndexOf('wpr.-start')) 'Coverage copy/patch happened during tracing.'

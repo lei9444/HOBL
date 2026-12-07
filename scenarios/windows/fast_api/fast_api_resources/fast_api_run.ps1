@@ -24,7 +24,8 @@ param(
     [ValidateRange(1, 2147483647)][int]$LoopNum = 1,
     [ValidateSet('3.12.10', '3.13.17')][string]$PythonVersion = "3.13.17",
     [ValidateSet('off', 'on')][string]$CovSysmon = "on",
-    [ValidateSet('off', 'on')][string]$XdistFastWorkerExit = "on"
+    [ValidateSet('off', 'on')][string]$XdistFastWorkerExit = "on",
+    [ValidateSet('off', 'on')][string]$PythonDllClang = "off"
 )
 # Require PowerShell > 7
 $required = [version]"7.0"
@@ -132,6 +133,139 @@ function log {
 }
 Set-Content -Path $logFile -encoding utf8 "-- fast_api run started"
 Set-Location -LiteralPath $PSScriptRoot -ErrorAction Stop
+
+function Invoke-HoblPythonDllRetry {
+    param([scriptblock]$Action)
+    foreach ($delay in 100, 200, 400, 800, 1000, 0) {
+        try { return (& $Action) } catch {
+            $errorRecord = $_
+            $exception = $_.Exception
+            while ($exception.InnerException) { $exception = $exception.InnerException }
+            $code = $exception.HResult -band 0xffff
+            if ($delay -eq 0 -or $code -notin 5, 32, 33) { throw $errorRecord }
+            "Python DLL file is temporarily locked (Win32 $code); retrying in ${delay}ms." | log
+            Start-Sleep -Milliseconds $delay
+        }
+    }
+}
+
+function Get-HoblPythonDllFile {
+    param([string]$Path, [switch]$AllowMissing)
+    try { $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop } catch [System.Management.Automation.ItemNotFoundException] {
+        if ($AllowMissing) { return $null }
+        throw " ERROR - Python DLL file is missing: $Path"
+    }
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw " ERROR - Python DLL path must be a regular file, not a symlink/reparse point: $Path"
+    }
+    return $item
+}
+
+function Get-HoblPythonDllHash {
+    param([string]$Path)
+    Invoke-HoblPythonDllRetry {
+        $null = Get-HoblPythonDllFile $Path
+        (Get-FileHash -LiteralPath $Path -Algorithm SHA256 -ErrorAction Stop).Hash
+    }
+}
+
+function Copy-HoblPythonDllVerified {
+    param([string]$Source, [string]$Destination, [string]$ExpectedHash, [switch]$Overwrite)
+    # Publish only a fully copied and verified file: a killed copy must not leave a partial stock backup.
+    $pending = "$Destination.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        Invoke-HoblPythonDllRetry {
+            $null = Get-HoblPythonDllFile $Source
+            $null = Get-HoblPythonDllFile $Destination -AllowMissing
+            [IO.File]::Copy($Source, $pending, $true)
+        }
+        if ((Get-HoblPythonDllHash $pending) -ne $ExpectedHash) {
+            throw " ERROR - Python DLL copy SHA-256 mismatch: $Source -> $pending"
+        }
+        Invoke-HoblPythonDllRetry {
+            $null = Get-HoblPythonDllFile $Destination -AllowMissing
+            [IO.File]::Move($pending, $Destination, [bool]$Overwrite)
+        }
+        if ((Get-HoblPythonDllHash $Destination) -ne $ExpectedHash) {
+            throw " ERROR - Published Python DLL SHA-256 mismatch at $Destination"
+        }
+    } finally {
+        if (Test-Path -LiteralPath $pending) {
+            Invoke-HoblPythonDllRetry { Remove-Item -LiteralPath $pending -Force -ErrorAction Stop }
+        }
+    }
+}
+
+function Restore-HoblPythonDll {
+    param([hashtable]$State)
+    if (-not $State.RestoreRequired) { return }
+    $stockHash = Get-HoblPythonDllHash $State.Backup
+    if ($stockHash -ne $State.StockHash) {
+        throw " ERROR - Stock Python DLL backup changed; refusing restoration from $($State.Backup)"
+    }
+    Copy-HoblPythonDllVerified -Source $State.Backup -Destination $State.Runtime -ExpectedHash $stockHash -Overwrite
+    Invoke-HoblPythonDllRetry { Remove-Item -LiteralPath $State.Backup -Force -ErrorAction Stop }
+    $State.RestoreRequired = $false
+    "Restored stock python313.dll (SHA-256: $stockHash)" | log
+}
+
+function Initialize-HoblPythonDll {
+    param([hashtable]$State, [hashtable]$Workload, [string]$WorkloadDrive,
+          [string]$PythonVersion, [string]$Architecture, [ValidateSet('off', 'on')][string]$Selection)
+    if ($Selection -eq 'on' -and ($Architecture -ne 'ARM64' -or $PythonVersion -ne '3.13.17' -or -not $WorkloadDrive)) {
+        throw " ERROR - python_dll_clang requires Windows ARM64, Python 3.13.17 and a private workload drive."
+    }
+    if (-not $WorkloadDrive -or $PythonVersion -ne '3.13.17') { return }
+    $root = [IO.Path]::GetFullPath((Split-Path -Parent $Workload.Venv))
+    $runtime = [IO.Path]::GetFullPath($Workload.Runtime)
+    $tag = if ($Architecture -eq 'ARM64') { '3.13.17-arm' } else { '3.13.17' }
+    if ($runtime -ne (Join-Path $root "python-$tag") -or (Split-Path -Qualifier $root) -ne $WorkloadDrive) {
+        throw " ERROR - Refusing DLL management outside the selected private workload runtime: $runtime"
+    }
+    for ($directory = Get-Item -LiteralPath $runtime -Force -ErrorAction Stop; $null -ne $directory; $directory = $directory.Parent) {
+        if ($directory -isnot [IO.DirectoryInfo] -or ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw " ERROR - Refusing a reparse point in the private Python runtime path: $($directory.FullName)"
+        }
+    }
+    $null = Get-HoblPythonDllFile (Join-Path $runtime '.hobl-runtime')
+    $overrideDll = Join-Path $root 'python313_clang23_full_lto_lse_pgo.dll'
+    $runtimeDll = Join-Path $runtime 'python313.dll'
+    $backupDll = Join-Path $runtime 'python313.dll.stock.bak'
+    $State.Runtime = $runtimeDll
+    $State.Backup = $backupDll
+    $lockPath = Join-Path $runtime '.python313.dll.swap.lock'
+    $null = Get-HoblPythonDllFile $lockPath -AllowMissing
+    $State.Lock = Invoke-HoblPythonDllRetry {
+        [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    }
+    $backup = Get-HoblPythonDllFile $backupDll -AllowMissing
+    if ($Selection -eq 'off' -and -not $backup) { return }
+    $null = Get-HoblPythonDllFile $runtimeDll -AllowMissing:($Selection -eq 'off')
+    if ($Selection -eq 'on') {
+        $null = Get-HoblPythonDllFile $overrideDll
+        $overrideHash = Get-HoblPythonDllHash $overrideDll
+        $runtimeHash = Get-HoblPythonDllHash $runtimeDll
+    }
+    if ($backup) {
+        $State.StockHash = Get-HoblPythonDllHash $backupDll
+        $State.RestoreRequired = $true
+        "Preserving existing stock Python DLL backup: $backupDll (SHA-256: $($State.StockHash))" | log
+    } else {
+        if ($runtimeHash -eq $overrideHash) {
+            throw " ERROR - Runtime DLL already matches the Clang DLL without a stock backup; refusing to back it up."
+        }
+        Copy-HoblPythonDllVerified -Source $runtimeDll -Destination $backupDll -ExpectedHash $runtimeHash
+        $State.StockHash = $runtimeHash
+        $State.RestoreRequired = $true
+    }
+    if ($Selection -eq 'off') {
+        "Recovering stock python313.dll from a previously interrupted Clang run: $backupDll" | log
+        Restore-HoblPythonDll $State
+    } else {
+        Copy-HoblPythonDllVerified -Source $overrideDll -Destination $runtimeDll -ExpectedHash $overrideHash -Overwrite
+        "Activated Clang-CL python313.dll from $overrideDll (SHA-256: $overrideHash); stock backup: $backupDll" | log
+    }
+}
 
 $pyenvPaths = @(
     "$env:USERPROFILE\.pyenv\pyenv-win\shims",
@@ -326,6 +460,11 @@ if (-not $WorkloadDrive) {
 
 $workload = & "$PSScriptRoot\fast_api_workload.ps1" -WorkloadDrive $WorkloadDrive -ExpectedVolumeId $ExpectedVolumeId -PythonVersion $pyenvVersion -RequireDevDrive:$RequireDevDrive
 if (-not $workload) { throw " ERROR - Could not initialize FastAPI workload paths." }
+$dllState = @{ RestoreRequired = $false; Lock = $null }
+$testExitCode = $null
+try {
+Initialize-HoblPythonDll -State $dllState -Workload $workload -WorkloadDrive $WorkloadDrive `
+    -PythonVersion $PythonVersion -Architecture $logSuffix -Selection $PythonDllClang
 $reprep = "Remove this configuration's FastAPI marker (see hobl.log) from $scriptDrive\hobl_bin\prep_status on the DUT and re-run."
 if (-not (Test-Path -LiteralPath $workload.Checkout -PathType Container)) {
     " ERROR - FastAPI checkout missing at $($workload.Checkout). $reprep" | log
@@ -529,4 +668,15 @@ $elapsedTime,$buildTime,$testTime,$scenarioRuntime
     $env:PYTEST_PLUGINS = $savedPlugins
     $env:PYTHONPATH = $savedPythonPath
     Remove-Item -LiteralPath $labRoot -Recurse -Force -ErrorAction Stop
+}
+} finally {
+    try {
+        Restore-HoblPythonDll $dllState
+    } catch {
+        " ERROR - Stock Python DLL restoration failed; backup retained at $($dllState.Backup): $($_.Exception.Message)" | log
+        if ($null -ne $testExitCode -and $testExitCode -ne 0) { Exit $testExitCode }
+        throw
+    } finally {
+        if ($dllState.Lock) { $dllState.Lock.Dispose() }
+    }
 }

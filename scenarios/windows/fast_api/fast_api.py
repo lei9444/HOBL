@@ -44,6 +44,7 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'protobuf_upb', 'on', desc="Build and stage native Windows ARM64 protobuf upb extension from approved feed.", valOptions=['off', 'on'])
     Params.setDefault(module, 'cov_sysmon', 'on', desc="Use context-aware sys.monitoring line coverage.", valOptions=['off', 'on'])
     Params.setDefault(module, 'xdist_fast_worker_exit', 'on', desc="Skip worker interpreter finalization after acknowledged shutdown and exit handlers.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'python_dll_clang', 'off', desc="Swap private workload-drive python313.dll with DUT-staged python313_clang23_full_lto_lse_pgo.dll during run and restore stock afterward (Windows ARM64 3.13.17 only).", valOptions=['off', 'on'])
 
 
     def setUp(self):
@@ -57,6 +58,12 @@ class FastApi(core.app_scenario.Scenario):
         self.python_version = Params.get(self.module, 'python_version')
         if self.python_version not in ('3.12.10', '3.13.17'):
             raise ValueError(f"{self.module}:python_version must be '3.12.10' or '3.13.17'.")
+        self.python_dll_clang = Params.get(self.module, 'python_dll_clang')
+        if self.python_dll_clang not in ('off', 'on'):
+            raise ValueError(f"{self.module}:python_dll_clang must be 'off' or 'on'.")
+        drive = Params.get(self.module, 'workload_drive').strip()
+        if self.python_dll_clang == 'on' and (self.python_version != '3.13.17' or not drive):
+            raise ValueError(f"{self.module}:python_dll_clang requires python_version=3.13.17 and a workload_drive.")
         venv_name = '.venv' if self.python_version == '3.12.10' else '.venv-' + self.python_version
         selection = Params.get(self.module, 'trace_loop')
         self.scenario_managed_trace = selection != '0'
@@ -119,7 +126,7 @@ class FastApi(core.app_scenario.Scenario):
                 enabled = self.opt_profile == 'all' or (self.opt_profile == 'windows_only' and name in windows_only)
                 setattr(self, name, enabled_value if enabled else ('stock' if name == 'cov_variant' else 'off'))
         logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,
-                     ", ".join(f"{name}={getattr(self, name)}" for name in optimizations))
+                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'python_dll_clang')))
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -135,7 +142,6 @@ class FastApi(core.app_scenario.Scenario):
 
         self.target = f"{self.dut_exec_path}\\{self.resources}"
         source = os.path.join("scenarios", "windows", self.module, self.resources)
-        drive = Params.get(self.module, 'workload_drive').strip()
         require_dev_drive = drive.lower() == 'devdrive'
         prep_suffix = self.prep_version
         if self.python_version != '3.12.10':
@@ -262,6 +268,7 @@ class FastApi(core.app_scenario.Scenario):
                             f' -ProtobufUpb {self.protobuf_upb}'
                             f' -PythonVersion {self.python_version}'
                             f' -CovSysmon {self.cov_sysmon} -XdistFastWorkerExit {self.xdist_fast_worker_exit}'
+                            f' -PythonDllClang {self.python_dll_clang}'
                             f'{self.drive_arg}{trace_arg}'], timeout=3600)
             except Exception:
                 try:

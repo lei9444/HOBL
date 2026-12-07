@@ -37,6 +37,48 @@ saved values; switch back to `custom` to resume individual A/B controls.
 `hobl.log` records the resolved profile and every effective switch. No re-prep,
 runner/workload changes or prep-version bump is required.
 
+## Optional Clang-CL Python DLL comparison
+
+`fast_api:python_dll_clang=off|on` defaults to **off** and is independent of every
+`opt_profile` preset. It requires Windows ARM64, `python_version=3.13.17`, and an
+explicit `workload_drive` (a letter or `devdrive`). Place your compatible prebuilt
+DLL once at:
+
+```text
+<WorkloadDrive>\hobl_workloads\fast_api\python313_clang23_full_lto_lse_pgo.dll
+```
+
+For example, the fixed path on E: is
+`E:\hobl_workloads\fast_api\python313_clang23_full_lto_lse_pgo.dll`; no rename or
+binary commit/upload is needed. The experiment changes only that workload
+drive's managed `python-3.13.17-arm\python313.dll`, never shared pyenv or `.venv`.
+Use an ABI-compatible DLL from a trusted source; hash verification proves copy
+integrity, not compiler provenance or CPU-feature compatibility.
+
+Before any scenario Python invocation, `on` creates and verifies
+`python313.dll.stock.bak`, then activates the override with SHA-256 verification.
+Copies are staged to unique temporary files and atomically published so a killed
+copy cannot become a partial authoritative backup. Existing stock backups are
+preserved, and an identical runtime/override without a backup is rejected.
+Symlink/reparse DLLs or runtime ancestors are refused. A per-runtime file lock
+prevents concurrent HOBL swaps/recovery while the workload runs.
+
+An outer `finally` restores and verifies stock after runtime validation,
+Build/Test, reporting and overlay cleanup, including failures. Transient file
+locks are retried briefly; persistent restore errors fail loudly and retain the
+backup. An existing nonzero pytest status is preserved even if restoration
+fails. Hard process termination cannot run `finally`: the next eligible run,
+including `python_dll_clang=off`, restores from the surviving stock backup before
+starting Python. After a hard kill, let surviving Python processes exit so
+recovery can replace the DLL; no manual deletion of the stock backup is needed.
+Interrupted `.tmp` files are not treated as stock backups.
+
+Swap/recovery/restoration are outside measured Build/Test and selected-loop
+Start/Stop. Logs record the override path and activated/restored SHA-256 hashes.
+Keep the profile, Python version, workers and loops fixed and compare
+`fast_api:python_dll_clang=off` versus `on`. No prep-version bump or re-prep is
+required, and macOS is unchanged.
+
 ## Run it standalone (Windows)
 
 ```powershell
