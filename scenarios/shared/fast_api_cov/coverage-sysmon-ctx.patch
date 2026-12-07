@@ -36,27 +36,28 @@ Upstream notices: https://github.com/coveragepy/coveragepy/blob/7.17.2/NOTICE.tx
 @@ -230,5 +230,9 @@
          # useful as identity.
          self.code_objects: list[CodeType] = []
-+        self._dirty_codes: set[CodeType] = set()
++        self._dirty_codes: dict[int, CodeType] = {}
 +        self._line_data: dict[int, TTraceFileData] = {}
 +        self._single_line_codes: dict[int, tuple[TTraceFileData, int]] = {}
 +        self._paused_codes: list[tuple[CodeType, CodeInfo]] = []
  
          # Map filename:__name__ -> set(id(code_object))
          self.filename_code_ids: dict[str, set[int]] = collections.defaultdict(set)
-@@ -280,9 +283,30 @@
+@@ -280,9 +283,31 @@
                      register(events.BRANCH_RIGHT, self.sysmon_branch_either)
                      register(events.BRANCH_LEFT, self.sysmon_branch_either)
              else:
 -                register(events.LINE, self.sysmon_line_lines)
 +                if self.stats is None and not LOG:
 +                    line_get = self._line_data.get
-+                    dirty_add = self._dirty_codes.add
++                    dirty = self._dirty_codes
 +
 +                    def _fast_line(code: CodeType, line_number: TLineNo) -> MonitorReturn:
-+                        file_data = line_get(id(code))
++                        cid = id(code)
++                        file_data = line_get(cid)
 +                        if file_data is not None:
 +                            file_data.add(line_number)
-+                            dirty_add(code)
++                            dirty[cid] = code
 +                        return DISABLE
 +
 +                    self._fast_line_cb = _fast_line
@@ -115,7 +116,7 @@ Upstream notices: https://github.com/coveragepy/coveragepy/blob/7.17.2/NOTICE.tx
 +        if self._dirty_codes and self.sysmon_on:
 +            with self.lock:
 +                if self.sysmon_on and self._dirty_codes:
-+                    dirty = list(self._dirty_codes)
++                    dirty = list(self._dirty_codes.values())
 +                    self._dirty_codes.clear()
 +                    assert sys_monitoring is not None
 +                    set_local = sys_monitoring.set_local_events
@@ -150,7 +151,7 @@ Upstream notices: https://github.com/coveragepy/coveragepy/blob/7.17.2/NOTICE.tx
 @@ -458,4 +506,6 @@
          if code_info is not None and code_info.file_data is not None:
              code_info.file_data.add(line_number)  # type: ignore
-+            self._dirty_codes.add(code)
++            self._dirty_codes[id(code)] = code
 +            self._activity = True
          # log(f"adding {line_number=}")
          return DISABLE

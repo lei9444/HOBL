@@ -14,6 +14,51 @@ import coverage.sysmon as sysmon
 
 
 class MonitoringTests(unittest.TestCase):
+    def test_dirty_callbacks_track_identity_without_hashing_code_objects(self):
+        class HashForbiddenCode:
+            def __hash__(self):
+                raise AssertionError("Line callbacks must not hash code objects")
+
+        for stats in (False, True):
+            monitoring = Mock(COVERAGE_ID=1)
+            with self.subTest(stats=stats), patch.object(sysmon, "COLLECT_STATS", stats), \
+                    patch.object(sysmon, "sys_monitoring", monitoring):
+                tracer = sysmon.SysMonitor()
+                tracer.data = {}
+                codes = [HashForbiddenCode(), HashForbiddenCode()]
+                lines = set()
+                for code in codes:
+                    tracer._line_data[id(code)] = lines
+                    tracer.code_infos[id(code)] = sysmon.CodeInfo(
+                        tracing=True, file_data=lines, byte_to_line=None, branch_resolver=None)
+                tracer.start()
+                try:
+                    callback = tracer.sysmon_line_lines if stats else tracer._fast_line_cb
+                    callback(codes[0], 10)
+                    callback(codes[0], 11)
+                    callback(codes[1], 20)
+                    self.assertEqual(lines, {10, 11, 20})
+                    self.assertEqual(set(tracer._dirty_codes), {id(code) for code in codes})
+                    for code in codes:
+                        self.assertIs(tracer._dirty_codes[id(code)], code)
+                    self.assertTrue(tracer.activity())
+                    monitoring.restart_events.reset_mock()
+                    tracer.reset_activity()
+                    monitoring.restart_events.assert_not_called()
+                    rearmed = monitoring.set_local_events.call_args_list
+                    self.assertEqual(len(rearmed), 4)
+                    for index, code in enumerate(codes):
+                        disable, enable = rearmed[index * 2:index * 2 + 2]
+                        self.assertIs(disable.args[1], code)
+                        self.assertIs(enable.args[1], code)
+                        self.assertEqual((disable.args[2], enable.args[2]), (0, sys.monitoring.events.LINE))
+                    self.assertFalse(tracer._dirty_codes)
+                    self.assertFalse(tracer.activity())
+                    callback(codes[0], 12)
+                    self.assertIs(tracer._dirty_codes[id(codes[0])], codes[0])
+                finally:
+                    tracer.stop()
+
     def test_unsupported_features_preserve_the_stock_core(self):
         for options, dynamic, expected in (
             ({"branch": True}, False, "CTracer"),
