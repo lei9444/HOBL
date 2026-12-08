@@ -37,14 +37,16 @@ and `fast_api:opt_profile=windows_only`: Mac is stock, while Windows enables onl
 `protobuf_upb`. Keep Python, worker count and loops fixed. No re-prep is needed;
 the host resolves existing runner arguments, with no workload/script changes.
 
-The symmetric `python_version` dropdown selects **3.13.17 (default)** or
-**3.12.10**, using `mac_fast_api:python_version=3.12.10` (Windows:
+The symmetric `python_version` dropdown selects **3.13.17 (default)**,
+**3.12.10** or **3.14.10**, using `mac_fast_api:python_version=3.12.10` (Windows:
 `fast_api:python_version=3.12.10`). Prep version stays 11: 3.12.10 preserves
 the existing `.venv` and `mac_fast_api11` marker, while 3.13.17 uses
-`.venv-3.13.17` and `mac_fast_api11_py3_13_17`. Missing versions prepare
+`.venv-3.13.17` and `mac_fast_api11_py3_13_17`. Version 3.14.10 uses
+`.venv-3.14.10` and `mac_fast_api11_py3_14_10`; existing 3.12/3.13
+markers and environments remain untouched. Missing versions prepare
 automatically; switching back reuses existing prep without manual cleanup or
 rebuilding the other version's venv. Trace recovery uses the selected venv.
-Both scripts accept `--python-version 3.12.10|3.13.17`; for the runner this
+Both scripts accept `--python-version 3.12.10|3.13.17|3.14.10`; for the runner this
 option follows `WORKERS LOOP_NUM` like the other named flags.
 
 `mac_fast_api` defaults to `cov_variant=combined` and enables the same eight

@@ -22,7 +22,7 @@ param(
     [ValidateSet('off', 'on')][string]$WinNtFinalpath = "on",
     [ValidateSet('off', 'on')][string]$ProtobufUpb = "on",
     [ValidateRange(1, 2147483647)][int]$LoopNum = 1,
-    [ValidateSet('3.12.10', '3.13.17')][string]$PythonVersion = "3.13.17",
+    [ValidateSet('3.12.10', '3.13.17', '3.14.10')][string]$PythonVersion = "3.13.17",
     [ValidateSet('off', 'on')][string]$CovSysmon = "on",
     [ValidateSet('off', 'on')][string]$XdistFastWorkerExit = "on",
     [ValidateSet('off', 'on')][string]$PythonDllClang = "off",
@@ -207,19 +207,23 @@ function Restore-HoblPythonDll {
     Copy-HoblPythonDllVerified -Source $State.Backup -Destination $State.Runtime -ExpectedHash $stockHash -Overwrite
     Invoke-HoblPythonDllRetry { Remove-Item -LiteralPath $State.Backup -Force -ErrorAction Stop }
     $State.RestoreRequired = $false
-    "Restored stock python313.dll (SHA-256: $stockHash)" | log
+    "Restored stock $(Split-Path -Leaf $State.Runtime) (SHA-256: $stockHash)" | log
 }
 
 function Initialize-HoblPythonDll {
     param([hashtable]$State, [hashtable]$Workload, [string]$WorkloadDrive,
           [string]$PythonVersion, [string]$Architecture, [ValidateSet('off', 'on')][string]$Selection)
-    if ($Selection -eq 'on' -and ($Architecture -ne 'ARM64' -or $PythonVersion -ne '3.13.17' -or -not $WorkloadDrive)) {
-        throw " ERROR - python_dll_clang requires Windows ARM64, Python 3.13.17 and a private workload drive."
+    $dllNames = @{
+        '3.13.17' = @{ Runtime = 'python313.dll'; Override = 'python313_clang23_full_lto_lse_pgo.dll' }
+        '3.14.10' = @{ Runtime = 'python314.dll'; Override = 'python314_clang23_tailcall_full_lto_lse_pgo.dll' }
     }
-    if (-not $WorkloadDrive -or $PythonVersion -ne '3.13.17') { return }
+    if ($Selection -eq 'on' -and ($Architecture -ne 'ARM64' -or -not $dllNames.ContainsKey($PythonVersion) -or -not $WorkloadDrive)) {
+        throw " ERROR - python_dll_clang requires Windows ARM64, Python 3.13.17 or 3.14.10 and a private workload drive."
+    }
+    if (-not $WorkloadDrive -or -not $dllNames.ContainsKey($PythonVersion)) { return }
     $root = [IO.Path]::GetFullPath((Split-Path -Parent $Workload.Venv))
     $runtime = [IO.Path]::GetFullPath($Workload.Runtime)
-    $tag = if ($Architecture -eq 'ARM64') { '3.13.17-arm' } else { '3.13.17' }
+    $tag = if ($Architecture -eq 'ARM64') { "$PythonVersion-arm" } else { $PythonVersion }
     if ($runtime -ne (Join-Path $root "python-$tag") -or (Split-Path -Qualifier $root) -ne $WorkloadDrive) {
         throw " ERROR - Refusing DLL management outside the selected private workload runtime: $runtime"
     }
@@ -229,12 +233,13 @@ function Initialize-HoblPythonDll {
         }
     }
     $null = Get-HoblPythonDllFile (Join-Path $runtime '.hobl-runtime')
-    $overrideDll = Join-Path $root 'python313_clang23_full_lto_lse_pgo.dll'
-    $runtimeDll = Join-Path $runtime 'python313.dll'
-    $backupDll = Join-Path $runtime 'python313.dll.stock.bak'
+    $dllName = $dllNames[$PythonVersion].Runtime
+    $overrideDll = Join-Path $root $dllNames[$PythonVersion].Override
+    $runtimeDll = Join-Path $runtime $dllName
+    $backupDll = Join-Path $runtime "$dllName.stock.bak"
     $State.Runtime = $runtimeDll
     $State.Backup = $backupDll
-    $lockPath = Join-Path $runtime '.python313.dll.swap.lock'
+    $lockPath = Join-Path $runtime ".$dllName.swap.lock"
     $null = Get-HoblPythonDllFile $lockPath -AllowMissing
     $State.Lock = Invoke-HoblPythonDllRetry {
         [IO.File]::Open($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
@@ -260,11 +265,11 @@ function Initialize-HoblPythonDll {
         $State.RestoreRequired = $true
     }
     if ($Selection -eq 'off') {
-        "Recovering stock python313.dll from a previously interrupted Clang run: $backupDll" | log
+        "Recovering stock $dllName from a previously interrupted Clang run: $backupDll" | log
         Restore-HoblPythonDll $State
     } else {
         Copy-HoblPythonDllVerified -Source $overrideDll -Destination $runtimeDll -ExpectedHash $overrideHash -Overwrite
-        "Activated Clang-CL python313.dll from $overrideDll (SHA-256: $overrideHash); stock backup: $backupDll" | log
+        "Activated Clang-CL $dllName from $overrideDll (SHA-256: $overrideHash); stock backup: $backupDll" | log
     }
 }
 

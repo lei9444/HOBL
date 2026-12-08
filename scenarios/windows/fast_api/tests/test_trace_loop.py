@@ -276,6 +276,28 @@ class TraceLoopTests(unittest.TestCase):
         self.scenario._upload.assert_not_called()
         self.scenario.checkPrepStatus.assert_not_called()
 
+    def test_python314_clang_preserves_selected_runtime_and_cpu_flags(self):
+        self.values.update({('fast_api', 'python_version'): '3.14.10',
+                            ('fast_api', 'python_dll_clang'): 'on', ('fast_api', 'cpu_only'): 'on',
+                            ('fast_api', 'workload_drive'): 'F:', ('fast_api', 'opt_profile'): 'stock'})
+        s = self.scenario
+        volume = '11111111-2222-3333-4444-555555555555'
+        s._check_remote_file_exists = Mock(return_value=True)
+        s._call.side_effect = lambda command, **kw: ('\\\\?\\Volume{%s}\\' % volume
+                                                   if command[0] == 'mountvol.exe' else self.rpc(command, **kw))
+        s.setUp()
+        s.checkPrepStatus.assert_called_once_with(['fast_api13_py3_14_10_drive_v2_F_' + volume])
+        s._check_remote_file_exists.assert_called_once_with(
+            fr'F:\hobl_workloads\fast_api\.venv-3.14.10\fast_api13_py3_14_10_drive_v2_F_{volume}.ready',
+            in_exec_path=False)
+        s.runTest()
+        for command in self.commands('fast_api_run.ps1'):
+            self.assertIn('-PythonVersion 3.14.10', command)
+            self.assertIn('-PythonDllClang on', command)
+            self.assertIn('-CpuOnly on', command)
+            self.assertIn('-CovVariant stock', command)
+        s.createPrepStatusControlFile.assert_not_called()
+
     def test_cpu_only_independent_selection_and_rpc_forwarding(self):
         self.assertEqual(self.values['fast_api', 'cpu_only'], 'off')
         for profile in ('custom', 'all', 'windows_only', 'stock'):
@@ -563,7 +585,7 @@ class TraceLoopTests(unittest.TestCase):
                     s.setUp()
                     for name in ('hobl_cov_lab.py', 'hobl_cpu_probe.py', 'report-reuse.patch', 'coverage-bitmap.patch',
                                  'coverage-winabs.patch', 'ntpath-312-realpath.patch', 'ntpath-313-realpath.patch', 'hobl_realpath_lab.py',
-                                 'proactor-312-iocp-wakeup.patch', 'proactor-313-iocp-wakeup.patch', 'hobl_proactor_lab.py', 'coverage-numbits.patch',
+                                 'proactor-312-iocp-wakeup.patch', 'proactor-313-iocp-wakeup.patch', 'proactor-314-iocp-wakeup.patch', 'hobl_proactor_lab.py', 'coverage-numbits.patch',
                                  'coverage-sqlite-keepopen.patch', 'xdist-parallel-start.patch', 'xdist-early-exit.patch',
                                  'coverage-buffered-lines.patch', 'xdist-no-dup-cov.patch', 'hobl_finalpath_lab.py', 'hobl_protobuf_upb.py',
                                  'coverage-sysmon-ctx.patch', 'xdist-fast-worker-exit.patch',
@@ -785,14 +807,14 @@ class TraceLoopTests(unittest.TestCase):
         resources = Path(__file__).parents[1] / 'fast_api_resources'
         for name in ('fast_api_prep.ps1', 'fast_api_run.ps1'):
             text = (resources / name).read_text(encoding='utf-8-sig')
-            self.assertIn('[ValidateSet(\'3.12.10\', \'3.13.17\')][string]$PythonVersion = "3.13.17"', text)
+            self.assertIn('[ValidateSet(\'3.12.10\', \'3.13.17\', \'3.14.10\')][string]$PythonVersion = "3.13.17"', text)
             self.assertIn('$pyenvVersion = $PythonVersion', text)
             self.assertIn('$pyenvVersion = "$PythonVersion-arm"', text)
             self.assertNotRegex(text, r'(?m)^\s*pyenv install[^\n]*(?:\s-f(?:\s|$)|--force)')
         runner = (resources / 'fast_api_run.ps1').read_text(encoding='utf-8-sig')
         code = re.search(r'\$validationCode = @"\n(.*?)\n"@', runner, re.S)[1]
-        for expected in ('3.12.10', '3.13.17'):
-            for version in ('3.12.10', '3.13.17'):
+        for expected in ('3.12.10', '3.13.17', '3.14.10'):
+            for version in ('3.12.10', '3.13.17', '3.14.10'):
                 with self.subTest(version=version, expected=expected):
                     fixture = (
                         "import sys, types; "
@@ -816,14 +838,14 @@ class TraceLoopTests(unittest.TestCase):
             s._call.side_effect = lambda command, **kw: (
                 '\\\\?\\Volume{%s}\\' % volume if command[0] == 'mountvol.exe' else
                 'F: \\\\?\\Volume{%s}\\' % volume if 'fast_api_dev_drive.ps1' in command[1] else self.rpc(command, **kw))
-            for version in ('3.12.10', '3.13.17'):
+            for version in ('3.12.10', '3.13.17', '3.14.10'):
                 for fresh in (False, True):
                     with self.subTest(drive=drive, version=version, fresh=fresh):
                         self.values.update({('fast_api', 'workload_drive'): drive, ('fast_api', 'python_version'): version})
-                        suffix = '13' + ('_py3_13_17' if version == '3.13.17' else '')
+                        suffix = '13' + ('_py' + version.replace('.', '_') if version != '3.12.10' else '')
                         if drive:
                             suffix += '_drive_v2_F_' + volume
-                        venv = '.venv' if version == '3.12.10' else '.venv-3.13.17'
+                        venv = '.venv' if version == '3.12.10' else '.venv-' + version
                         s.checkPrepStatus.reset_mock()
                         s.checkPrepStatus.return_value = fresh
                         s.createPrepStatusControlFile.reset_mock()
@@ -847,7 +869,7 @@ class TraceLoopTests(unittest.TestCase):
                         self.assertTrue(all('-PythonVersion ' + version in cmd for cmd in self.commands('fast_api_run.ps1')))
 
     def test_invalid_python_version_precedes_devdrive_and_prep(self):
-        for version in ('', '3.13', '3.13.17-arm', '3.12.11', '3.13.17 -Other'):
+        for version in ('', '3.13', '3.13.17-arm', '3.12.11', '3.13.17 -Other', '3.14.9', '3.14.10-arm'):
             with self.subTest(version=version):
                 self.values.update({('fast_api', 'python_version'): version, ('fast_api', 'workload_drive'): 'devdrive'})
                 with self.assertRaisesRegex(ValueError, 'python_version'):

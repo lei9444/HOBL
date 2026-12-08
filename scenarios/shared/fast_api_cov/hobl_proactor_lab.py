@@ -22,6 +22,10 @@ STOCK_SHA256 = {
         "windows_events.py": "8209631826ac4a8ff6f43e27eecb584a391b54e671a05b6938bf4ad58e6273e9",
         "proactor_events.py": "a99400596b3148ed08a3d20754c43dbc4efbee95492889410f928ef58c427895",
     },
+    (3, 14, 10): {
+        "windows_events.py": "c88b8c0f6bf0619649587ffba1e4623d3fa621036470ce987a0ac7269a211cb2",
+        "proactor_events.py": "a99400596b3148ed08a3d20754c43dbc4efbee95492889410f928ef58c427895",
+    },
 }
 IOCP_SHA256 = {
     (3, 12, 10): {
@@ -32,10 +36,15 @@ IOCP_SHA256 = {
         "windows_events.py": "a15902d171f8ee81cb1aaa7d439d9ed7d625ee5dc586c4f018446901c74cd576",
         "proactor_events.py": "45ecbd818256b96bd29682a57d8dd2e9ad0e70d3c8964a84875c43193a8f3c46",
     },
+    (3, 14, 10): {
+        "windows_events.py": "5d7ec01d048e206368d81de6862a579fd5928fcd99596e7d9473a3e866cce0de",
+        "proactor_events.py": "45ecbd818256b96bd29682a57d8dd2e9ad0e70d3c8964a84875c43193a8f3c46",
+    },
 }
 PATCHES = {
     (3, 12, 10): "proactor-312-iocp-wakeup.patch",
     (3, 13, 17): "proactor-313-iocp-wakeup.patch",
+    (3, 14, 10): "proactor-314-iocp-wakeup.patch",
 }
 MODULES = {f"asyncio.{name}": name + ".py" for name in ("windows_events", "proactor_events")}
 _activation = None
@@ -45,7 +54,7 @@ _root = None
 def check_runtime():
     version = sys.version_info[:3]
     if sys.platform != "win32" or sys.implementation.name != "cpython" or version not in PATCHES:
-        raise ValueError("The IOCP overlay requires Windows CPython 3.12.10 or 3.13.17")
+        raise ValueError("The IOCP overlay requires Windows CPython 3.12.10, 3.13.17 or 3.14.10")
     return version
 
 

@@ -349,10 +349,11 @@ class HostTests(unittest.TestCase):
         prepared = {'mac_fast_api11'}
         s.checkPrepStatus.side_effect = lambda markers: markers[0] not in prepared
         s.createPrepStatusControlFile.side_effect = lambda suffix: prepared.add('mac_fast_api' + suffix)
-        for version, fresh in (('3.12.10', False), ('3.13.17', True), ('3.12.10', False), ('3.13.17', False)):
+        for version, fresh in (('3.12.10', False), ('3.13.17', True), ('3.14.10', True),
+                               ('3.12.10', False), ('3.13.17', False), ('3.14.10', False)):
             with self.subTest(version=version, fresh=fresh):
                 self.values.update({('mac_fast_api', 'python_version'): version, ('mac_fast_api', 'trace_loop'): '2'})
-                suffix = '11' + ('_py3_13_17' if version == '3.13.17' else '')
+                suffix = '11' + ('_py' + version.replace('.', '_') if version != '3.12.10' else '')
                 s._call.reset_mock()
                 s.createPrepStatusControlFile.reset_mock()
                 s.checkPrepStatus.reset_mock()
@@ -371,12 +372,12 @@ class HostTests(unittest.TestCase):
                 self.assertTrue(all("'" not in call.args[0][1] for call in s._call.call_args_list))
                 s.trace_pending = True
                 s._abort_trace()
-                venv = '.venv' if version == '3.12.10' else '.venv-3.13.17'
+                venv = '.venv' if version == '3.12.10' else '.venv-' + version
                 self.assertEqual(s._call.call_args.args[0][0], s.target + '/' + venv + '/bin/python')
-        self.assertEqual(prepared, {'mac_fast_api11', 'mac_fast_api11_py3_13_17'})
+        self.assertEqual(prepared, {'mac_fast_api11', 'mac_fast_api11_py3_13_17', 'mac_fast_api11_py3_14_10'})
 
     def test_invalid_python_versions_fail_before_rpc_or_prep(self):
-        for version in ('', '3.13', '3.12.11', '3.13.17-arm', '3.13.17 --other'):
+        for version in ('', '3.13', '3.12.11', '3.13.17-arm', '3.13.17 --other', '3.14.9', '3.14.10-arm'):
             self.values['mac_fast_api', 'python_version'] = version
             with self.assertRaisesRegex(ValueError, 'python_version'):
                 self.scenario.setUp()
@@ -720,7 +721,7 @@ fixture_python() {
         shells = [shutil.which('bash'), shutil.which('sh')]
         with tempfile.TemporaryDirectory(prefix='mac-version-layout-') as temp:
             root = Path(temp)
-            for name in ('.venv', '.venv-3.13.17'):
+            for name in ('.venv', '.venv-3.13.17', '.venv-3.14.10'):
                 bin_dir = root / name / 'bin'
                 bin_dir.mkdir(parents=True)
                 for executable in ('python', 'uv'):
@@ -728,10 +729,10 @@ fixture_python() {
                     (bin_dir / executable).chmod(0o755)
                 (root / name / 'sentinel').write_text('preserve')
             for shell in filter(None, shells):
-                for version in (None, '3.12.10', '3.13.17'):
+                for version in (None, '3.12.10', '3.13.17', '3.14.10'):
                     expected = version or '3.13.17'
                     args = '' if version is None else f'set -- --python-version {version}\n'
-                    venv = '.venv' if expected == '3.12.10' else '.venv-3.13.17'
+                    venv = '.venv' if expected == '3.12.10' else '.venv-' + expected
                     result = subprocess.run([shell, '-c', args + parser + fixture + layout + run_layout +
                                              """printf '%s\\n' "$VENV_PYTHON" "$UV" "$VIRTUAL_ENV"\n"""],
                                             cwd=root, capture_output=True, text=True, timeout=15)
@@ -740,7 +741,7 @@ fixture_python() {
                     self.assertTrue(chosen.endswith('/' + venv), chosen)
                     self.assertEqual(result.stdout.splitlines()[-3:],
                                      [chosen + '/bin/python', chosen + '/bin/uv', chosen])
-                    for other in ('.venv', '.venv-3.13.17'):
+                    for other in ('.venv', '.venv-3.13.17', '.venv-3.14.10'):
                         self.assertEqual((root / other / 'sentinel').read_text(), 'preserve')
                 for invalid in ('--python-version', '--python-version 3.12.11', '--python-version 3.13.17-arm',
                                 '--python-version ""', '--unknown on', '3.13.17'):
@@ -827,10 +828,10 @@ exit 7
         ])
         versioned = []
         for args, expected in accepted:
-            for version in ('3.12.10', '3.13.17'):
+            for version in ('3.12.10', '3.13.17', '3.14.10'):
                 # Preserve omitted WORKERS/LOOP_NUM defaults when adding named options.
                 explicit = (args + ['auto', '1'][len(args):]) if len(args) < 2 else args
-                venv = '.venv' if version == '3.12.10' else '.venv-3.13.17'
+                venv = '.venv' if version == '3.12.10' else '.venv-' + version
                 versioned.append((explicit[:2] + ['--python-version', version] + explicit[2:],
                                   expected + [version, venv]))
                 versioned.append((explicit + ['--python-version', version], expected + [version, venv]))
@@ -877,7 +878,7 @@ exit 7
             text = path.read_text(encoding='utf-8')
             self.assertNotIn(b'\r', path.read_bytes())
             self.assertIn('TARGET_PYTHON_VERSION="3.13.17"', text)
-            self.assertIn('3.12.10|3.13.17)', text)
+            self.assertIn('3.12.10|3.13.17|3.14.10)', text)
             self.assertNotRegex(text, r'pyenv install[^\n]*(?:\s-f(?:\s|$)|--force)')
             self.assertNotIn('brew reinstall', text)
         text = script.read_text(encoding='utf-8')

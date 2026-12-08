@@ -7,7 +7,7 @@ their sum as the scenario runtime — a proxy for Python package build + test pe
 
 ## What HOBL sets up (from `fast_api_resources/fast_api_prep.ps1`)
 
-- Python 3.13.17 by default, or 3.12.10 via `python_version` (per-version venv;
+- Python 3.13.17 by default, or 3.12.10 / 3.14.10 via `python_version` (per-version venv;
   pyenv uses the matching `-arm` tag on Windows ARM64)
 - Visual Studio 2022 C++ build tools (for native extension builds)
 - Git (winget)
@@ -77,23 +77,28 @@ writes; only CPU-state and powercfg queries execute read-only.
 ## Optional Clang-CL Python DLL comparison
 
 `fast_api:python_dll_clang=off|on` defaults to **off** and is independent of every
-`opt_profile` preset. It requires Windows ARM64, `python_version=3.13.17`, and an
-explicit `workload_drive` (a letter or `devdrive`). Place your compatible prebuilt
+`opt_profile` preset. It requires Windows ARM64, `python_version=3.13.17` or
+`3.14.10`, and an explicit `workload_drive` (a letter or `devdrive`). Place your compatible prebuilt
 DLL once at:
 
 ```text
-<WorkloadDrive>\hobl_workloads\fast_api\python313_clang23_full_lto_lse_pgo.dll
+3.13.17: <WorkloadDrive>\hobl_workloads\fast_api\python313_clang23_full_lto_lse_pgo.dll
+3.14.10: <WorkloadDrive>\hobl_workloads\fast_api\python314_clang23_tailcall_full_lto_lse_pgo.dll
 ```
 
 For example, the fixed path on E: is
 `E:\hobl_workloads\fast_api\python313_clang23_full_lto_lse_pgo.dll`; no rename or
 binary commit/upload is needed. The experiment changes only that workload
-drive's managed `python-3.13.17-arm\python313.dll`, never shared pyenv or `.venv`.
+drive's matching managed `python-3.13.17-arm\python313.dll` or
+`python-3.14.10-arm\python314.dll`, never shared pyenv or `.venv`.
 Use an ABI-compatible DLL from a trusted source; hash verification proves copy
 integrity, not compiler provenance or CPU-feature compatibility.
 
 Before any scenario Python invocation, `on` creates and verifies
-`python313.dll.stock.bak`, then activates the override with SHA-256 verification.
+`python313.dll.stock.bak` or `python314.dll.stock.bak` in that runtime, then
+activates the override with SHA-256 verification. Lock files are independently
+`.python313.dll.swap.lock` / `.python314.dll.swap.lock`; a run restores only its
+selected version. Existing 3.13 filenames and recovery behavior are unchanged.
 Copies are staged to unique temporary files and atomically published so a killed
 copy cannot become a partial authoritative backup. Existing stock backups are
 preserved, and an identical runtime/override without a backup is rejected.
@@ -390,7 +395,7 @@ selected trace directory so later loops cannot overwrite that evidence.
 Measure gains from full FastAPI runs on the DUT; no speedup is assumed from
 isolated report timings. Separate cold versus repeated loops and compare
 traced loops only with equally traced loops. Portable fixtures and real
-Python 3.12.10 and 3.13.17 pytest/xdist tests cover these overlays on Windows; native
+Python 3.12.10, 3.13.17 and 3.14.10 pytest/xdist tests cover these overlays on Windows; native
 macOS execution still needs verification in the lab.
 
 ### Windows-only path optimizations
@@ -398,7 +403,7 @@ macOS execution still needs verification in the lab.
 Windows defaults additionally enable `fast_api:cov_winabs=on` (coverage.py
 7.17.2 lazy two-hit leaf-directory lookup using `os.scandir`) and
 `fast_api:realpath_variant=exact` (CPython single-call exact `realpath`).
-The attested patches support both 3.12.10 and 3.13.17 with separate version-keyed
+The attested patches support 3.12.10, 3.13.17 and 3.14.10 with separate version-keyed
 source/code hashes; other interpreter versions fail explicitly.
 They are independent of `cov_variant`. Mac parameters/scripts are unchanged;
 the shared helper defaults both path optimizations to `off` for existing Mac calls.
@@ -449,7 +454,7 @@ than assuming the research results apply to every system.
 
 ### Windows-only IOCP wakeup
 
-Windows also defaults to `fast_api:proactor_wakeup=iocp`. This Python 3.12.10 / 3.13.17
+Windows also defaults to `fast_api:proactor_wakeup=iocp`. This Python 3.12.10 / 3.13.17 / 3.14.10
 experiment posts coalesced IOCP completion packets for cross-thread Proactor
 wakeups instead of creating a loopback TCP self-pipe for every background loop.
 Main-thread signal delivery retains a wakeup fd, using connected loopback UDP
@@ -644,7 +649,7 @@ fast_api:xdist_no_dup_cov=on fast_api:win_nt_finalpath=on
 ```
 
 One composed startup file handles all IOCP/finalpath combinations. The helper
-supports Windows CPython 3.12.10 and 3.13.17 with `realpath_variant=off|stock|exact`.
+supports Windows CPython 3.12.10, 3.13.17 and 3.14.10 with `realpath_variant=off|stock|exact`.
 Preparation verifies/precompiles its private copy; every pytest controller and
 worker checks the loaded function, module location and source hash at session
 start. Finalization verifies source again. Trial receipts include
@@ -670,7 +675,7 @@ The first cache miss downloads and builds **outside timed Build/Test and selecte
 ETL capture**. The initial compiler smoke test took about 4 seconds; the helper
 logs actual compile time, and DUT/toolchain/download overhead varies. Verified
 cache hits perform no download or compilation. The persistent cache is beside
-the workload `.venv`, in `protobuf-upb-cache/6.33.5-cp312-win_arm64` (or `cp313`).
+the workload venv, in `protobuf-upb-cache/6.33.5-cp312-win_arm64` (or `cp313` / `cp314`).
 It survives loop cleanup and later runs. ABI/Python/source metadata and the
 binary SHA-256 are checked before reuse; invalid entries are logged and rebuilt.
 Builds are serialized per cache key and published by directory rename.
@@ -738,30 +743,36 @@ Receipts attest `xdist_fast_worker_exit`, `xdist_remote_path`,
 Prep versions stay Windows 13 / Mac 11; cached prep uploads the new patch files
 individually. Python selection, complete test workload, coverage contexts,
 timing boundaries and CSV keys are unchanged. Deterministic context/line parity
-and shutdown regressions run on both supported Windows ARM64 interpreters;
+and shutdown regressions run on all three supported Windows ARM64 interpreters;
 native Mac and full Lab performance remain for the DUT run, not inferred from
 these correctness fixtures.
 
 ## Notes
 
-- Both platforms expose a `python_version` dropdown: **3.13.17 (default)** or
-  **3.12.10**. Use `fast_api:python_version=3.12.10` or
+- Both platforms expose a `python_version` dropdown: **3.13.17 (default)**,
+  **3.12.10** or **3.14.10**. Use `fast_api:python_version=3.12.10` or
   `mac_fast_api:python_version=3.12.10` to retain the previous runtime.
   Prep versions remain Windows 13 / macOS 11. Version 3.12.10 retains `.venv`
   and `fast_api13` / `mac_fast_api11`; version 3.13.17 uses `.venv-3.13.17`
   and `fast_api13_py3_13_17` / `mac_fast_api11_py3_13_17`.
+  Version 3.14.10 uses `.venv-3.14.10` and
+  `fast_api13_py3_14_10` / `mac_fast_api11_py3_14_10`. Existing 3.12/3.13
+  environments never re-prep just because 3.14 support was added; a missing
+  3.14 environment prepares once automatically without manual cleanup.
   Windows volume-specific markers append `_drive_v2_<DRIVE>_<VOL>` after the
   version suffix, with the matching `.ready` receipt inside the selected venv.
   Selecting a missing version prepares only that version; switching back reuses
   its existing marker/venv without manual cleanup or overwriting the other venv.
   Dev Drive runtimes remain `python-<version>-arm` on ARM64 (without `-arm`
-  on x64), and the sibling protobuf cache already separates `cp312` / `cp313`.
+  on x64), and the sibling protobuf cache separates `cp312` / `cp313` / `cp314`.
   Stale pyenv version catalogs are refreshed only when the target is missing;
   existing shared Python installations are preserved.
 - All existing optimization defaults remain unchanged for either Python version.
   In particular, keep `proactor_wakeup=iocp` for repeated fast runs to avoid the
   stock loopback-TCP wakeup's ephemeral-port pressure. `realpath_variant=exact`
-  and IOCP also retain verified 3.13.17 support for controlled comparisons.
+  and IOCP retain verified support for all three versions. The 3.14 realpath
+  patch reuses byte-identical 3.13 ntpath source with its own code hash; IOCP
+  uses a separate 3.14 patch preserving its policy/shield changes.
   The experimental `platform_nowmi` switch has been removed.
 - For HOBL on Windows, set `workload_drive = devdrive` in `[fast_api]` to require one existing fixed Dev Drive with a drive letter, use a letter such as `E:` for a specific workload volume, or omit it to keep the default paths.
 - The PEP 517 build spins up its own isolated environment. On a proxied corporate network,

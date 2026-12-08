@@ -26,7 +26,7 @@ class MacFastApi(core.app_scenario.Scenario):
     # Set default parameters
     Params.setDefault(module, 'loops', '5')
     Params.setDefault(module, 'workers', 'auto')
-    Params.setDefault(module, 'python_version', '3.13.17', desc="Python runtime with an isolated per-version environment.", valOptions=['3.12.10', '3.13.17'])
+    Params.setDefault(module, 'python_version', '3.13.17', desc="Python runtime with an isolated per-version environment.", valOptions=['3.12.10', '3.13.17', '3.14.10'])
     Params.setDefault(module, 'opt_profile', 'custom', desc="Optimization preset; windows_only uses stock macOS, custom preserves individual switches.", valOptions=['custom', 'all', 'windows_only', 'stock'])
     Params.setDefault(module, 'trace_loop', '0', desc="Capture detailed macOS diagnostics only during this 1-based loop's Build/Test; 0 disables detailed loop capture.")
     Params.setDefault(module, 'cov_variant', 'combined', desc="Coverage report optimization variant.", valOptions=['stock', 'reuse', 'combined'])
@@ -76,8 +76,8 @@ class MacFastApi(core.app_scenario.Scenario):
         if self.opt_profile not in ('custom', 'all', 'windows_only', 'stock'):
             raise ValueError(f"{self.module}:opt_profile must be 'custom', 'all', 'windows_only', or 'stock'.")
         self.python_version = Params.get(self.module, 'python_version')
-        if self.python_version not in ('3.12.10', '3.13.17'):
-            raise ValueError(f"{self.module}:python_version must be '3.12.10' or '3.13.17'.")
+        if self.python_version not in ('3.12.10', '3.13.17', '3.14.10'):
+            raise ValueError(f"{self.module}:python_version must be '3.12.10', '3.13.17', or '3.14.10'.")
         prep_suffix = self.prep_version
         venv_name = '.venv'
         if self.python_version != '3.12.10':

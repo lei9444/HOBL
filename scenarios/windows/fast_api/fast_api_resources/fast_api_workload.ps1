@@ -2,10 +2,10 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 param([string]$WorkloadDrive, [string]$ExpectedVolumeId,
-    [ValidateSet('3.12.10', '3.12.10-arm', '3.13.17', '3.13.17-arm', IgnoreCase = $false)][string]$PythonVersion = '3.13.17',
+    [ValidateSet('3.12.10', '3.12.10-arm', '3.13.17', '3.13.17-arm', '3.14.10', '3.14.10-arm', IgnoreCase = $false)][string]$PythonVersion = '3.13.17',
     [switch]$ValidateOnly, [switch]$RequireDevDrive)
 
-$venvName = if ($PythonVersion -in '3.12.10', '3.12.10-arm') { '.venv' } else { '.venv-3.13.17' }
+$venvName = if ($PythonVersion -in '3.12.10', '3.12.10-arm') { '.venv' } else { '.venv-' + ($PythonVersion -replace '-arm$', '') }
 
 if (-not $WorkloadDrive) {
     if ($RequireDevDrive) { throw " ERROR - A resolved DUT drive letter is required for a Dev Drive run." }

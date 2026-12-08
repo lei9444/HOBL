@@ -331,14 +331,15 @@ function Assert([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw " ERROR - $Message" }
 }
 $pwsh = (Get-Process -Id $PID).Path
-& {
+function Test-DllVersion {
+    param([string]$RuntimeVersion, [string]$DllName, [string]$OverrideName)
     $root = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('hobl-dll-tests-' + [guid]::NewGuid()))).FullName
-    $runtime = (New-Item -ItemType Directory -Path (Join-Path $root 'python-3.13.17-arm')).FullName
+    $runtime = (New-Item -ItemType Directory -Path (Join-Path $root "python-$RuntimeVersion-arm")).FullName
     Set-Content -LiteralPath (Join-Path $runtime '.hobl-runtime') -Value 'managed'
-    $runtimeDll = Join-Path $runtime 'python313.dll'
-    $backupDll = Join-Path $runtime 'python313.dll.stock.bak'
-    $overrideDll = Join-Path $root 'python313_clang23_full_lto_lse_pgo.dll'
-    $workload = @{ Runtime = $runtime; Venv = Join-Path $root '.venv-3.13.17' }
+    $runtimeDll = Join-Path $runtime $DllName
+    $backupDll = Join-Path $runtime "$DllName.stock.bak"
+    $overrideDll = Join-Path $root $OverrideName
+    $workload = @{ Runtime = $runtime; Venv = Join-Path $root ".venv-$RuntimeVersion" }
     $drive = Split-Path -Qualifier $root
     $messages = [System.Collections.Generic.List[string]]::new()
     function log { param([Parameter(ValueFromPipeline)]$Message) process { $messages.Add([string]$Message) } }
@@ -349,7 +350,7 @@ $pwsh = (Get-Process -Id $PID).Path
         [IO.File]::WriteAllText($runtimeDll, 'stock')
         [IO.File]::WriteAllText($overrideDll, 'clang')
     }
-    function Invoke-DllFixture([string]$Selection, [scriptblock]$Body, [string]$Version = '3.13.17',
+    function Invoke-DllFixture([string]$Selection, [scriptblock]$Body, [string]$Version = $RuntimeVersion,
                                [string]$Architecture = 'ARM64', [string]$Drive = $drive) {
         $state = @{ RestoreRequired = $false; Lock = $null }
         try {
@@ -366,6 +367,7 @@ $pwsh = (Get-Process -Id $PID).Path
         Invoke-DllFixture on {
             Assert ((Get-HoblPythonDllHash $runtimeDll) -eq (Get-HoblPythonDllHash $overrideDll)) 'Clang activation hash mismatch.'
             Assert ((Get-HoblPythonDllHash $backupDll) -eq $stockHash) 'Stock backup does not match the original.'
+            Assert (Test-Path -LiteralPath (Join-Path $runtime ".$DllName.swap.lock")) 'Version-specific DLL lock was not used.'
         }
         Assert ((Get-HoblPythonDllHash $runtimeDll) -eq $stockHash -and -not (Test-Path $backupDll)) 'Successful run did not restore and remove backup.'
         $failed = $false
@@ -430,7 +432,7 @@ $pwsh = (Get-Process -Id $PID).Path
             $failed = $false
             try { Invoke-DllFixture on {} } catch { $failed = $_.Exception.Message -like '*reparse point in the private Python runtime path*' }
             Assert $failed 'A junction could redirect DLL writes outside the private runtime.'
-            Assert ((Get-HoblPythonDllHash (Join-Path $relocated 'python313.dll')) -eq $stockHash) 'Junction target DLL changed.'
+            Assert ((Get-HoblPythonDllHash (Join-Path $relocated $DllName)) -eq $stockHash) 'Junction target DLL changed.'
         } finally {
             [IO.Directory]::Delete($runtime)
             [IO.Directory]::Move($relocated, $runtime)
@@ -439,7 +441,7 @@ $pwsh = (Get-Process -Id $PID).Path
         $failed = $false
         try { Copy-HoblPythonDllVerified $overrideDll $backupDll ('0' * 64) } catch { $failed = $_.Exception.Message -like '*SHA-256 mismatch*' }
         Assert ($failed -and -not (Test-Path $backupDll)) 'Unverified partial backup was published.'
-        $partial = Join-Path $runtime 'python313.dll.stock.bak.interrupted.tmp'
+        $partial = Join-Path $runtime "$DllName.stock.bak.interrupted.tmp"
         [IO.File]::WriteAllText($partial, 'partial copy')
         Invoke-DllFixture on { Assert ((Get-HoblPythonDllHash $backupDll) -eq $stockHash) 'Partial temp file became authoritative stock.' }
         Remove-Item -LiteralPath $partial
@@ -457,7 +459,7 @@ $pwsh = (Get-Process -Id $PID).Path
             $state = @{ RestoreRequired = $false; Lock = $null }
             $held = $null
             try {
-                Initialize-HoblPythonDll $state $workload $drive '3.13.17' 'ARM64' on
+                Initialize-HoblPythonDll $state $workload $drive $RuntimeVersion 'ARM64' on
                 $competing = $false
                 try { Invoke-DllFixture off {} } catch { $competing = $true }
                 Assert ($competing -and [IO.File]::ReadAllText($runtimeDll) -eq 'clang') 'Concurrent off run restored a running transaction.'
@@ -471,13 +473,16 @@ $pwsh = (Get-Process -Id $PID).Path
             }
         }
         Assert (-not @(Get-ChildItem -LiteralPath $runtime -Filter '*.tmp').Count) 'DLL transaction leaked a partial copy.'
-        Assert (($messages -join "`n").Contains('Recovering stock python313.dll')) 'Recovery was not logged.'
-        Assert (($messages -join "`n").Contains('Activated Clang-CL python313.dll')) 'Activation was not logged.'
-        Assert (($messages -join "`n").Contains('Restored stock python313.dll')) 'Restoration was not logged.'
+        Assert (($messages -join "`n").Contains("Recovering stock $DllName")) 'Recovery was not logged.'
+        Assert (($messages -join "`n").Contains("Activated Clang-CL $DllName")) 'Activation was not logged.'
+        Assert (($messages -join "`n").Contains("Restored stock $DllName")) 'Restoration was not logged.'
+        Write-Host "PASS: $RuntimeVersion $DllName activation, restore, interrupted recovery and lock/reparse refusal."
     } finally {
         Remove-Item -LiteralPath $root -Recurse -Force
     }
 }
+Test-DllVersion '3.13.17' 'python313.dll' 'python313_clang23_full_lto_lse_pgo.dll'
+Test-DllVersion '3.14.10' 'python314.dll' 'python314_clang23_tailcall_full_lto_lse_pgo.dll'
 Write-Host 'PASS: private DLL activation, verified atomic backup, failure restore, interrupted recovery, reparse refusal and lock retries (temporary files only).'
 foreach ($name in 'fast_api_prep.ps1', 'fast_api_run.ps1') {
     $ast = (Get-Command (Join-Path $resources $name)).ScriptBlock.Ast
@@ -488,7 +493,7 @@ foreach ($name in 'fast_api_prep.ps1', 'fast_api_run.ps1') {
         'param($Version, $Processor)' + "`n" +
         '$PythonVersion = $Version; $arch = "64-bit"; $processorArch = $Processor' + "`n" +
         $architecture + "`n" + '[pscustomobject]@{ Requested = $PythonVersion; Pyenv = $pyenvVersion }')
-    foreach ($version in '3.12.10', '3.13.17') {
+    foreach ($version in '3.12.10', '3.13.17', '3.14.10') {
         Assert ((& $binding -PythonVersion $version) -eq $version) "$name rejected a supported Python."
         foreach ($processor in 'AMD64', 'ARM64') {
             $chosen = & $selection $version $processor
@@ -496,21 +501,22 @@ foreach ($name in 'fast_api_prep.ps1', 'fast_api_run.ps1') {
             Assert ($chosen.Requested -eq $version -and $chosen.Pyenv -eq $expected) "$name overwrote the version parameter."
         }
     }
-    foreach ($version in '', '3.13', '3.13.17-arm', '3.12.11', '3.13.17 -Other') {
+    foreach ($version in '', '3.13', '3.13.17-arm', '3.12.11', '3.13.17 -Other', '3.14.9', '3.14.10-arm') {
         $rejected = $false
         try { & $binding -PythonVersion $version | Out-Null } catch { $rejected = $true }
         Assert $rejected "$name accepted invalid Python version."
     }
     if ($name -eq 'fast_api_prep.ps1') {
         & $binding -PrepReceipt 'fast_api13_py3_13_17_drive_v2_R_11111111-2222-3333-4444-555555555555.ready' | Out-Null
+        & $binding -PrepReceipt 'fast_api13_py3_14_10_drive_v2_R_11111111-2222-3333-4444-555555555555.ready' | Out-Null
     }
 }
 & {
     $layout = Join-Path $resources 'fast_api_workload.ps1'
     $volumeId = '11111111-2222-3333-4444-555555555555'
     $scriptDrive = Split-Path -Qualifier $resources
-    foreach ($version in '3.12.10', '3.12.10-arm', '3.13.17', '3.13.17-arm') {
-        $venv = if ($version -like '3.12.10*') { '.venv' } else { '.venv-3.13.17' }
+    foreach ($version in '3.12.10', '3.12.10-arm', '3.13.17', '3.13.17-arm', '3.14.10', '3.14.10-arm') {
+        $venv = if ($version -like '3.12.10*') { '.venv' } else { '.venv-' + ($version -replace '-arm$', '') }
         $paths = & $layout -PythonVersion $version -ValidateOnly
         Assert ($paths.Venv -eq "$scriptDrive\hobl_bin\fast_api_resources\$venv") 'Default-drive venv isolation failed.'
     }
@@ -526,8 +532,8 @@ foreach ($name in 'fast_api_prep.ps1', 'fast_api_run.ps1') {
             UniqueId = if ($FilePath -and $FilePath -eq $layoutFixture.ForeignPath) { 'wrong-volume' } else { $volumeId }
         }
     }
-    foreach ($version in '3.12.10', '3.12.10-arm', '3.13.17', '3.13.17-arm') {
-        $venv = if ($version -like '3.12.10*') { '.venv' } else { '.venv-3.13.17' }
+    foreach ($version in '3.12.10', '3.12.10-arm', '3.13.17', '3.13.17-arm', '3.14.10', '3.14.10-arm') {
+        $venv = if ($version -like '3.12.10*') { '.venv' } else { '.venv-' + ($version -replace '-arm$', '') }
         $layoutFixture.Checked.Clear()
         $paths = & $layout -WorkloadDrive 'R:' -ExpectedVolumeId $volumeId -PythonVersion $version -ValidateOnly
         Assert ($paths.Venv -eq "R:\hobl_workloads\fast_api\$venv") 'Selected-drive venv isolation failed.'
@@ -542,7 +548,7 @@ foreach ($name in 'fast_api_prep.ps1', 'fast_api_run.ps1') {
         }
         $layoutFixture.ForeignPath = ''
     }
-    foreach ($version in '', '3.12.11', '3.13.17-ARM', '3.13.17-arm-other') {
+    foreach ($version in '', '3.12.11', '3.13.17-ARM', '3.13.17-arm-other', '3.14.9', '3.14.10-ARM') {
         $rejected = $false
         try { & $layout -PythonVersion $version -ValidateOnly | Out-Null } catch { $rejected = $true }
         Assert $rejected 'Layout accepted an unsupported pyenv tag.'

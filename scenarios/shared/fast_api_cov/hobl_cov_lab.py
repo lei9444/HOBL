@@ -82,7 +82,7 @@ NUMBITS_SHA256 = {
 }
 VARIANTS = {"stock": ("stock", "stock"), "reuse": ("reuse", "stock"), "combined": ("reuse", "bitmap")}
 TIMINGS = ("coverage_report_time_s", "coverage_bitmap_read_time_s")
-FINALPATH_SHA256 = "585ad4a9162b0690631d9bc764a35d8e64222cbd5c9a13163bc0fc90f396f3e8"
+FINALPATH_SHA256 = "d8c32e1a46e4a1290959d3cd6c167b07cde35eabbf7554cc1177500b6d534819"
 
 
 def check_source(path, expected):

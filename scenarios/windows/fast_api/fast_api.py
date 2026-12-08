@@ -27,7 +27,7 @@ class FastApi(core.app_scenario.Scenario):
     # Set default parameters
     Params.setDefault(module, 'loops', '5')
     Params.setDefault(module, 'workers', 'auto')
-    Params.setDefault(module, 'python_version', '3.13.17', desc="Python runtime with an isolated per-version environment.", valOptions=['3.12.10', '3.13.17'])
+    Params.setDefault(module, 'python_version', '3.13.17', desc="Python runtime with an isolated per-version environment.", valOptions=['3.12.10', '3.13.17', '3.14.10'])
     Params.setDefault(module, 'opt_profile', 'custom', desc="Optimization preset; custom preserves individual switches, other presets override them.", valOptions=['custom', 'all', 'windows_only', 'stock'])
     Params.setDefault(module, 'workload_drive', '', desc="Optional DUT drive letter (e.g. E:) or 'devdrive' to require the DUT's only fixed, lettered Windows Dev Drive.")
     Params.setDefault(module, 'trace_loop', '0', desc="Capture combined ETL profiles only during this 1-based loop's Build/Test; 0 keeps whole-scenario tracing.")
@@ -45,7 +45,7 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'protobuf_upb', 'on', desc="Build and stage native Windows ARM64 protobuf upb extension from approved feed.", valOptions=['off', 'on'])
     Params.setDefault(module, 'cov_sysmon', 'on', desc="Use context-aware sys.monitoring line coverage.", valOptions=['off', 'on'])
     Params.setDefault(module, 'xdist_fast_worker_exit', 'on', desc="Skip worker interpreter finalization after acknowledged shutdown and exit handlers.", valOptions=['off', 'on'])
-    Params.setDefault(module, 'python_dll_clang', 'off', desc="Swap private workload-drive python313.dll with DUT-staged python313_clang23_full_lto_lse_pgo.dll during run and restore stock afterward (Windows ARM64 3.13.17 only).", valOptions=['off', 'on'])
+    Params.setDefault(module, 'python_dll_clang', 'off', desc="Temporarily use the DUT-staged python313_clang23_full_lto_lse_pgo.dll or python314_clang23_tailcall_full_lto_lse_pgo.dll in the matching private workload runtime (Windows ARM64 3.13.17/3.14.10).", valOptions=['off', 'on'])
     Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
     Params.setDefault(module, 'ppm_tune', 'on', desc="Temporarily tune Windows AC PPM and restore original scheme/overlay values; defer to the global ppm_tune tool when enabled.", valOptions=['off', 'on'])
     Params.setDefault(module, 'ppm_cp_min_cores', '100', desc="AC core parking min cores for both classes (0-100).")
@@ -76,14 +76,14 @@ class FastApi(core.app_scenario.Scenario):
         if self.opt_profile not in ('custom', 'all', 'windows_only', 'stock'):
             raise ValueError(f"{self.module}:opt_profile must be 'custom', 'all', 'windows_only', or 'stock'.")
         self.python_version = Params.get(self.module, 'python_version')
-        if self.python_version not in ('3.12.10', '3.13.17'):
-            raise ValueError(f"{self.module}:python_version must be '3.12.10' or '3.13.17'.")
+        if self.python_version not in ('3.12.10', '3.13.17', '3.14.10'):
+            raise ValueError(f"{self.module}:python_version must be '3.12.10', '3.13.17', or '3.14.10'.")
         self.python_dll_clang = Params.get(self.module, 'python_dll_clang')
         if self.python_dll_clang not in ('off', 'on'):
             raise ValueError(f"{self.module}:python_dll_clang must be 'off' or 'on'.")
         drive = Params.get(self.module, 'workload_drive').strip()
-        if self.python_dll_clang == 'on' and (self.python_version != '3.13.17' or not drive):
-            raise ValueError(f"{self.module}:python_dll_clang requires python_version=3.13.17 and a workload_drive.")
+        if self.python_dll_clang == 'on' and (self.python_version not in ('3.13.17', '3.14.10') or not drive):
+            raise ValueError(f"{self.module}:python_dll_clang requires python_version=3.13.17 or 3.14.10 and a workload_drive.")
         venv_name = '.venv' if self.python_version == '3.12.10' else '.venv-' + self.python_version
         selection = Params.get(self.module, 'trace_loop')
         self.scenario_managed_trace = selection != '0'
@@ -217,7 +217,7 @@ class FastApi(core.app_scenario.Scenario):
             self._upload(os.path.join(source, name), self.target, check_modified=False)
         for name in ("hobl_cov_lab.py", "hobl_cpu_probe.py", "report-reuse.patch", "coverage-bitmap.patch",
                      "coverage-winabs.patch", "ntpath-312-realpath.patch", "ntpath-313-realpath.patch", "hobl_realpath_lab.py",
-                     "proactor-312-iocp-wakeup.patch", "proactor-313-iocp-wakeup.patch", "hobl_proactor_lab.py", "coverage-numbits.patch",
+                     "proactor-312-iocp-wakeup.patch", "proactor-313-iocp-wakeup.patch", "proactor-314-iocp-wakeup.patch", "hobl_proactor_lab.py", "coverage-numbits.patch",
                      "coverage-sqlite-keepopen.patch", "xdist-parallel-start.patch", "xdist-early-exit.patch",
                      "coverage-buffered-lines.patch", "xdist-no-dup-cov.patch", "hobl_finalpath_lab.py", "hobl_protobuf_upb.py",
                      "coverage-sysmon-ctx.patch", "xdist-fast-worker-exit.patch",

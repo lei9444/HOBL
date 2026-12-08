@@ -22,7 +22,7 @@ from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
-WINDOWS_RUNTIME_SUPPORTED = sys.platform == "win32" and sys.version_info[:3] in ((3, 12, 10), (3, 13, 17))
+WINDOWS_RUNTIME_SUPPORTED = sys.platform == "win32" and sys.version_info[:3] in ((3, 12, 10), (3, 13, 17), (3, 14, 10))
 spec = importlib.util.spec_from_file_location("hobl_cov_lab", ROOT / "hobl_cov_lab.py")
 lab = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lab)
@@ -77,7 +77,8 @@ class CoverageOverlayTests(unittest.TestCase):
             "def test_one(): assert answer(1) == 41\n"
             "def test_two(): assert answer(2) == 42\n", encoding="utf-8")
         (self.root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
-        (self.root / ".coveragerc").write_text("[run]\nsource = subject\n", encoding="utf-8")
+        # Match FastAPI's explicit baseline: upstream defaults to sysmon on Python 3.14.
+        (self.root / ".coveragerc").write_text("[run]\ncore = ctrace\nsource = subject\n", encoding="utf-8")
         env = {**os.environ, "PYTHONPATH": str(overlay) + os.pathsep + str(self.root),
                "PYTEST_PLUGINS": "hobl_cov_lab", "PYTHONDONTWRITEBYTECODE": "1"}
         env.pop("PYTEST_CURRENT_TEST", None)
@@ -447,6 +448,7 @@ print("SQLITE_HANDLES_PASS")
         script = r'''
 import coverage, json, subject
 cov = coverage.Coverage(config_file=False, source=["subject"], data_file=None)
+cov.set_option("run:core", "ctrace")
 cov.start()
 try:
     cov.switch_context("paused-frame")
@@ -644,7 +646,7 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
             "    assert 'cov-lab-' in str(Path(coverage.tracer.__file__))\n", encoding="utf-8")
         (self.root / "pytest.ini").write_text(
             "[pytest]\naddopts =\n", encoding="utf-8")
-        (self.root / ".coveragerc").write_text("[run]\nsource = subject\n", encoding="utf-8")
+        (self.root / ".coveragerc").write_text("[run]\ncore = ctrace\nsource = subject\n", encoding="utf-8")
         baseline = None
         trials = self.root / "trials.jsonl"
         for workers in ("0", "2"):
@@ -767,10 +769,10 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
         import hobl_proactor_lab as proactor
         import hobl_finalpath_lab as finalpath
         for helper in (realpath, proactor, finalpath):
-            for version in ((3, 12, 9), (3, 12, 11), (3, 13, 16), (3, 14, 0)):
+            for version in ((3, 12, 9), (3, 12, 11), (3, 13, 16), (3, 14, 0), (3, 14, 9), (3, 14, 11)):
                 with self.subTest(helper=helper.__name__, version=version), \
                         patch.object(helper.sys, "version_info", version):
-                    with self.assertRaisesRegex(ValueError, "3.12.10 or 3.13.17"):
+                    with self.assertRaisesRegex(ValueError, "3.12.10, 3.13.17 or 3.14.10"):
                         helper.check_runtime()
             with patch.object(helper.sys, "platform", "darwin"):
                 with self.assertRaisesRegex(ValueError, "Windows"):
@@ -793,7 +795,7 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
             "def test_child(): subprocess.run([sys.executable, '-m', 'telemetry'], check=True)\n", encoding="utf-8")
         (self.root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
         (self.root / ".coveragerc").write_text(
-            "[run]\nsource = subject\npatch =\n    subprocess\n    _exit\n", encoding="utf-8")
+            "[run]\ncore = ctrace\nsource = subject\npatch =\n    subprocess\n    _exit\n", encoding="utf-8")
         resources = self.root / "resources"
         resources.mkdir()
         for name in ("hobl_cov_lab.py", "report-reuse.patch", "coverage-bitmap.patch",
@@ -851,7 +853,7 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
                 self.assertEqual(saved["xdist_dsession_variant"], "early_exit+no_dup_cov")
         self.assertTrue(all(hashlib.sha256(path.read_bytes()).hexdigest() == digest for path, digest in self.before.items()))
 
-    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires a supported Windows CPython runtime")
     def test_windows_only_profile_matches_mock_darwin_stock_with_real_workers(self):
         if sysconfig.get_platform() != "win-arm64":
             self.skipTest("Windows-only preset includes native ARM64 protobuf")
@@ -888,7 +890,7 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
         self.assertEqual(receipt["protobuf_upb_impl"], "upb")
         self.assertFalse((windows / "xdist").exists())
 
-    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires a supported Windows CPython runtime")
     def test_version_keyed_realpath_and_iocp_fingerprints_and_settings(self):
         import ntpath
         import sysconfig
@@ -926,7 +928,7 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
             finally:
                 path.write_bytes(original)
 
-    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires a supported Windows CPython runtime")
     def test_nt_finalpath_native_parity_and_lazy_startup(self):
         overlay = self.make_overlay("combined", "finalpath-native", isolated_cli=True, win_nt_finalpath="on")
         self.assertTrue(Path(importlib.util.cache_from_source(str(overlay / "_hobl_finalpath_lab.py"))).is_file())
@@ -944,7 +946,7 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires a supported Windows CPython runtime")
     def test_nt_finalpath_composes_with_iocp_and_realpath_and_rejects_tampering(self):
         baseline = None
         for wakeup, finalpath, realpath in itertools.product(("off", "iocp"), ("off", "on"), ("off", "stock", "exact")):
@@ -987,7 +989,7 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
         with self.assertRaisesRegex(ValueError, "Invalid"):
             lab.prepare(self.root / "combined", win_nt_finalpath="invalid")
 
-    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires a supported Windows CPython runtime")
     def test_all_optimizations_with_real_coverage_subprocess_patch_and_telemetry(self):
         native_upb = sysconfig.get_platform() == "win-arm64"
         protobuf_check = (
@@ -1045,7 +1047,7 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
             encoding="utf-8")
         (self.root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
         (self.root / ".coveragerc").write_text(
-            "[run]\nsource = subject\npatch =\n    subprocess\n    _exit\n", encoding="utf-8")
+            "[run]\ncore = ctrace\nsource = subject\npatch =\n    subprocess\n    _exit\n", encoding="utf-8")
         baseline = None
         trials = [(False, "off", "off"), (True, "off", "off"), (True, "on", "off")]
         if native_upb:
@@ -1117,7 +1119,7 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
                     lab.finalize(overlay, metrics, self.root / "trials.jsonl", self.root / "receipt.json",
                                  "2", 1, 0, **options)
 
-    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires a supported Windows CPython runtime")
     def test_native_iocp_wakeup_concurrency_signals_fallback_and_time_wait(self):
         overlay = self.make_overlay("combined", "iocp-native", isolated_cli=True, proactor_wakeup="iocp")
         result = subprocess.run([sys.executable, "-B", ROOT / "tests" / "proactor_fixture.py", "-v"],
@@ -1126,7 +1128,7 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Ran 8 tests", result.stderr)
 
-    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires a supported Windows CPython runtime")
     def test_iocp_startup_uses_only_two_modules_and_fails_closed(self):
         overlay = self.make_overlay("combined", "iocp-imports", isolated_cli=True, proactor_wakeup="iocp")
         code = r'''
@@ -1169,7 +1171,7 @@ print("EARLY_TWO_MODULES_PASS")
         self.assertNotIn("MUST_NOT_RUN", result.stdout)
         self.assertIn("IOCP startup activation", result.stderr)
 
-    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires a supported Windows CPython runtime")
     def test_real_pytest_iocp_matrix_and_failed_finalize_diagnostics(self):
         import hobl_proactor_lab as proactor
         import sysconfig
@@ -1197,7 +1199,7 @@ print("EARLY_TWO_MODULES_PASS")
             "    subprocess.run([sys.executable, '-m', 'tests.test_telemetry._subprocess'], check=True)\n",
             encoding="utf-8")
         (self.root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
-        (self.root / ".coveragerc").write_text("[run]\nsource = subject\n", encoding="utf-8")
+        (self.root / ".coveragerc").write_text("[run]\ncore = ctrace\nsource = subject\n", encoding="utf-8")
         baseline = None
         for workers in ("0", "2"):
             for winabs, realpath, wakeup in (("off", "off", "off"), ("off", "off", "iocp"),
@@ -1276,7 +1278,7 @@ print("EARLY_TWO_MODULES_PASS")
         for name, digest in original_stdlib.items():
             self.assertEqual(hashlib.sha256((Path(sysconfig.get_path("stdlib")) / "asyncio" / name).read_bytes()).hexdigest(), digest)
 
-    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires a supported Windows CPython runtime")
     def test_worker_crash_writes_diagnostic_trial_without_masking_pytest_failure(self):
         overlay = self.make_overlay("combined", "iocp-crash", "on", "exact", isolated_cli=True, proactor_wakeup="iocp")
         (self.root / "subject.py").write_text("def answer():\n    return 42\n", encoding="utf-8")
@@ -1285,7 +1287,7 @@ print("EARLY_TWO_MODULES_PASS")
             "def test_crash():\n    assert answer() == 42\n    os._exit(1)\n"
             "def test_works(): assert answer() == 42\n", encoding="utf-8")
         (self.root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
-        (self.root / ".coveragerc").write_text("[run]\nsource = subject\n", encoding="utf-8")
+        (self.root / ".coveragerc").write_text("[run]\ncore = ctrace\nsource = subject\n", encoding="utf-8")
         env = {**os.environ, "PYTHONPATH": str(overlay) + os.pathsep + str(self.root),
                "PYTEST_PLUGINS": "hobl_cov_lab", "PYTHONDONTWRITEBYTECODE": "1"}
         env.pop("PYTEST_CURRENT_TEST", None)
@@ -1308,7 +1310,7 @@ print("EARLY_TWO_MODULES_PASS")
         self.assertNotIn("realpath_workers", failed)
         self.assertNotIn("proactor_workers", failed)
 
-    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires a supported Windows CPython runtime")
     def test_staged_runtime_venv_launcher_identity_with_xdist_and_telemetry(self):
         helper = ROOT.parents[1] / "windows" / "fast_api" / "fast_api_resources" / "fast_api_runtime.py"
         import sysconfig
@@ -1335,7 +1337,7 @@ print("EARLY_TWO_MODULES_PASS")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Ran 2 tests", result.stderr)
 
-    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires a supported Windows CPython runtime")
     def test_real_windows_path_combinations_attest_controller_workers_and_child(self):
         import hobl_realpath_lab as realpath
         (self.root / "tests" / "test_telemetry").mkdir(parents=True)
@@ -1359,7 +1361,7 @@ print("EARLY_TWO_MODULES_PASS")
             "    assert os.path.samefile(child['executable'], sys.executable)\n"
             "    assert os.path.samefile(child['prefix'], sys.prefix)\n", encoding="utf-8")
         (self.root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
-        (self.root / ".coveragerc").write_text("[run]\nsource = subject\n", encoding="utf-8")
+        (self.root / ".coveragerc").write_text("[run]\ncore = ctrace\nsource = subject\n", encoding="utf-8")
         baseline = None
         cases = (("off", "off"), ("on", "off"), ("off", "exact"), ("on", "exact"), ("off", "stock"))
         for workers in ("0", "2"):
@@ -1449,7 +1451,7 @@ print("EARLY_TWO_MODULES_PASS")
         finally:
             code.write_bytes(original)
 
-    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires Windows CPython 3.12.10 or 3.13.17")
+    @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires a supported Windows CPython runtime")
     def test_winabs_filesystem_edges_and_exact_realpath_call_count(self):
         overlay = self.make_overlay("combined", "edges", "on", "exact")
         script = r'''

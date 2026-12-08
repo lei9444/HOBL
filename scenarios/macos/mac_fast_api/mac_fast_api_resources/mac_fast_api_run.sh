@@ -26,8 +26,8 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --python-version)
             case "${2:-}" in
-                3.12.10|3.13.17) TARGET_PYTHON_VERSION="$2" ;;
-                *) echo " ERROR - --python-version requires 3.12.10 or 3.13.17."; exit 1 ;;
+                3.12.10|3.13.17|3.14.10) TARGET_PYTHON_VERSION="$2" ;;
+                *) echo " ERROR - --python-version requires 3.12.10, 3.13.17 or 3.14.10."; exit 1 ;;
             esac
             shift 2
             ;;
@@ -78,7 +78,7 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 VENV_NAME=".venv"
-if [ "$TARGET_PYTHON_VERSION" = "3.13.17" ]; then VENV_NAME=".venv-3.13.17"; fi
+if [ "$TARGET_PYTHON_VERSION" != "3.12.10" ]; then VENV_NAME=".venv-$TARGET_PYTHON_VERSION"; fi
 case "$COV_VARIANT" in
     stock|reuse|combined) ;;
     *) echo " ERROR - Invalid coverage variant: $COV_VARIANT"; exit 1 ;;
