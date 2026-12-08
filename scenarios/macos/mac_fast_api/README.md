@@ -70,6 +70,14 @@ Only when 3.15.2 is missing, prep installs Homebrew `llvm@21` and builds Python
 with `--enable-experimental-jit=yes-off`. Existing pyenv versions are preserved;
 3.12/3.13/3.14 installation behavior is unchanged. Existing non-JIT builds fail
 clearly if JIT-on is requested, rather than silently running without it.
+The 3.15 JIT build receives a verified Python >= 3.11 executable through
+`PYTHON_FOR_REGEN`, never a pyenv shim for an inactive version. Prep prefers
+installed 3.14.10/3.13.17/3.12.10, then other pyenv versions and system/Homebrew
+Python; if none qualifies, it installs 3.13.17 without changing pyenv global.
+It also passes the verified LLVM prefix through `LLVM_TOOLS_INSTALL_DIR` and
+exports the existing `SDKROOT` or the SDK selected by `xcrun`, supporting full
+Xcode installations as well as Command Line Tools. These settings are scoped
+to the missing 3.15.2 build; resolved paths are logged. Prep versions stay unchanged.
 Prep exports its selected `PIP_INDEX_URL` into PEP 517 build isolation, including
 the locked PyYAML 6.0.3 source build on 3.15, retaining required dependency hashes.
 

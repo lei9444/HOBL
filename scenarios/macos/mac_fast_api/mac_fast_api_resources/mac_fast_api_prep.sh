@@ -201,8 +201,64 @@ if ! pyenv versions --bare | grep -qx "$TARGET_PYTHON_VERSION"; then
     if [ "$TARGET_PYTHON_VERSION" = "3.15.2" ]; then
         brew install llvm@21
         check_status "Installing LLVM 21 for the Python JIT"
-        PYTHON_CONFIGURE_OPTS="${PYTHON_CONFIGURE_OPTS:+${PYTHON_CONFIGURE_OPTS} }--enable-experimental-jit=yes-off" \
-            pyenv install -s "$TARGET_PYTHON_VERSION"
+        JIT_PYENV_ROOT="$(pyenv root)"
+        check_status "Locating pyenv for the JIT regeneration interpreter"
+        if [ ! -d "$JIT_PYENV_ROOT" ]; then
+            log " ERROR - pyenv root does not exist: $JIT_PYENV_ROOT"
+            exit 1
+        fi
+        is_jit_regen_python() {
+            case "$1" in */shims/*) return 1 ;; esac
+            [ -x "$1" ] && "$1" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' >/dev/null 2>&1
+        }
+        # Direct paths avoid shims for installed but inactive pyenv versions.
+        JIT_REGEN_PYTHON="$(
+            {
+                printf '%s/bin/python3\n' "$JIT_PYENV_ROOT/versions/3.14.10" \
+                    "$JIT_PYENV_ROOT/versions/3.13.17" "$JIT_PYENV_ROOT/versions/3.12.10"
+                if [ -d "$JIT_PYENV_ROOT/versions" ]; then
+                    find "$JIT_PYENV_ROOT/versions" ! -path "$JIT_PYENV_ROOT/versions" -prune \
+                        -exec printf '%s/bin/python3\n' {} +
+                fi
+                printf '%s\n' /opt/homebrew/bin/python3 /usr/bin/python3
+            } | while IFS= read -r candidate; do
+                if is_jit_regen_python "$candidate"; then
+                    printf '%s\n' "$candidate"
+                    break
+                fi
+            done
+        )"
+        if [ -z "$JIT_REGEN_PYTHON" ]; then
+            log "-- Installing Python 3.13.17 for JIT regeneration (without changing pyenv global)"
+            pyenv install -s 3.13.17
+            check_status "Installing the JIT regeneration interpreter"
+            JIT_REGEN_PYTHON="$JIT_PYENV_ROOT/versions/3.13.17/bin/python3"
+            if ! is_jit_regen_python "$JIT_REGEN_PYTHON"; then
+                log " ERROR - JIT regeneration requires a non-shim Python >= 3.11: $JIT_REGEN_PYTHON"
+                exit 1
+            fi
+        fi
+        log "-- JIT regeneration Python: $JIT_REGEN_PYTHON"
+        LLVM_PREFIX="$(brew --prefix llvm@21)"
+        check_status "Resolving LLVM 21"
+        if [ ! -x "$LLVM_PREFIX/bin/clang" ]; then
+            log " ERROR - LLVM clang is missing or not executable: $LLVM_PREFIX/bin/clang"
+            exit 1
+        fi
+        MAC_SDKROOT="${SDKROOT:-$(xcrun --show-sdk-path 2>/dev/null || true)}"
+        log "-- JIT LLVM: $LLVM_PREFIX; SDKROOT: $MAC_SDKROOT"
+        (
+            if [ -n "$MAC_SDKROOT" ]; then
+                if [ ! -d "$MAC_SDKROOT" ]; then
+                    log " ERROR - macOS SDK directory does not exist: $MAC_SDKROOT"
+                    exit 1
+                fi
+                export SDKROOT="$MAC_SDKROOT"
+            fi
+            PYTHON_FOR_REGEN="$JIT_REGEN_PYTHON" LLVM_TOOLS_INSTALL_DIR="$LLVM_PREFIX" \
+                PYTHON_CONFIGURE_OPTS="${PYTHON_CONFIGURE_OPTS:+${PYTHON_CONFIGURE_OPTS} }--enable-experimental-jit=yes-off" \
+                pyenv install -s "$TARGET_PYTHON_VERSION"
+        )
     else
         pyenv install -s "$TARGET_PYTHON_VERSION"
     fi

@@ -697,42 +697,163 @@ class LifecycleTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('bash'), 'bash is required for portable shell fixtures')
 class ShellTests(unittest.TestCase):
-    def test_python315_builds_optional_jit_only_for_missing_install(self):
+    def run_jit_prep(self, version='3.15.2', installed=False, interpreters=(('3.14.10', (3, 14)),),
+                     fallback=None, bootstrap='ok', sdk='discovered', clang=True, root_name='custom pyenv'):
         text = (RESOURCES / 'mac_fast_api_prep.sh').read_text(encoding='utf-8')
         block = text[text.index('if ! pyenv versions --bare'):text.index('log "-- Setting Python version"')]
         fixture = r'''
 TARGET_PYTHON_VERSION="$VERSION"
-PYTHON_CONFIGURE_OPTS="--existing-option"
-log() { :; }
-check_status() { code=$?; if [ "$code" -ne 0 ]; then exit "$code"; fi; }
-brew() { printf 'brew %s\n' "$*" >> calls; }
+export PYTHON_CONFIGURE_OPTS="--existing-option"
+log() { printf '%s\n' "$1"; }
+check_status() { code=$?; if [ "$code" -ne 0 ]; then log " ERROR - $1 failed"; exit "$code"; fi; }
+brew() {
+    printf 'brew %s\n' "$*" >> calls
+    if [ "$1" = --prefix ]; then printf '%s\n' "$PWD/LLVM 21"; fi
+}
+xcrun() {
+    printf 'xcrun %s\n' "$*" >> calls
+    if [ "$SDK_CASE" = absent ]; then return 1; fi
+    printf '%s\n' "$PWD/Xcode.app/MacOSX.sdk"
+}
 pyenv() {
+    printf 'pyenv %s\n' "$*" >> calls
     case "$*" in
         'versions --bare') if [ "$INSTALLED" = yes ]; then echo "$VERSION"; fi ;;
         'install --list') echo "  $VERSION" ;;
-        *) printf 'pyenv %s opts=%s\n' "$*" "$PYTHON_CONFIGURE_OPTS" >> calls ;;
+        root) printf '%s\n' "$PWD/$ROOT_NAME" ;;
+        'install -s 3.13.17')
+            if [ "$VERSION" = 3.15.2 ]; then
+                if [ "$BOOTSTRAP" = failure ]; then return 7; fi
+                if [ "$BOOTSTRAP" = ok ]; then
+                    mkdir -p "$PWD/$ROOT_NAME/versions/3.13.17/bin"
+                    cp bootstrap-python "$PWD/$ROOT_NAME/versions/3.13.17/bin/python3"
+                fi
+            fi ;;
     esac
+    if [ "$*" = "install -s $VERSION" ]; then
+        sh -c 'printf "%s\n" "$PYTHON_FOR_REGEN" "$LLVM_TOOLS_INSTALL_DIR" "$SDKROOT" "$PYTHON_CONFIGURE_OPTS"' > build-env
+    fi
 }
 '''
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            for version in ('3.12.10', '3.13.17', '3.14.10', '3.15.2'):
-                for installed in ('yes', 'no'):
-                    (root / 'calls').unlink(missing_ok=True)
-                    result = subprocess.run([shutil.which('bash'), '-c', fixture + block + '\necho "$PYTHON_CONFIGURE_OPTS"'],
-                                            cwd=root, env={**os.environ, 'VERSION': version, 'INSTALLED': installed},
-                                            capture_output=True, text=True, timeout=15)
+            (root / root_name / 'versions').mkdir(parents=True)
+            (root / 'LLVM 21' / 'bin').mkdir(parents=True)
+            if clang:
+                (root / 'LLVM 21' / 'bin' / 'clang').write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+                (root / 'LLVM 21' / 'bin' / 'clang').chmod(0o755)
+            (root / 'Xcode.app' / 'MacOSX.sdk').mkdir(parents=True)
+            (root / 'Chosen SDK').mkdir()
+            (root / 'shims').mkdir(exist_ok=True)
+            (root / 'shims' / 'python3.14').write_text('#!/bin/sh\necho shim-invoked >> probes\nexit 127\n', encoding='utf-8')
+            (root / 'shims' / 'python3.14').chmod(0o755)
+
+            def python_candidate(path, runtime):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("#!/bin/sh\nprintf '%s\\n' \"$0\" >> probes\n"
+                                f"exec \"$FIXTURE_PYTHON\" -c 'import sys; sys.version_info={runtime!r}; exec(sys.argv[1])' \"$2\"\n",
+                                encoding='utf-8', newline='\n')
+                path.chmod(0o755)
+
+            for name, runtime in interpreters:
+                python_candidate(root / root_name / 'versions' / name / 'bin' / 'python3', runtime)
+            python_candidate(root / 'bootstrap-python', (3, 13))
+            if fallback is not None:
+                python_candidate(root / 'homebrew-python3', fallback)
+            block = block.replace('/opt/homebrew/bin/python3', '"$PWD/homebrew-python3"')
+            block = block.replace('/usr/bin/python3', '"$PWD/system-python3"')
+            env = {key: value for key, value in os.environ.items()
+                   if key not in ('SDKROOT', 'LLVM_TOOLS_INSTALL_DIR', 'PYTHON_FOR_REGEN')}
+            env.update(VERSION=version, INSTALLED='yes' if installed else 'no', ROOT_NAME=root_name,
+                       BOOTSTRAP=bootstrap, SDK_CASE=sdk, FIXTURE_PYTHON=sys.executable)
+            setup = 'PATH="$PWD/shims:$PATH"\n'
+            if sdk == 'explicit':
+                setup += 'export SDKROOT="$PWD/Chosen SDK"\n'
+            if sdk == 'invalid':
+                setup += 'export SDKROOT="$PWD/missing-sdk"\n'
+            result = subprocess.run([shutil.which('bash'), '-c', setup + fixture + block +
+                                     '\nprintf "AFTER|%s|%s|%s|%s\\n" "$PYTHON_CONFIGURE_OPTS" "$PYTHON_FOR_REGEN" "$LLVM_TOOLS_INSTALL_DIR" "$SDKROOT"'],
+                                    cwd=root, env=env, capture_output=True, text=True, timeout=30)
+            calls = (root / 'calls').read_text() if (root / 'calls').exists() else ''
+            probes = (root / 'probes').read_text() if (root / 'probes').exists() else ''
+            build_env = (root / 'build-env').read_text().splitlines() if (root / 'build-env').exists() else []
+            return result, calls, probes, build_env
+
+    def test_python315_builds_optional_jit_only_for_missing_install(self):
+        for version in ('3.12.10', '3.13.17', '3.14.10', '3.15.2'):
+            for installed in (True, False):
+                with self.subTest(version=version, installed=installed):
+                    result, calls, probes, build_env = self.run_jit_prep(version, installed)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(result.stdout.strip(), '--existing-option')
-                    calls = (root / 'calls').read_text() if (root / 'calls').exists() else ''
-                    if installed == 'yes':
-                        self.assertFalse(calls)
+                    self.assertEqual(result.stdout.splitlines()[-1], 'AFTER|--existing-option|||')
+                    if installed:
+                        self.assertEqual(calls, 'pyenv versions --bare\n')
+                        self.assertFalse(probes)
                     else:
                         self.assertIn('pyenv install -s ' + version, calls)
                         self.assertEqual('brew install llvm@21' in calls, version == '3.15.2')
-                        self.assertEqual('--enable-experimental-jit=yes-off' in calls, version == '3.15.2')
+                        if version == '3.15.2':
+                            self.assertTrue(build_env[0].endswith('/versions/3.14.10/bin/python3'), build_env)
+                            self.assertTrue(build_env[1].endswith('/LLVM 21'), build_env)
+                            self.assertTrue(build_env[2].endswith('/Xcode.app/MacOSX.sdk'), build_env)
+                            self.assertEqual(build_env[3], '--existing-option --enable-experimental-jit=yes-off')
+                            self.assertNotIn('shim-invoked', probes)
+                            self.assertIn('-- JIT regeneration Python: ' + build_env[0], result.stdout)
+                        else:
+                            self.assertEqual(build_env, ['', '', '', '--existing-option'])
+                            self.assertFalse(probes)
+                            self.assertNotIn('pyenv root', calls)
+        text = (RESOURCES / 'mac_fast_api_prep.sh').read_text(encoding='utf-8')
         self.assertIn('export PIP_INDEX_URL="$PYPI_INDEX_URL"', text)
         self.assertIn('unset PIP_EXTRA_INDEX_URL PIP_FIND_LINKS', text)
+
+    def test_jit_regeneration_selects_usable_interpreter_or_bootstraps_without_global_change(self):
+        cases = [
+            (dict(interpreters=(('3.14.10', (3, 10)), ('3.13.17', (3, 13)))), '/3.13.17/bin/python3'),
+            (dict(interpreters=(('3.12.10', (3, 12)),)), '/3.12.10/bin/python3'),
+            (dict(interpreters=(('3.11.99', (3, 11)),)), '/3.11.99/bin/python3'),
+            (dict(interpreters=(), fallback=(3, 11)), '/homebrew-python3'),
+            (dict(interpreters=(), fallback=(3, 10)), '/3.13.17/bin/python3'),
+            (dict(root_name='shims/untrusted', fallback=(3, 12)), '/homebrew-python3'),
+        ]
+        for options, suffix in cases:
+            with self.subTest(options=options):
+                result, calls, probes, build_env = self.run_jit_prep(**options)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertTrue(build_env[0].endswith(suffix), build_env)
+                self.assertNotIn('/shims/', build_env[0])
+                self.assertNotIn('pyenv global', calls)
+                self.assertNotIn('shim-invoked', probes)
+                if options.get('fallback') == (3, 10):
+                    self.assertLess(calls.index('pyenv install -s 3.13.17'), calls.index('pyenv install -s 3.15.2'))
+
+    def test_jit_sdk_override_and_missing_discovery_do_not_leak_build_environment(self):
+        for sdk in ('explicit', 'absent'):
+            with self.subTest(sdk=sdk):
+                result, calls, _, build_env = self.run_jit_prep(sdk=sdk)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                if sdk == 'explicit':
+                    self.assertTrue(build_env[2].endswith('/Chosen SDK'), build_env)
+                    self.assertNotIn('xcrun ', calls)
+                    self.assertTrue(result.stdout.splitlines()[-1].endswith('|--existing-option|||' + build_env[2]))
+                else:
+                    self.assertEqual(build_env[2], '')
+                    self.assertIn('xcrun --show-sdk-path', calls)
+
+    def test_jit_missing_prerequisites_fail_before_target_build(self):
+        for options, error in (
+            (dict(interpreters=(), bootstrap='missing'), 'non-shim Python >= 3.11'),
+            (dict(interpreters=(), bootstrap='failure'), 'Installing the JIT regeneration interpreter failed'),
+            (dict(clang=False), 'LLVM clang is missing'),
+            (dict(sdk='invalid'), 'macOS SDK directory does not exist'),
+        ):
+            with self.subTest(options=options):
+                result, calls, _, build_env = self.run_jit_prep(**options)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(' ERROR - ', result.stdout)
+                self.assertIn(error, result.stdout)
+                self.assertNotIn('pyenv install -s 3.15.2', calls)
+                self.assertFalse(build_env)
 
     def test_runner_jit_flags_reject_incompatible_versions_and_ambient_is_overridden(self):
         text = (RESOURCES / 'mac_fast_api_run.sh').read_text(encoding='utf-8')
