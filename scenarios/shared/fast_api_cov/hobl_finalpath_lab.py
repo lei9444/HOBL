@@ -17,8 +17,8 @@ _dos_maps = ({}, {})
 
 
 def check_runtime():
-    if sys.platform != "win32" or sys.implementation.name != "cpython" or sys.version_info[:3] not in ((3, 12, 10), (3, 13, 17), (3, 14, 10)):
-        raise ValueError("NT final paths require Windows CPython 3.12.10, 3.13.17 or 3.14.10")
+    if sys.platform != "win32" or sys.implementation.name != "cpython" or sys.version_info[:3] not in ((3, 12, 10), (3, 13, 17), (3, 14, 10), (3, 15, 2)):
+        raise ValueError("NT final paths require Windows CPython 3.12.10, 3.13.17, 3.14.10 or 3.15.2")
 
 
 def _build_dos_map(api, buffer_type):

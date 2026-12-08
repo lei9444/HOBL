@@ -38,16 +38,40 @@ and `fast_api:opt_profile=windows_only`: Mac is stock, while Windows enables onl
 the host resolves existing runner arguments, with no workload/script changes.
 
 The symmetric `python_version` dropdown selects **3.13.17 (default)**,
-**3.12.10** or **3.14.10**, using `mac_fast_api:python_version=3.12.10` (Windows:
+**3.12.10**, **3.14.10** or **3.15.2**, using `mac_fast_api:python_version=3.12.10` (Windows:
 `fast_api:python_version=3.12.10`). Prep version stays 11: 3.12.10 preserves
 the existing `.venv` and `mac_fast_api11` marker, while 3.13.17 uses
 `.venv-3.13.17` and `mac_fast_api11_py3_13_17`. Version 3.14.10 uses
-`.venv-3.14.10` and `mac_fast_api11_py3_14_10`; existing 3.12/3.13
+`.venv-3.14.10` and `mac_fast_api11_py3_14_10`; 3.15.2 uses
+`.venv-3.15.2` and `mac_fast_api11_py3_15_2`. Existing
 markers and environments remain untouched. Missing versions prepare
 automatically; switching back reuses existing prep without manual cleanup or
 rebuilding the other version's venv. Trace recovery uses the selected venv.
-Both scripts accept `--python-version 3.12.10|3.13.17|3.14.10`; for the runner this
+Both scripts accept `--python-version 3.12.10|3.13.17|3.14.10|3.15.2`; for the runner this
 option follows `WORKERS LOOP_NUM` like the other named flags.
+
+`mac_fast_api:python_jit=off|on` defaults to **off**, independently of
+`opt_profile`, for both Build/Test and CPU-only runs. `on` requires 3.14.10 or
+3.15.2 with a JIT-enabled build. For example:
+
+```text
+mac_fast_api:python_version=3.15.2 mac_fast_api:python_jit=on
+```
+
+The runner accepts `--python-jit off|on`, explicitly exports `PYTHON_JIT=0|1`
+after loading the shell profile, and fails if the actual runtime cannot honor
+the selection. Pytest controllers/workers and CPU workers also check their
+actual enabled state. Receipts and CSVs record `python_jit` and
+`python_jit_enabled`; enabled does not imply a performance gain under monitoring.
+CPU workers clean other `PYTHON*` variables and use `-s -P -B` because `-I`
+ignores `PYTHON_JIT`; untimed parent/overlay helpers stay isolated.
+
+Only when 3.15.2 is missing, prep installs Homebrew `llvm@21` and builds Python
+with `--enable-experimental-jit=yes-off`. Existing pyenv versions are preserved;
+3.12/3.13/3.14 installation behavior is unchanged. Existing non-JIT builds fail
+clearly if JIT-on is requested, rather than silently running without it.
+Prep exports its selected `PIP_INDEX_URL` into PEP 517 build isolation, including
+the locked PyYAML 6.0.3 source build on 3.15, retaining required dependency hashes.
 
 `mac_fast_api` defaults to `cov_variant=combined` and enables the same eight
 cross-platform switches as Windows `fast_api`, each independently `on|off`:

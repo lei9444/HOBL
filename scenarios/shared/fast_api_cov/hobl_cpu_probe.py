@@ -64,6 +64,11 @@ def run_units(units, breakdown):
 def main():
     units = int(sys.argv[1])
     breakdown = sys.argv[2] == "1"
+    requested_jit = sys.argv[3] if len(sys.argv) > 3 else "off"
+    jit = getattr(sys, "_jit", None)
+    jit_enabled = bool(jit is not None and jit.is_enabled())
+    if jit_enabled != (requested_jit == "on") or (jit_enabled and not jit.is_available()):
+        raise RuntimeError("CPU worker JIT does not match requested selection")
     run_units(5, False)
     print("READY", flush=True)
     if sys.stdin.readline().strip() != "GO":
@@ -74,7 +79,7 @@ def main():
     cpu_seconds = time.process_time() - cpu_start
     wall_seconds = time.perf_counter() - wall_start
     print(json.dumps({"wall_s": wall_seconds, "cpu_s": cpu_seconds, "units": units,
-                      "breakdown_s": parts if breakdown else None}), flush=True)
+                      "breakdown_s": parts if breakdown else None, "python_jit_enabled": jit_enabled}), flush=True)
 
 if __name__ == "__main__":
     main()
@@ -96,16 +101,19 @@ def positive_int(value):
     return result
 
 
-def measure(workers, units, breakdown=False):
+def measure(workers, units, breakdown=False, python_jit="off"):
     processes = []
     pool = ThreadPoolExecutor(max_workers=workers)
     env = os.environ.copy()
-    for name in ("COVERAGE_PROCESS_START", "COVERAGE_PROCESS_CONFIG", "PYTHONPATH", "PYTEST_PLUGINS"):
-        env.pop(name, None)
+    for name in list(env):
+        if name.startswith("PYTHON") or name in ("COVERAGE_PROCESS_START", "COVERAGE_PROCESS_CONFIG", "PYTEST_PLUGINS"):
+            env.pop(name, None)
+    env["PYTHON_JIT"] = "1" if python_jit == "on" else "0"
     try:
         for _ in range(workers):
             processes.append(subprocess.Popen(
-                [sys.executable, "-I", "-B", "-c", WORKER, str(units), "1" if breakdown else "0"],
+                # -I ignores PYTHON_JIT. Keep user site/CWD out and sanitize other Python environment settings.
+                [sys.executable, "-s", "-P", "-B", "-c", WORKER, str(units), "1" if breakdown else "0", python_jit],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, encoding="utf-8", errors="replace", env=env))
         ready = [pool.submit(process.stdout.readline) for process in processes]
@@ -131,7 +139,7 @@ def measure(workers, units, breakdown=False):
             result = json.loads(row)
             if (result.get("units") != units or any(not isinstance(result.get(key), (int, float))
                     or not math.isfinite(result[key]) or result[key] < 0 for key in ("wall_s", "cpu_s"))
-                    or result["wall_s"] == 0):
+                    or result["wall_s"] == 0 or result.get("python_jit_enabled") is not (python_jit == "on")):
                 raise ValueError("CPU worker returned invalid timing or unit count")
             results.append(result)
         return {"wall_s": elapsed, "workers": results}
@@ -151,11 +159,11 @@ def measure(workers, units, breakdown=False):
         pool.shutdown(wait=True, cancel_futures=True)
 
 
-def run(workers, metrics_path, json_path, single_units=360, total_units=7200):
+def run(workers, metrics_path, json_path, single_units=360, total_units=7200, python_jit="off"):
     count = worker_count(workers)
     per_worker = max(1, round(total_units / count))
-    single = measure(1, single_units, breakdown=True)
-    allcore = measure(count, per_worker)
+    single = measure(1, single_units, breakdown=True, python_jit=python_jit)
+    allcore = measure(count, per_worker, python_jit=python_jit)
     actual = per_worker * count
     durations = [worker["wall_s"] for worker in allcore["workers"]]
     metrics = {
@@ -170,6 +178,8 @@ def run(workers, metrics_path, json_path, single_units=360, total_units=7200):
         "cpu_single_units": single_units,
         "cpu_allcore_units": actual,
         "python_version": platform.python_version(),
+        "python_jit": python_jit,
+        "python_jit_enabled": single["workers"][0]["python_jit_enabled"],
     }
     report = {
         "metrics": metrics, "python_build": sys.version, "python_executable": sys.executable,
@@ -191,6 +201,7 @@ def run(workers, metrics_path, json_path, single_units=360, total_units=7200):
     print("1-core breakdown: " + ", ".join(f"{name}={value:.3f}s" for name, value in report["single_core_breakdown_s"].items()))
     print(f"scenario_runtime: {metrics['scenario_runtime']:.3f}s")
     print(f"Python: {sys.version}")
+    print(f"python_jit={python_jit} python_jit_enabled={str(metrics['python_jit_enabled']).lower()}")
     print("========================================")
     return report
 
@@ -202,8 +213,9 @@ if __name__ == "__main__":
     parser.add_argument("--json", type=Path, required=True)
     parser.add_argument("--single-units", type=positive_int, default=360)
     parser.add_argument("--total-units", type=positive_int, default=7200)
+    parser.add_argument("--python-jit", choices=("off", "on"), default="off")
     args = parser.parse_args()
     try:
-        run(args.workers, args.metrics, args.json, args.single_units, args.total_units)
+        run(args.workers, args.metrics, args.json, args.single_units, args.total_units, args.python_jit)
     except (OSError, ValueError, RuntimeError, TimeoutError, subprocess.SubprocessError) as error:
         sys.exit(f" ERROR - CPU probe: {error}")

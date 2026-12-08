@@ -9,7 +9,7 @@ param(
     # The host names the receipt; only accept a safe Windows basename here.
     [ValidatePattern('\A(?!(?:con|prn|aux|nul|com[0-9]|lpt[0-9])\.)[a-zA-Z0-9_-]{1,249}\.ready\z')]
     [string]$PrepReceipt,
-    [ValidateSet('3.12.10', '3.13.17', '3.14.10')][string]$PythonVersion = "3.13.17"
+    [ValidateSet('3.12.10', '3.13.17', '3.14.10', '3.15.2')][string]$PythonVersion = "3.13.17"
 )
 
 $scriptDrive = Split-Path -Qualifier $PSScriptRoot
@@ -973,6 +973,10 @@ if ($WorkloadDrive) {
 # Services policy). Install through the approved Microsoft package feed proxy instead.
 # Same pinned versions are served, so there is no functional or performance change.
 $pypiIndexUrl = "https://packagefeedproxy.microsoft.io/pypi/simple"
+$env:PIP_INDEX_URL = $pypiIndexUrl
+foreach ($name in 'PIP_EXTRA_INDEX_URL', 'PIP_FIND_LINKS') {
+    [Environment]::SetEnvironmentVariable($name, $null, 'Process')
+}
 "Using approved PyPI feed proxy: $pypiIndexUrl" | log
 
 "Installing uv from the approved feed..." | log

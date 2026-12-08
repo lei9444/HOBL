@@ -26,7 +26,7 @@ class CpuProbeTests(unittest.TestCase):
     def test_native_small_runs_schema_breakdown_and_worker_rounding(self):
         keys = {"scenario_runtime", "cpu_1core_time_s", "cpu_allcore_time_s", "cpu_allcore_worker_min_s",
                 "cpu_allcore_worker_max_s", "cpu_allcore_cpu_sum_s", "cpu_allcore_scaling", "cpu_count",
-                "cpu_single_units", "cpu_allcore_units", "python_version"}
+                "cpu_single_units", "cpu_allcore_units", "python_version", "python_jit", "python_jit_enabled"}
         with tempfile.TemporaryDirectory(prefix="hobl-cpu-test-") as temp:
             root = Path(temp)
             for workers, actual in ((2, 8), (3, 9)):
@@ -42,12 +42,14 @@ class CpuProbeTests(unittest.TestCase):
                 self.assertEqual(set(rows), keys)
                 data = payload["metrics"]
                 self.assertEqual(set(data), keys)
-                for key in keys - {"python_version"}:
+                for key in keys - {"python_version", "python_jit", "python_jit_enabled"}:
                     self.assertTrue(math.isfinite(data[key]) and data[key] >= 0, key)
                     if key != "cpu_allcore_cpu_sum_s":
                         self.assertGreater(data[key], 0, key)
                     self.assertEqual(float(rows[key]), data[key])
                 self.assertEqual(data["python_version"], sys.version.split()[0])
+                self.assertEqual(data["python_jit"], "off")
+                self.assertIs(data["python_jit_enabled"], False)
                 self.assertEqual(payload["python_build"], sys.version)
                 self.assertEqual(data["cpu_count"], workers)
                 self.assertEqual(data["cpu_single_units"], 4)
@@ -102,7 +104,7 @@ sys.addaudithook(audit)
                         if not process.released.wait(timeout=5):
                             raise AssertionError("Missing worker release")
                         # Windows process CPU clocks can round very short work down to zero.
-                        return json.dumps({"wall_s": 1.0, "cpu_s": 0.0, "units": 4})
+                        return json.dumps({"wall_s": 1.0, "cpu_s": 0.0, "units": 4, "python_jit_enabled": False})
                 self.stdin, self.stdout, self.stderr = Input(), Output(), io.StringIO("")
                 workers.append(self)
             def poll(self):
@@ -156,6 +158,13 @@ sys.addaudithook(audit)
             self.assertEqual(len(processes), 2)
             self.assertTrue(all(process.poll() is not None for process in processes))
             self.assertTrue(all(process.stdin.closed and process.stdout.closed and process.stderr.closed for process in processes))
+
+    @unittest.skipUnless(hasattr(sys, "_jit") and sys._jit.is_available(), "Requires a JIT-enabled runtime build")
+    def test_explicit_worker_jit_on_and_off_override_ambient_environment(self):
+        for selection, ambient in (("on", "0"), ("off", "1")):
+            with patch.dict(probe.os.environ, {"PYTHON_JIT": ambient}):
+                result = probe.measure(2, 4, python_jit=selection)
+            self.assertTrue(all(row["python_jit_enabled"] is (selection == "on") for row in result["workers"]))
 
 
 if __name__ == "__main__":

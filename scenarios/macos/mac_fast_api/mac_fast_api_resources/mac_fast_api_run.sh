@@ -3,6 +3,7 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 TARGET_PYTHON_VERSION="3.13.17"
+PYTHON_JIT_SELECTION="off"
 
 WORKERS="${1:-auto}"
 LOOP_NUM="${2:-1}"
@@ -26,17 +27,18 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --python-version)
             case "${2:-}" in
-                3.12.10|3.13.17|3.14.10) TARGET_PYTHON_VERSION="$2" ;;
-                *) echo " ERROR - --python-version requires 3.12.10, 3.13.17 or 3.14.10."; exit 1 ;;
+                3.12.10|3.13.17|3.14.10|3.15.2) TARGET_PYTHON_VERSION="$2" ;;
+                *) echo " ERROR - --python-version requires 3.12.10, 3.13.17, 3.14.10 or 3.15.2."; exit 1 ;;
             esac
             shift 2
             ;;
-        --cpu-only|--cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit)
+        --python-jit|--cpu-only|--cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit)
             case "${2:-}" in
                 on|off) ;;
                 *) echo " ERROR - $1 requires on or off."; exit 1 ;;
             esac
             case "$1" in
+                --python-jit) PYTHON_JIT_SELECTION="$2" ;;
                 --cpu-only) CPU_ONLY="$2" ;;
                 --cov-numbits) COV_NUMBITS="$2" ;;
                 --cov-sqlite-keepopen) COV_SQLITE_KEEPOPEN="$2" ;;
@@ -77,6 +79,12 @@ while [ "$#" -gt 0 ]; do
             ;;
     esac
 done
+if [ "$PYTHON_JIT_SELECTION" = on ]; then
+    case "$TARGET_PYTHON_VERSION" in
+        3.14.10|3.15.2) ;;
+        *) echo " ERROR - python_jit=on requires Python 3.14.10 or 3.15.2."; exit 1 ;;
+    esac
+fi
 VENV_NAME=".venv"
 if [ "$TARGET_PYTHON_VERSION" != "3.12.10" ]; then VENV_NAME=".venv-$TARGET_PYTHON_VERSION"; fi
 case "$COV_VARIANT" in
@@ -188,6 +196,7 @@ else
 fi
 
 # Verify required commands are available
+if [ "$PYTHON_JIT_SELECTION" = on ]; then export PYTHON_JIT=1; else export PYTHON_JIT=0; fi
 log "-- Verifying required commands"
 check_command "pyenv" || exit 1
 check_command "python" || exit 1
@@ -248,6 +257,18 @@ if [ $? -ne 0 ] || [ "$VENV_PYTHON_VERSION" != "$TARGET_PYTHON_VERSION" ]; then
     exit 1
 fi
 log "-- Venv Python version: $VENV_PYTHON_VERSION"
+"$VENV_PYTHON" -B -c "
+import sys
+jit = getattr(sys, '_jit', None)
+enabled = bool(jit is not None and jit.is_enabled())
+requested = '$PYTHON_JIT_SELECTION' == 'on'
+if requested and not (jit is not None and jit.is_available() and enabled):
+    sys.exit(' ERROR - Requested Python JIT is unavailable or disabled.')
+if not requested and enabled:
+    sys.exit(' ERROR - Python JIT unexpectedly enabled in an off run.')
+print('python_jit=$PYTHON_JIT_SELECTION python_jit_enabled=' + str(enabled).lower())
+"
+check_status "Verifying Python JIT selection"
 if [ "$CPU_ONLY" = off ]; then
 "$VENV_PYTHON" -c "import coverage, pytest, fastapi.cli; from fastapi.testclient import TestClient; from coverage.tracer import CTracer"
 if [ $? -ne 0 ]; then
@@ -305,7 +326,7 @@ if [ "$CPU_ONLY" = on ]; then
         if [ "$capture_result" -ne 0 ]; then exit "$capture_result"; fi
     fi
     trace_mark phase.run_test.start || exit $?
-    "$VENV_PYTHON" -I -B "$SCRIPT_DIR/hobl_cpu_probe.py" --workers "$WORKERS" --metrics "$METRICS_FILE" --json "$CPU_JSON" > "$CPU_LOG" 2>&1
+    "$VENV_PYTHON" -I -B "$SCRIPT_DIR/hobl_cpu_probe.py" --workers "$WORKERS" --metrics "$METRICS_FILE" --json "$CPU_JSON" --python-jit "$PYTHON_JIT_SELECTION" > "$CPU_LOG" 2>&1
     cpu_status=$?
     trace_mark phase.run_test.end
     mark_status=$?
@@ -347,7 +368,7 @@ COVERAGE_HELPER="$SCRIPT_DIR/hobl_cov_lab.py"
     --cov-numbits "$COV_NUMBITS" --cov-sqlite-keepopen "$COV_SQLITE_KEEPOPEN" \
     --xdist-parallel-start "$XDIST_PARALLEL_START" --xdist-early-exit "$XDIST_EARLY_EXIT" \
     --cov-buffered-lines "$COV_BUFFERED_LINES" --xdist-no-dup-cov "$XDIST_NO_DUP_COV" \
-    --cov-sysmon "$COV_SYSMON" --xdist-fast-worker-exit "$XDIST_FAST_WORKER_EXIT"
+    --cov-sysmon "$COV_SYSMON" --xdist-fast-worker-exit "$XDIST_FAST_WORKER_EXIT" --python-jit "$PYTHON_JIT_SELECTION"
 if [ $? -ne 0 ]; then
     log " ERROR - Could not prepare coverage variant $COV_VARIANT; refusing to run."
     exit 1
@@ -455,6 +476,7 @@ EOF
     --xdist-parallel-start "$XDIST_PARALLEL_START" --xdist-early-exit "$XDIST_EARLY_EXIT" \
     --cov-buffered-lines "$COV_BUFFERED_LINES" --xdist-no-dup-cov "$XDIST_NO_DUP_COV" \
     --cov-sysmon "$COV_SYSMON" --xdist-fast-worker-exit "$XDIST_FAST_WORKER_EXIT" \
+    --python-jit "$PYTHON_JIT_SELECTION" \
     --trials "$ROOT_LOG_DIR/mac_fast_api_cov_trials.jsonl" --receipt "$LOG_DIR/mac_fast_api_cov_receipt.json" \
     --workers "$WORKERS" --loop "$LOOP_NUM" --exit-code "$test_status"
 receipt_status=$?

@@ -6,7 +6,8 @@ $ErrorActionPreference = 'Stop'
 $resources = (Resolve-Path (Join-Path $PSScriptRoot '..\fast_api_resources')).Path
 $runnerAst = (Get-Command (Join-Path $resources 'fast_api_run.ps1')).ScriptBlock.Ast
 foreach ($definition in $runnerAst.EndBlock.Statements | Where-Object {
-    $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -like '*HoblPythonDll*'
+    $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+    ($_.Name -like '*HoblPythonDll*' -or $_.Name -eq 'Remove-HoblPytestTemps')
 }) {
     . ([scriptblock]::Create($definition.Extent.Text))
 }
@@ -131,6 +132,7 @@ if ($Case) {
         process {
             if ($Message -like 'Activated Clang-CL*') { Record 'dll.activate' }
             if ($Message -like 'Restored stock python313.dll*') { Record 'dll.restore' }
+            if ($Message -like 'Cleaned * leaked pytest temporary*') { Record 'pyc.cleanup' }
             & $originalLog $Message
         }
     }
@@ -142,6 +144,9 @@ if ($Case) {
     }
     function Invoke-FakeUv {
         Assert-ActiveDll
+        if (Test-Path -LiteralPath (Join-Path $cacheDirectory 'before.pyc.123')) {
+            throw 'Previous-loop pytest temporary file entered Build.'
+        }
         if ($env:PYTEST_PLUGINS -ne 'fixture_plugin' -or $env:PYTHONPATH -ne 'fixture_path') {
             throw 'Coverage overlay polluted the build environment.'
         }
@@ -163,6 +168,7 @@ if ($Case) {
                 throw 'CPU probe selection or worker forwarding failed.'
             }
             if ($Case -eq 'CpuFailure') { $global:LASTEXITCODE = 7; return }
+            if ($args[[array]::IndexOf($args, '--python-jit') + 1] -ne $PythonJit) { throw 'CPU JIT option not forwarded.' }
             Set-Content -LiteralPath $METRICS_FILE -Value "scenario_runtime,5`ncpu_1core_time_s,2`ncpu_allcore_time_s,3"
             Set-Content -LiteralPath $args[[array]::IndexOf($args, '--json') + 1] -Value '{"cpu":"fixture"}'
             $global:LASTEXITCODE = 0
@@ -181,7 +187,8 @@ if ($Case) {
                 $args[[array]::IndexOf($args, '--win-nt-finalpath') + 1] -ne $WinNtFinalpath -or
                 $args[[array]::IndexOf($args, '--protobuf-upb') + 1] -ne $(if ($logSuffix -eq 'ARM64') { $ProtobufUpb } else { 'off' }) -or
                 $args[[array]::IndexOf($args, '--cov-sysmon') + 1] -ne $CovSysmon -or
-                $args[[array]::IndexOf($args, '--xdist-fast-worker-exit') + 1] -ne $XdistFastWorkerExit) {
+                $args[[array]::IndexOf($args, '--xdist-fast-worker-exit') + 1] -ne $XdistFastWorkerExit -or
+                $args[[array]::IndexOf($args, '--python-jit') + 1] -ne $PythonJit) {
                 throw 'Path variant options not passed to overlay preparation/finalization.'
             }
             if ($args[3] -eq 'prepare') {
@@ -223,6 +230,7 @@ if ($Case) {
             throw 'Coverage overlay did not activate for pytest.'
         }
         Record ('pytest ' + ($args -join ' '))
+        Set-Content -LiteralPath (Join-Path $cacheDirectory 'after.pyc.456') -Value 'pytest temporary fixture'
         "$Case test output"
         $global:LASTEXITCODE = if ($Case -in 'TestFailure', 'DllRestoreTestFailure') { 7 } else { 0 }
     }
@@ -280,12 +288,18 @@ if ($Case) {
     $overrideDll = Join-Path $workloadRoot 'python313_clang23_full_lto_lse_pgo.dll'
     Set-Content -LiteralPath $runtimeDll -Value 'stock DLL fixture'
     Set-Content -LiteralPath $overrideDll -Value 'clang DLL fixture'
-    $workload = @{ Venv = Join-Path $workloadRoot '.venv-3.13.17'; Runtime = $runtime }
+    $checkout = (New-Item -ItemType Directory -Path (Join-Path $workloadRoot 'checkout') -Force).FullName
+    $cacheDirectory = (New-Item -ItemType Directory -Path (Join-Path $checkout '__pycache__') -Force).FullName
+    Set-Content -LiteralPath (Join-Path $cacheDirectory 'before.pyc.123') -Value 'previous-loop temporary fixture'
+    Set-Content -LiteralPath (Join-Path $cacheDirectory 'keep.pyc') -Value 'normal bytecode fixture'
+    $workload = @{ Venv = Join-Path $workloadRoot '.venv-3.13.17'; Runtime = $runtime; Checkout = $checkout }
     $PythonVersion = '3.13.17'
+    $PythonJit = 'off'
     $WorkloadDrive = if ($Case -in 'Default', 'CpuDefault') { '' } else { Split-Path -Qualifier $runtime }
     $PythonDllClang = if ($Case -in 'Default', 'CpuDefault') { 'off' } else { 'on' }
     $CpuOnly = if ($Case -like 'Cpu*') { 'on' } else { 'off' }
     function Assert-ActiveDll {
+        if ($env:PYTHON_JIT -ne '0') { throw 'Ambient JIT enabled an off run.' }
         if ($PythonDllClang -eq 'on' -and (Get-Content -LiteralPath $runtimeDll -Raw).Trim() -ne 'clang DLL fixture') {
             throw 'Clang DLL was not active before a Python/build invocation.'
         }
@@ -317,13 +331,17 @@ if ($Case) {
     $begin = ($runStatements | Where-Object { $_.Extent.Text.StartsWith('$labRoot =') }).Extent.StartOffset
     $body = ($runStatements | Where-Object { $_.Extent.StartOffset -ge $begin } |
         ForEach-Object { $_.Extent.Text }) -join "`n"
-    $initialize = $runStatements[0].Extent.Text
+    $initialize = ($runStatements | Where-Object { $_.Extent.Text.StartsWith('Initialize-HoblPythonDll -State') }).Extent.Text
+    $jitEnvironment = ($runStatements | Where-Object { $_.Extent.Text.StartsWith('$env:PYTHON_JIT =') }).Extent.Text
     $cpuBranch = ($runStatements | Where-Object { $_.Extent.Text.StartsWith("if (`$CpuOnly -eq 'on')") -and
         $_.Extent.Text.Contains('hobl_cpu_probe.py') }).Extent.Text
     $dllState = @{ RestoreRequired = $false; Lock = $null }
     $testExitCode = $null
-    $wrapped = "try {`n$initialize`nInvoke-FakePython runtime-verify`n$cpuBranch`n$body`n} finally " + $transaction.Finally.Extent.Text
-    Invoke-Expression ($wrapped.Replace('$PSScriptRoot', '$resources'))
+    $env:PYTHON_JIT = '1'
+    $savedPythonJit = [Environment]::GetEnvironmentVariable('PYTHON_JIT', 'Process')
+    $wrapped = "try {`n$jitEnvironment`n$initialize`nInvoke-FakePython runtime-verify`n$cpuBranch`n$body`n} finally " + $transaction.Finally.Extent.Text
+    try { Invoke-Expression ($wrapped.Replace('$PSScriptRoot', '$resources')) }
+    finally { Set-Content -LiteralPath (Join-Path $Fixture 'jit-after.txt') -Value $env:PYTHON_JIT }
     throw 'Runner did not exit with its workload status.'
 }
 
@@ -331,6 +349,35 @@ function Assert([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw " ERROR - $Message" }
 }
 $pwsh = (Get-Process -Id $PID).Path
+& {
+    $root = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('hobl-pyc-tests-' + [guid]::NewGuid()))).FullName
+    $outside = (New-Item -ItemType Directory -Path (Join-Path $root 'outside')).FullName
+    $checkout = (New-Item -ItemType Directory -Path (Join-Path $root 'checkout')).FullName
+    $cache = (New-Item -ItemType Directory -Path (Join-Path $checkout 'tests\__pycache__') -Force).FullName
+    $venv = (New-Item -ItemType Directory -Path (Join-Path $checkout '.venv-3.15.2\__pycache__') -Force).FullName
+    function log { process { Write-Host $_ } }
+    try {
+        foreach ($name in 'a.pyc.12', 'b.pyc.999', 'a.pyc', 'a.py', 'a.pyc.keep') {
+            [IO.File]::WriteAllText((Join-Path $cache $name), 'preserve unless numeric temp')
+        }
+        [IO.File]::WriteAllText((Join-Path $checkout 'outside-cache.pyc.42'), 'preserve')
+        [IO.File]::WriteAllText((Join-Path $venv 'package.pyc.42'), 'preserve venv')
+        $target = Join-Path $outside 'external.pyc.42'
+        [IO.File]::WriteAllText($target, 'preserve target')
+        New-Item -ItemType SymbolicLink -Path (Join-Path $cache 'link.pyc.42') -Target $target | Out-Null
+        $junction = Join-Path $checkout '__pycache__'
+        New-Item -ItemType Junction -Path $junction -Target $outside | Out-Null
+        Remove-HoblPytestTemps $checkout
+        Assert (-not (Test-Path (Join-Path $cache 'a.pyc.12')) -and -not (Test-Path (Join-Path $cache 'b.pyc.999'))) 'Numeric pytest temps retained.'
+        foreach ($name in 'a.pyc', 'a.py', 'a.pyc.keep', 'link.pyc.42') {
+            Assert (Test-Path (Join-Path $cache $name)) 'Normal/source/link file removed.'
+        }
+        Assert (Test-Path $target) 'Reparse target removed.'
+        Assert (Test-Path (Join-Path $checkout 'outside-cache.pyc.42')) 'Non-cache temp removed.'
+        Assert (Test-Path (Join-Path $venv 'package.pyc.42')) 'Venv prep content removed.'
+        Remove-HoblPytestTemps $checkout
+    } finally { Remove-Item -LiteralPath $root -Recurse -Force }
+}
 function Test-DllVersion {
     param([string]$RuntimeVersion, [string]$DllName, [string]$OverrideName)
     $root = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('hobl-dll-tests-' + [guid]::NewGuid()))).FullName
@@ -493,7 +540,7 @@ foreach ($name in 'fast_api_prep.ps1', 'fast_api_run.ps1') {
         'param($Version, $Processor)' + "`n" +
         '$PythonVersion = $Version; $arch = "64-bit"; $processorArch = $Processor' + "`n" +
         $architecture + "`n" + '[pscustomobject]@{ Requested = $PythonVersion; Pyenv = $pyenvVersion }')
-    foreach ($version in '3.12.10', '3.13.17', '3.14.10') {
+    foreach ($version in '3.12.10', '3.13.17', '3.14.10', '3.15.2') {
         Assert ((& $binding -PythonVersion $version) -eq $version) "$name rejected a supported Python."
         foreach ($processor in 'AMD64', 'ARM64') {
             $chosen = & $selection $version $processor
@@ -515,7 +562,7 @@ foreach ($name in 'fast_api_prep.ps1', 'fast_api_run.ps1') {
     $layout = Join-Path $resources 'fast_api_workload.ps1'
     $volumeId = '11111111-2222-3333-4444-555555555555'
     $scriptDrive = Split-Path -Qualifier $resources
-    foreach ($version in '3.12.10', '3.12.10-arm', '3.13.17', '3.13.17-arm', '3.14.10', '3.14.10-arm') {
+    foreach ($version in '3.12.10', '3.12.10-arm', '3.13.17', '3.13.17-arm', '3.14.10', '3.14.10-arm', '3.15.2', '3.15.2-arm') {
         $venv = if ($version -like '3.12.10*') { '.venv' } else { '.venv-' + ($version -replace '-arm$', '') }
         $paths = & $layout -PythonVersion $version -ValidateOnly
         Assert ($paths.Venv -eq "$scriptDrive\hobl_bin\fast_api_resources\$venv") 'Default-drive venv isolation failed.'
@@ -532,7 +579,7 @@ foreach ($name in 'fast_api_prep.ps1', 'fast_api_run.ps1') {
             UniqueId = if ($FilePath -and $FilePath -eq $layoutFixture.ForeignPath) { 'wrong-volume' } else { $volumeId }
         }
     }
-    foreach ($version in '3.12.10', '3.12.10-arm', '3.13.17', '3.13.17-arm', '3.14.10', '3.14.10-arm') {
+    foreach ($version in '3.12.10', '3.12.10-arm', '3.13.17', '3.13.17-arm', '3.14.10', '3.14.10-arm', '3.15.2', '3.15.2-arm') {
         $venv = if ($version -like '3.12.10*') { '.venv' } else { '.venv-' + ($version -replace '-arm$', '') }
         $layoutFixture.Checked.Clear()
         $paths = & $layout -WorkloadDrive 'R:' -ExpectedVolumeId $volumeId -PythonVersion $version -ValidateOnly
@@ -591,6 +638,14 @@ Assert ((& $bindCpu) -eq 'off' -and (& $bindCpu -CpuOnly on) -eq 'on') 'CPU-only
 $invalidCpu = $false
 try { & $bindCpu -CpuOnly invalid | Out-Null } catch { $invalidCpu = $true }
 Assert $invalidCpu 'Runner accepted invalid CPU-only selection.'
+$bindJit = [scriptblock]::Create($runnerParameters + "`n`$PythonJit")
+Assert ((& $bindJit) -eq 'off' -and (& $bindJit -PythonJit on) -eq 'on') 'JIT default/binding changed.'
+$jitGuard = ($runnerAst.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith("if (`$PythonJit -eq 'on'") }).Extent.Text
+foreach ($jitOptions in @(@{PythonJit='on';PythonVersion='3.13.17';PythonDllClang='off'}, @{PythonJit='on';PythonVersion='3.14.10';PythonDllClang='on'})) {
+    $rejected = $false
+    try { & ([scriptblock]::Create('param($PythonJit,$PythonVersion,$PythonDllClang)' + "`n" + $jitGuard)) @jitOptions } catch { $rejected = $true }
+    Assert $rejected 'Runner allowed incompatible JIT selection.'
+}
 foreach ($options in @(@{CovWinabs='off'; RealpathVariant='stock'}, @{CovWinabs='on'; RealpathVariant='off'})) {
     $bound = & $bindRunner @options
     Assert ($bound.CovWinabs -eq $options.CovWinabs -and $bound.RealpathVariant -eq $options.RealpathVariant) 'Path overrides not bound.'
@@ -662,6 +717,12 @@ try {
         $selected = Join-Path $data 'fast_api_loop_2_fixture'
         $workloadRoot = Join-Path $fixturePath 'workload volume'
         if (Test-Path -LiteralPath $workloadRoot) {
+            Assert ((Get-Content -LiteralPath (Join-Path $fixturePath 'jit-after.txt') -Raw).Trim() -eq '1') 'Runner did not restore ambient JIT after exit/failure.'
+            $cacheDirectory = Join-Path $workloadRoot 'checkout\__pycache__'
+            Assert (Test-Path -LiteralPath (Join-Path $cacheDirectory 'keep.pyc')) 'Runner removed normal bytecode.'
+            Assert (-not (Test-Path -LiteralPath (Join-Path $cacheDirectory 'after.pyc.456'))) 'Final-loop pytest temporary file leaked.'
+            Assert ((Test-Path -LiteralPath (Join-Path $cacheDirectory 'before.pyc.123')) -eq
+                ($caseName -like 'Cpu*' -or $caseName -eq 'DllValidationFailure')) 'Runner cleanup did not respect workload mode.'
             $runtime = Join-Path $workloadRoot 'python-3.13.17-arm'
             $backup = Join-Path $runtime 'python313.dll.stock.bak'
             $dll = Join-Path $runtime 'python313.dll'
@@ -701,7 +762,7 @@ try {
                 'preserve cache') 'Persistent protobuf cache was removed by loop cleanup.'
         }
         if ($caseName -eq 'OverlayFailure') {
-            Assert (($events -join ',') -eq 'dll.activate,runtime.verify,cov.prepare,dll.restore') 'Workload/tracing ran after overlay preparation failed.'
+            Assert (($events -join ',') -eq 'dll.activate,runtime.verify,cov.prepare,pyc.cleanup,dll.restore') 'Workload/tracing ran after overlay preparation failed.'
             continue
         }
         if ($caseName -eq 'Default') {
@@ -747,6 +808,7 @@ try {
             if ($event -like 'wpr.*') { Assert (-not $measuring) 'WPR overhead entered build/test timing.' }
             if ($event -like 'cov.*') { Assert (-not $measuring) 'Coverage preparation/receipt overhead entered build/test timing.' }
             if ($event -like 'dll.*') { Assert (-not $measuring) 'DLL management entered build/test timing.' }
+            if ($event -eq 'pyc.cleanup') { Assert (-not $measuring) 'Pytest temporary cleanup entered build/test timing.' }
         }
         if ($events -contains 'dll.activate') {
             Assert ($events.IndexOf('dll.activate') -lt $events.IndexOf('runtime.verify')) 'Python ran before DLL activation.'
@@ -761,6 +823,10 @@ try {
         }
         if ($events -contains 'cov.finalize') {
             Assert ($events.IndexOf('cov.finalize') -gt $events.IndexOf('wpr.-stop')) 'Coverage receipt happened during tracing.'
+        }
+        if ($events -contains 'phase.run_test.end') {
+            Assert ($events.IndexOf('pyc.cleanup') -lt $events.IndexOf('wpr.-start')) 'Initial pytest cleanup entered tracing.'
+            Assert ([array]::LastIndexOf($events, 'pyc.cleanup') -gt $events.IndexOf('wpr.-stop')) 'Final pytest cleanup entered tracing.'
         }
         if ($caseName -in @('Selected', 'SelectedSerial', 'TestFailure')) {
             Assert ($events.IndexOf('wpr.-start') -eq $events.IndexOf('phase.run_build.start') - 1) 'Capture did not start at Build boundary.'

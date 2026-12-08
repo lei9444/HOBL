@@ -223,7 +223,7 @@ class TraceLoopTests(unittest.TestCase):
                     self.assertEqual({name: getattr(self.scenario, name) for name in all_on}, expected)
                     profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
                     logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
-                    self.assertEqual(logged, {**expected, 'python_dll_clang': 'off', 'cpu_only': 'off', 'ppm_tune': 'off'})
+                    self.assertEqual(logged, {**expected, 'python_dll_clang': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'python_jit': 'off'})
                     self.assertEqual({name: self.values['fast_api', name] for name in all_on}, individual)
                     self.scenario.checkPrepStatus.assert_called_once_with(['fast_api13_py3_13_17'])
                     self.scenario.runTest()
@@ -584,8 +584,8 @@ class TraceLoopTests(unittest.TestCase):
                     s._call.reset_mock()
                     s.setUp()
                     for name in ('hobl_cov_lab.py', 'hobl_cpu_probe.py', 'report-reuse.patch', 'coverage-bitmap.patch',
-                                 'coverage-winabs.patch', 'ntpath-312-realpath.patch', 'ntpath-313-realpath.patch', 'hobl_realpath_lab.py',
-                                 'proactor-312-iocp-wakeup.patch', 'proactor-313-iocp-wakeup.patch', 'proactor-314-iocp-wakeup.patch', 'hobl_proactor_lab.py', 'coverage-numbits.patch',
+                                 'coverage-winabs.patch', 'ntpath-312-realpath.patch', 'ntpath-313-realpath.patch', 'ntpath-315-realpath.patch', 'hobl_realpath_lab.py',
+                                 'proactor-312-iocp-wakeup.patch', 'proactor-313-iocp-wakeup.patch', 'proactor-314-iocp-wakeup.patch', 'proactor-315-iocp-wakeup.patch', 'hobl_proactor_lab.py', 'coverage-numbits.patch',
                                  'coverage-sqlite-keepopen.patch', 'xdist-parallel-start.patch', 'xdist-early-exit.patch',
                                  'coverage-buffered-lines.patch', 'xdist-no-dup-cov.patch', 'hobl_finalpath_lab.py', 'hobl_protobuf_upb.py',
                                  'coverage-sysmon-ctx.patch', 'xdist-fast-worker-exit.patch',
@@ -807,14 +807,14 @@ class TraceLoopTests(unittest.TestCase):
         resources = Path(__file__).parents[1] / 'fast_api_resources'
         for name in ('fast_api_prep.ps1', 'fast_api_run.ps1'):
             text = (resources / name).read_text(encoding='utf-8-sig')
-            self.assertIn('[ValidateSet(\'3.12.10\', \'3.13.17\', \'3.14.10\')][string]$PythonVersion = "3.13.17"', text)
+            self.assertIn('[ValidateSet(\'3.12.10\', \'3.13.17\', \'3.14.10\', \'3.15.2\')][string]$PythonVersion = "3.13.17"', text)
             self.assertIn('$pyenvVersion = $PythonVersion', text)
             self.assertIn('$pyenvVersion = "$PythonVersion-arm"', text)
             self.assertNotRegex(text, r'(?m)^\s*pyenv install[^\n]*(?:\s-f(?:\s|$)|--force)')
         runner = (resources / 'fast_api_run.ps1').read_text(encoding='utf-8-sig')
         code = re.search(r'\$validationCode = @"\n(.*?)\n"@', runner, re.S)[1]
-        for expected in ('3.12.10', '3.13.17', '3.14.10'):
-            for version in ('3.12.10', '3.13.17', '3.14.10'):
+        for expected in ('3.12.10', '3.13.17', '3.14.10', '3.15.2'):
+            for version in ('3.12.10', '3.13.17', '3.14.10', '3.15.2'):
                 with self.subTest(version=version, expected=expected):
                     fixture = (
                         "import sys, types; "
@@ -838,7 +838,7 @@ class TraceLoopTests(unittest.TestCase):
             s._call.side_effect = lambda command, **kw: (
                 '\\\\?\\Volume{%s}\\' % volume if command[0] == 'mountvol.exe' else
                 'F: \\\\?\\Volume{%s}\\' % volume if 'fast_api_dev_drive.ps1' in command[1] else self.rpc(command, **kw))
-            for version in ('3.12.10', '3.13.17', '3.14.10'):
+            for version in ('3.12.10', '3.13.17', '3.14.10', '3.15.2'):
                 for fresh in (False, True):
                     with self.subTest(drive=drive, version=version, fresh=fresh):
                         self.values.update({('fast_api', 'workload_drive'): drive, ('fast_api', 'python_version'): version})
@@ -877,6 +877,38 @@ class TraceLoopTests(unittest.TestCase):
         self.scenario._call.assert_not_called()
         self.scenario._upload.assert_not_called()
         self.scenario.checkPrepStatus.assert_not_called()
+
+    def test_jit_validation_forwarding_and_preset_independence(self):
+        self.assertEqual(self.values['fast_api', 'python_jit'], 'off')
+        for version in ('3.14.10', '3.15.2'):
+            for profile in ('custom', 'all', 'stock', 'windows_only'):
+                self.values.update({('fast_api', 'python_jit'): 'on', ('fast_api', 'python_version'): version,
+                                    ('fast_api', 'opt_profile'): profile, ('fast_api', 'cpu_only'): 'on'})
+                self.scenario._call.reset_mock()
+                self.scenario.setUp()
+                self.scenario.runTest()
+                self.assertTrue(all('-PythonJit on' in command for command in self.commands('fast_api_run.ps1')))
+        for mode, version, clang in (('', '3.15.2', 'off'), ('ON', '3.15.2', 'off'),
+                                     ('on', '3.12.10', 'off'), ('on', '3.13.17', 'off'),
+                                     ('on', '3.14.10', 'on'), ('off', '3.15.2', 'on')):
+            self.values.update({('fast_api', 'python_jit'): mode, ('fast_api', 'python_version'): version,
+                                ('fast_api', 'python_dll_clang'): clang, ('fast_api', 'workload_drive'): 'devdrive'})
+            self.scenario._call.reset_mock()
+            self.scenario._upload.reset_mock()
+            with self.assertRaises(ValueError):
+                self.scenario.setUp()
+            self.scenario._call.assert_not_called()
+            self.scenario._upload.assert_not_called()
+
+    def test_jit_runtime_guard_checks_actual_availability_and_enabled_state(self):
+        runner = (Path(__file__).parents[1] / 'fast_api_resources' / 'fast_api_run.ps1').read_text(encoding='utf-8-sig')
+        guard = re.search(r'\$validationCode \+= @"\n(.*?)\n"@', runner, re.S)[1]
+        for selection in ('off', 'on'):
+            for available, enabled in ((False, False), (True, False), (True, True)):
+                fixture = f"import sys, types; sys._jit=types.SimpleNamespace(is_available=lambda:{available},is_enabled=lambda:{enabled}); "
+                result = subprocess.run([sys.executable, '-I', '-B', '-c', fixture + guard.replace('$PythonJit', selection)],
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, (available and enabled) if selection == 'on' else not enabled)
 
 
 if __name__ == '__main__':

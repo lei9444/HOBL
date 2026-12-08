@@ -7,7 +7,7 @@ their sum as the scenario runtime — a proxy for Python package build + test pe
 
 ## What HOBL sets up (from `fast_api_resources/fast_api_prep.ps1`)
 
-- Python 3.13.17 by default, or 3.12.10 / 3.14.10 via `python_version` (per-version venv;
+- Python 3.13.17 by default, or 3.12.10 / 3.14.10 / 3.15.2 via `python_version` (per-version venv;
   pyenv uses the matching `-arm` tag on Windows ARM64)
 - Visual Studio 2022 C++ build tools (for native extension builds)
 - Git (winget)
@@ -36,6 +36,36 @@ Non-`custom` presets override valid individual selections without changing their
 saved values; switch back to `custom` to resume individual A/B controls.
 `hobl.log` records the resolved profile and every effective switch. No re-prep,
 runner/workload changes or prep-version bump is required.
+
+## Optional Python JIT
+
+`fast_api:python_jit=off|on` (macOS: `mac_fast_api:python_jit`) defaults to
+**off**, independently of `opt_profile`, and also applies to `cpu_only=on`.
+`on` requires Python 3.14.10 or 3.15.2 with JIT support in the selected runtime.
+For example:
+
+```text
+fast_api:python_version=3.15.2 fast_api:python_jit=on
+```
+
+Both runners explicitly set `PYTHON_JIT=1` for `on` or `0` for `off`, so an
+ambient setting cannot change the comparison. Runtime validation fails if
+requested JIT support is unavailable or inactive; the actual pytest controller
+and workers also verify their enabled state. Receipts and results CSVs include
+`python_jit` and `python_jit_enabled`. Build/Test commands and timing boundaries
+are unchanged. JIT being enabled does not establish a FastAPI speedup or
+guarantee that every path stays compiled under coverage monitoring.
+
+Windows rejects JIT-on together with `python_dll_clang=on`; the custom DLL
+comparison remains limited to 3.13.17 and 3.14.10. On macOS, prep builds a missing
+3.15.2 with Homebrew `llvm@21` and `--enable-experimental-jit=yes-off`.
+Existing pyenv installations are preserved, not rebuilt; a runtime without
+JIT can still run with `python_jit=off`.
+
+CPU workers use `-s -P -B`, a cleaned `PYTHON*` environment and explicit
+`PYTHON_JIT`, verifying JIT before warmup. The untimed parent and overlay
+prepare/finalize helpers retain `-I`: isolated mode ignores `PYTHON_JIT`, so
+their own JIT state is not used as evidence for the measured workload.
 
 ## Temporary AC PPM tuning
 
@@ -151,12 +181,20 @@ unit totals; this is a CPU probe, not a FastAPI speedup or a silicon-only score.
 The existing results CSV path contains the CPU keys `scenario_runtime`,
 `cpu_1core_time_s`, `cpu_allcore_time_s`, `cpu_allcore_worker_min_s`,
 `cpu_allcore_worker_max_s`, `cpu_allcore_cpu_sum_s`, `cpu_allcore_scaling`,
-`cpu_count`, `cpu_single_units`, `cpu_allcore_units`, and `python_version`.
+`cpu_count`, `cpu_single_units`, `cpu_allcore_units`, `python_version`,
+`python_jit`, and `python_jit_enabled`.
 `scenario_runtime` sums the two parent wall times. Detailed results are in
 `fast_api_cpu_probe.json`; CPU rows use `fast_api_cpu_time.trace` rather than
 mislabeling them as build/test times. Selected-loop tracing brackets the probe
 (including its untimed preparation) and retains/copies its artifacts normally.
 `cpu_only=off` keeps the original build/test commands, metrics and timeline.
+
+Normal Windows Build/Test loops remove only leaked numeric
+`__pycache__\*.pyc.<pid>` temporary files under the checkout before Build and
+in cleanup after Test, outside both timing windows and selected-loop tracing.
+Normal `.pyc`, source files, venvs and reparse points are preserved. CPU-only
+runs skip this cleanup; preserving normal bytecode keeps cold and repeated
+runs distinct.
 
 For a quick standalone correctness check with the selected venv Python:
 
@@ -395,7 +433,7 @@ selected trace directory so later loops cannot overwrite that evidence.
 Measure gains from full FastAPI runs on the DUT; no speedup is assumed from
 isolated report timings. Separate cold versus repeated loops and compare
 traced loops only with equally traced loops. Portable fixtures and real
-Python 3.12.10, 3.13.17 and 3.14.10 pytest/xdist tests cover these overlays on Windows; native
+Python 3.12.10, 3.13.17, 3.14.10 and 3.15.2 pytest/xdist tests cover these overlays on Windows; native
 macOS execution still needs verification in the lab.
 
 ### Windows-only path optimizations
@@ -403,7 +441,7 @@ macOS execution still needs verification in the lab.
 Windows defaults additionally enable `fast_api:cov_winabs=on` (coverage.py
 7.17.2 lazy two-hit leaf-directory lookup using `os.scandir`) and
 `fast_api:realpath_variant=exact` (CPython single-call exact `realpath`).
-The attested patches support 3.12.10, 3.13.17 and 3.14.10 with separate version-keyed
+The attested patches support 3.12.10, 3.13.17, 3.14.10 and 3.15.2 with separate version-keyed
 source/code hashes; other interpreter versions fail explicitly.
 They are independent of `cov_variant`. Mac parameters/scripts are unchanged;
 the shared helper defaults both path optimizations to `off` for existing Mac calls.
@@ -454,7 +492,7 @@ than assuming the research results apply to every system.
 
 ### Windows-only IOCP wakeup
 
-Windows also defaults to `fast_api:proactor_wakeup=iocp`. This Python 3.12.10 / 3.13.17 / 3.14.10
+Windows also defaults to `fast_api:proactor_wakeup=iocp`. This Python 3.12.10 / 3.13.17 / 3.14.10 / 3.15.2
 experiment posts coalesced IOCP completion packets for cross-thread Proactor
 wakeups instead of creating a loopback TCP self-pipe for every background loop.
 Main-thread signal delivery retains a wakeup fd, using connected loopback UDP
@@ -649,7 +687,7 @@ fast_api:xdist_no_dup_cov=on fast_api:win_nt_finalpath=on
 ```
 
 One composed startup file handles all IOCP/finalpath combinations. The helper
-supports Windows CPython 3.12.10, 3.13.17 and 3.14.10 with `realpath_variant=off|stock|exact`.
+supports Windows CPython 3.12.10, 3.13.17, 3.14.10 and 3.15.2 with `realpath_variant=off|stock|exact`.
 Preparation verifies/precompiles its private copy; every pytest controller and
 worker checks the loaded function, module location and source hash at session
 start. Finalization verifies source again. Trial receipts include
@@ -750,33 +788,38 @@ these correctness fixtures.
 ## Notes
 
 - Both platforms expose a `python_version` dropdown: **3.13.17 (default)**,
-  **3.12.10** or **3.14.10**. Use `fast_api:python_version=3.12.10` or
+  **3.12.10**, **3.14.10** or **3.15.2**. Use `fast_api:python_version=3.12.10` or
   `mac_fast_api:python_version=3.12.10` to retain the previous runtime.
   Prep versions remain Windows 13 / macOS 11. Version 3.12.10 retains `.venv`
   and `fast_api13` / `mac_fast_api11`; version 3.13.17 uses `.venv-3.13.17`
   and `fast_api13_py3_13_17` / `mac_fast_api11_py3_13_17`.
   Version 3.14.10 uses `.venv-3.14.10` and
-  `fast_api13_py3_14_10` / `mac_fast_api11_py3_14_10`. Existing 3.12/3.13
-  environments never re-prep just because 3.14 support was added; a missing
-  3.14 environment prepares once automatically without manual cleanup.
+  `fast_api13_py3_14_10` / `mac_fast_api11_py3_14_10`. Version 3.15.2 uses
+  `.venv-3.15.2` and `fast_api13_py3_15_2` / `mac_fast_api11_py3_15_2`.
+  Existing environments do not re-prep just because another version is supported;
+  a missing environment prepares once automatically without manual cleanup.
   Windows volume-specific markers append `_drive_v2_<DRIVE>_<VOL>` after the
   version suffix, with the matching `.ready` receipt inside the selected venv.
   Selecting a missing version prepares only that version; switching back reuses
   its existing marker/venv without manual cleanup or overwriting the other venv.
   Dev Drive runtimes remain `python-<version>-arm` on ARM64 (without `-arm`
-  on x64), and the sibling protobuf cache separates `cp312` / `cp313` / `cp314`.
+  on x64), and the sibling protobuf cache separates `cp312` / `cp313` / `cp314` / `cp315`.
   Stale pyenv version catalogs are refreshed only when the target is missing;
   existing shared Python installations are preserved.
-- All existing optimization defaults remain unchanged for either Python version.
+- All existing optimization defaults remain unchanged for each Python version.
   In particular, keep `proactor_wakeup=iocp` for repeated fast runs to avoid the
   stock loopback-TCP wakeup's ephemeral-port pressure. `realpath_variant=exact`
-  and IOCP retain verified support for all three versions. The 3.14 realpath
+  and IOCP support all four versions. The 3.14 realpath
   patch reuses byte-identical 3.13 ntpath source with its own code hash; IOCP
-  uses a separate 3.14 patch preserving its policy/shield changes.
+  uses a separate 3.14 patch preserving its policy/shield changes. Separate
+  3.15 patches preserve positional-only realpath and `ALL_BUT_LAST` semantics,
+  plus upstream asyncio context and socket-error changes.
   The experimental `platform_nowmi` switch has been removed.
 - For HOBL on Windows, set `workload_drive = devdrive` in `[fast_api]` to require one existing fixed Dev Drive with a drive letter, use a letter such as `E:` for a specific workload volume, or omit it to keep the default paths.
 - The PEP 517 build spins up its own isolated environment. On a proxied corporate network,
   set `$env:UV_DEFAULT_INDEX` (uv) and `$env:PIP_INDEX_URL` (pip) to your approved PyPI mirror.
+  Prep exports its selected pip index to isolated build subprocesses too, including
+  the locked PyYAML 6.0.3 source build on 3.15; dependency hashes remain required.
 - HOBL default: 5 loops (each loop = build + test). Works on x64 and ARM64.
 - On both Windows and macOS, `workers` defaults to `auto`: pytest-xdist chooses the worker count.
   To override it, set `fast_api:workers` (Windows) or `mac_fast_api:workers` (macOS)

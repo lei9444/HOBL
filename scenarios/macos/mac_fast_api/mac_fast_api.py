@@ -26,7 +26,8 @@ class MacFastApi(core.app_scenario.Scenario):
     # Set default parameters
     Params.setDefault(module, 'loops', '5')
     Params.setDefault(module, 'workers', 'auto')
-    Params.setDefault(module, 'python_version', '3.13.17', desc="Python runtime with an isolated per-version environment.", valOptions=['3.12.10', '3.13.17', '3.14.10'])
+    Params.setDefault(module, 'python_version', '3.13.17', desc="Python runtime with an isolated per-version environment.", valOptions=['3.12.10', '3.13.17', '3.14.10', '3.15.2'])
+    Params.setDefault(module, 'python_jit', 'off', desc="Require an enabled JIT in Python 3.14.10/3.15.2; independent of optimization presets.", valOptions=['off', 'on'])
     Params.setDefault(module, 'opt_profile', 'custom', desc="Optimization preset; windows_only uses stock macOS, custom preserves individual switches.", valOptions=['custom', 'all', 'windows_only', 'stock'])
     Params.setDefault(module, 'trace_loop', '0', desc="Capture detailed macOS diagnostics only during this 1-based loop's Build/Test; 0 disables detailed loop capture.")
     Params.setDefault(module, 'cov_variant', 'combined', desc="Coverage report optimization variant.", valOptions=['stock', 'reuse', 'combined'])
@@ -76,8 +77,13 @@ class MacFastApi(core.app_scenario.Scenario):
         if self.opt_profile not in ('custom', 'all', 'windows_only', 'stock'):
             raise ValueError(f"{self.module}:opt_profile must be 'custom', 'all', 'windows_only', or 'stock'.")
         self.python_version = Params.get(self.module, 'python_version')
-        if self.python_version not in ('3.12.10', '3.13.17', '3.14.10'):
-            raise ValueError(f"{self.module}:python_version must be '3.12.10', '3.13.17', or '3.14.10'.")
+        if self.python_version not in ('3.12.10', '3.13.17', '3.14.10', '3.15.2'):
+            raise ValueError(f"{self.module}:python_version must be '3.12.10', '3.13.17', '3.14.10', or '3.15.2'.")
+        self.python_jit = Params.get(self.module, 'python_jit')
+        if self.python_jit not in ('off', 'on'):
+            raise ValueError(f"{self.module}:python_jit must be 'off' or 'on'.")
+        if self.python_jit == 'on' and self.python_version not in ('3.14.10', '3.15.2'):
+            raise ValueError(f"{self.module}:python_jit=on requires Python 3.14.10 or 3.15.2.")
         prep_suffix = self.prep_version
         venv_name = '.venv'
         if self.python_version != '3.12.10':
@@ -119,7 +125,7 @@ class MacFastApi(core.app_scenario.Scenario):
             for name, enabled_value in optimizations.items():
                 setattr(self, name, enabled_value if self.opt_profile == 'all' else ('stock' if name == 'cov_variant' else 'off'))
         logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,
-                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'cpu_only')))
+                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'cpu_only', 'python_jit')))
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -193,6 +199,7 @@ class MacFastApi(core.app_scenario.Scenario):
             logging.info(f"Running loop {i + 1}")
             args = [f"{self.target}/{self.module}_run.sh", self.workers, str(i + 1), self.cov_variant]
             args.extend(["--python-version", self.python_version])
+            args.extend(["--python-jit", self.python_jit])
             args.extend(["--cpu-only", self.cpu_only])
             args.extend(["--cov-numbits", self.cov_numbits, "--cov-sqlite-keepopen", self.cov_sqlite_keepopen,
                          "--xdist-parallel-start", self.xdist_parallel_start, "--xdist-early-exit", self.xdist_early_exit,

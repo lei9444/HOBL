@@ -22,7 +22,7 @@ from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
-WINDOWS_RUNTIME_SUPPORTED = sys.platform == "win32" and sys.version_info[:3] in ((3, 12, 10), (3, 13, 17), (3, 14, 10))
+WINDOWS_RUNTIME_SUPPORTED = sys.platform == "win32" and sys.version_info[:3] in ((3, 12, 10), (3, 13, 17), (3, 14, 10), (3, 15, 2))
 spec = importlib.util.spec_from_file_location("hobl_cov_lab", ROOT / "hobl_cov_lab.py")
 lab = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lab)
@@ -769,10 +769,10 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
         import hobl_proactor_lab as proactor
         import hobl_finalpath_lab as finalpath
         for helper in (realpath, proactor, finalpath):
-            for version in ((3, 12, 9), (3, 12, 11), (3, 13, 16), (3, 14, 0), (3, 14, 9), (3, 14, 11)):
+            for version in ((3, 12, 9), (3, 12, 11), (3, 13, 16), (3, 14, 0), (3, 14, 9), (3, 14, 11), (3, 15, 1), (3, 15, 3)):
                 with self.subTest(helper=helper.__name__, version=version), \
                         patch.object(helper.sys, "version_info", version):
-                    with self.assertRaisesRegex(ValueError, "3.12.10, 3.13.17 or 3.14.10"):
+                    with self.assertRaisesRegex(ValueError, "3.12.10, 3.13.17, 3.14.10 or 3.15.2"):
                         helper.check_runtime()
             with patch.object(helper.sys, "platform", "darwin"):
                 with self.assertRaisesRegex(ValueError, "Windows"):
@@ -927,6 +927,62 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
                 self.assertNotIn("MUST_NOT_PASS", result.stdout)
             finally:
                 path.write_bytes(original)
+
+    @unittest.skipUnless(sys.platform == "win32" and sys.version_info[:3] == (3, 15, 2), "Requires Windows CPython 3.15.2")
+    def test_realpath315_preserves_positional_only_and_all_but_last(self):
+        baseline = None
+        code = r'''
+import inspect, json, ntpath, os
+from pathlib import Path
+import coverage
+assert inspect.signature(ntpath.realpath).parameters["path"].kind is inspect.Parameter.POSITIONAL_ONLY
+try:
+    ntpath.realpath(path=".")
+except TypeError:
+    pass
+else:
+    raise AssertionError("realpath unexpectedly accepts path keyword")
+root = Path.cwd()
+results = []
+for relative in ("present.txt", "missing.txt", "missing_parent/leaf.txt"):
+    for strict in (False, True, ntpath.ALLOW_MISSING, ntpath.ALL_BUT_LAST):
+        try:
+            results.append(ntpath.realpath(root / relative, strict=strict))
+        except OSError as error:
+            results.append([type(error).__name__, error.winerror])
+print(json.dumps(results))
+'''
+        (self.root / "present.txt").touch()
+        for variant in ("stock", "exact"):
+            overlay = self.make_overlay("stock", "315-semantics-" + variant, realpath_variant=variant, isolated_cli=True)
+            result = subprocess.run([sys.executable, "-B", "-c", code], env={**os.environ, "PYTHONPATH": str(overlay)},
+                                    capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            snapshot = json.loads(result.stdout)
+            baseline = snapshot if baseline is None else baseline
+            self.assertEqual(snapshot, baseline)
+
+    def test_jit_receipt_matches_actual_pytest_and_rejects_mismatches(self):
+        requested = lab.JIT_SELECTION
+        options = dict(python_jit=requested, cov_sysmon="on")
+        overlay = self.make_overlay("combined", "jit-receipt", isolated_cli=True, **options)
+        receipt, _ = self.small_trial(overlay, **options)
+        self.assertEqual(receipt["python_jit"], requested)
+        self.assertIs(receipt["python_jit_enabled"], requested == "on")
+        with (self.root / "metrics.csv").open(newline="") as stream:
+            metrics = dict(csv.reader(stream))
+        self.assertEqual(metrics["python_jit_enabled"], str(requested == "on").lower())
+        settings = json.loads((overlay / "settings.json").read_text())
+        settings["python_jit"] = "off" if requested == "on" else "on"
+        (overlay / "settings.json").write_text(json.dumps(settings))
+        env = {**os.environ, "PYTHONPATH": str(overlay)}
+        env.pop("PYTEST_CURRENT_TEST", None)
+        result = subprocess.run([sys.executable, "-B", "-c",
+                                 "from pathlib import Path; from types import SimpleNamespace; import hobl_cov_lab; "
+                                 "hobl_cov_lab.pytest_sessionstart(SimpleNamespace(config=SimpleNamespace(rootpath=Path.cwd())))"],
+                                env=env, capture_output=True, text=True, timeout=30)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Python JIT runtime does not match", result.stderr)
 
     @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires a supported Windows CPython runtime")
     def test_nt_finalpath_native_parity_and_lazy_startup(self):

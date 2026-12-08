@@ -22,12 +22,16 @@ param(
     [ValidateSet('off', 'on')][string]$WinNtFinalpath = "on",
     [ValidateSet('off', 'on')][string]$ProtobufUpb = "on",
     [ValidateRange(1, 2147483647)][int]$LoopNum = 1,
-    [ValidateSet('3.12.10', '3.13.17', '3.14.10')][string]$PythonVersion = "3.13.17",
+    [ValidateSet('3.12.10', '3.13.17', '3.14.10', '3.15.2')][string]$PythonVersion = "3.13.17",
     [ValidateSet('off', 'on')][string]$CovSysmon = "on",
     [ValidateSet('off', 'on')][string]$XdistFastWorkerExit = "on",
     [ValidateSet('off', 'on')][string]$PythonDllClang = "off",
-    [ValidateSet('off', 'on')][string]$CpuOnly = "off"
+    [ValidateSet('off', 'on')][string]$CpuOnly = "off",
+    [ValidateSet('off', 'on')][string]$PythonJit = "off"
 )
+if ($PythonJit -eq 'on' -and ($PythonVersion -notin '3.14.10', '3.15.2' -or $PythonDllClang -eq 'on')) {
+    throw " ERROR - python_jit=on requires Python 3.14.10/3.15.2 without python_dll_clang."
+}
 # Require PowerShell > 7
 $required = [version]"7.0"
 if (-not $PSVersionTable.PSVersion) {
@@ -148,6 +152,30 @@ function Invoke-HoblPythonDllRetry {
             Start-Sleep -Milliseconds $delay
         }
     }
+}
+
+function Remove-HoblPytestTemps {
+    param([string]$Checkout)
+    $root = Get-Item -LiteralPath $Checkout -Force -ErrorAction Stop
+    if (-not $root.PSIsContainer) { throw " ERROR - Expected checkout directory: $Checkout" }
+    if ($root.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+    $pending = [System.Collections.Generic.Stack[string]]::new()
+    $pending.Push($root.FullName)
+    $removed = 0
+    while ($pending.Count) {
+        $directory = $pending.Pop()
+        foreach ($item in Get-ChildItem -LiteralPath $directory -Force -ErrorAction Stop) {
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            if ($item.PSIsContainer) {
+                if ($item.Name -like '.venv*' -or (Test-Path -LiteralPath (Join-Path $item.FullName 'pyvenv.cfg'))) { continue }
+                $pending.Push($item.FullName)
+            } elseif ((Split-Path -Leaf $directory) -eq '__pycache__' -and $item.Name -cmatch '\.pyc\.[0-9]+$') {
+                Remove-Item -LiteralPath $item.FullName -Force -ErrorAction Stop
+                $removed++
+            }
+        }
+    }
+    if ($removed) { "Cleaned $removed leaked pytest temporary .pyc.<pid> file(s) from __pycache__" | log }
 }
 
 function Get-HoblPythonDllFile {
@@ -468,7 +496,9 @@ $workload = & "$PSScriptRoot\fast_api_workload.ps1" -WorkloadDrive $WorkloadDriv
 if (-not $workload) { throw " ERROR - Could not initialize FastAPI workload paths." }
 $dllState = @{ RestoreRequired = $false; Lock = $null }
 $testExitCode = $null
+$savedPythonJit = [Environment]::GetEnvironmentVariable('PYTHON_JIT', 'Process')
 try {
+$env:PYTHON_JIT = if ($PythonJit -eq 'on') { '1' } else { '0' }
 Initialize-HoblPythonDll -State $dllState -Workload $workload -WorkloadDrive $WorkloadDrive `
     -PythonVersion $PythonVersion -Architecture $logSuffix -Selection $PythonDllClang
 $reprep = "Remove this configuration's FastAPI marker (see hobl.log) from $scriptDrive\hobl_bin\prep_status on the DUT and re-run."
@@ -527,6 +557,17 @@ if actual != '$expectedPythonVersion':
     sys.exit(' ERROR - Wrong venv Python version: ' + actual + ' (expected $expectedPythonVersion). Re-prep required.')
 "@
 }
+$validationCode += @"
+
+jit = getattr(sys, '_jit', None)
+enabled = bool(jit is not None and jit.is_enabled())
+requested = '$PythonJit'.lower() == 'on'
+if requested and not (jit is not None and jit.is_available() and enabled):
+    sys.exit(' ERROR - Requested Python JIT is unavailable or disabled.')
+if not requested and enabled:
+    sys.exit(' ERROR - Python JIT unexpectedly enabled in an off run.')
+print('python_jit=' + '$PythonJit'.lower() + ' python_jit_enabled=' + str(enabled).lower(), flush=True)
+"@
 & $venvPython -c $validationCode 2>&1 | log
 if ($LASTEXITCODE -ne 0) {
     if ($CpuOnly -eq 'on') { " ERROR - CPU probe venv has the wrong Python version or cannot start." | log }
@@ -542,7 +583,7 @@ if ($CpuOnly -eq 'on') {
     if ($selectedTrace) { Invoke-HoblTrace -Config $selectedTrace -Action Start }
     try {
         Write-RunPhaseMarker "phase.run_test.start"
-        & $venvPython -I -B "$PSScriptRoot\hobl_cpu_probe.py" --workers $Workers --metrics $METRICS_FILE --json $cpuJson 2>&1 | log
+        & $venvPython -I -B "$PSScriptRoot\hobl_cpu_probe.py" --workers $Workers --metrics $METRICS_FILE --json $cpuJson --python-jit $PythonJit.ToLowerInvariant() 2>&1 | log
         $testExitCode = $LASTEXITCODE
         Write-RunPhaseMarker "phase.run_test.end"
     } finally {
@@ -597,8 +638,10 @@ try {
         --xdist-no-dup-cov $XdistNoDupCov.ToLowerInvariant() `
         --win-nt-finalpath $WinNtFinalpath.ToLowerInvariant() `
         --cov-sysmon $CovSysmon.ToLowerInvariant() --xdist-fast-worker-exit $XdistFastWorkerExit.ToLowerInvariant() `
+        --python-jit $PythonJit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb --protobuf-cache $protobufCache --protobuf-index-url $env:PIP_INDEX_URL 2>&1 | log
     if ($LASTEXITCODE -ne 0) { throw " ERROR - Could not prepare coverage variant '$CovVariant'; refusing to run." }
+    Remove-HoblPytestTemps $workload.Checkout
     "Building FastAPI..." | log
     Write-RunPhaseMarker "phase.run_prep.end"
     if ($selectedTrace) { Invoke-HoblTrace -Config $selectedTrace -Action Start }
@@ -683,6 +726,7 @@ test_time,$testTime
         --xdist-no-dup-cov $XdistNoDupCov.ToLowerInvariant() `
         --win-nt-finalpath $WinNtFinalpath.ToLowerInvariant() `
         --cov-sysmon $CovSysmon.ToLowerInvariant() --xdist-fast-worker-exit $XdistFastWorkerExit.ToLowerInvariant() `
+        --python-jit $PythonJit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb `
         --trials (Join-Path $latestLogDir "fast_api_cov_trials.jsonl") `
         --receipt (Join-Path $LOG_DIR "fast_api_cov_receipt.json") --workers $Workers --loop $LoopNum --exit-code $testExitCode 2>&1 | log
@@ -717,7 +761,8 @@ $elapsedTime,$buildTime,$testTime,$scenarioRuntime
 } finally {
     $env:PYTEST_PLUGINS = $savedPlugins
     $env:PYTHONPATH = $savedPythonPath
-    Remove-Item -LiteralPath $labRoot -Recurse -Force -ErrorAction Stop
+    try { Remove-HoblPytestTemps $workload.Checkout }
+    finally { Remove-Item -LiteralPath $labRoot -Recurse -Force -ErrorAction Stop }
 }
 } finally {
     try {
@@ -727,6 +772,7 @@ $elapsedTime,$buildTime,$testTime,$scenarioRuntime
         if ($null -ne $testExitCode -and $testExitCode -ne 0) { Exit $testExitCode }
         throw
     } finally {
-        if ($dllState.Lock) { $dllState.Lock.Dispose() }
+        try { if ($dllState.Lock) { $dllState.Lock.Dispose() } }
+        finally { [Environment]::SetEnvironmentVariable('PYTHON_JIT', $savedPythonJit, 'Process') }
     }
 }

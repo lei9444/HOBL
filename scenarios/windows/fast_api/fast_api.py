@@ -27,7 +27,8 @@ class FastApi(core.app_scenario.Scenario):
     # Set default parameters
     Params.setDefault(module, 'loops', '5')
     Params.setDefault(module, 'workers', 'auto')
-    Params.setDefault(module, 'python_version', '3.13.17', desc="Python runtime with an isolated per-version environment.", valOptions=['3.12.10', '3.13.17', '3.14.10'])
+    Params.setDefault(module, 'python_version', '3.13.17', desc="Python runtime with an isolated per-version environment.", valOptions=['3.12.10', '3.13.17', '3.14.10', '3.15.2'])
+    Params.setDefault(module, 'python_jit', 'off', desc="Require an enabled JIT in Python 3.14.10/3.15.2; independent of optimization presets.", valOptions=['off', 'on'])
     Params.setDefault(module, 'opt_profile', 'custom', desc="Optimization preset; custom preserves individual switches, other presets override them.", valOptions=['custom', 'all', 'windows_only', 'stock'])
     Params.setDefault(module, 'workload_drive', '', desc="Optional DUT drive letter (e.g. E:) or 'devdrive' to require the DUT's only fixed, lettered Windows Dev Drive.")
     Params.setDefault(module, 'trace_loop', '0', desc="Capture combined ETL profiles only during this 1-based loop's Build/Test; 0 keeps whole-scenario tracing.")
@@ -76,11 +77,18 @@ class FastApi(core.app_scenario.Scenario):
         if self.opt_profile not in ('custom', 'all', 'windows_only', 'stock'):
             raise ValueError(f"{self.module}:opt_profile must be 'custom', 'all', 'windows_only', or 'stock'.")
         self.python_version = Params.get(self.module, 'python_version')
-        if self.python_version not in ('3.12.10', '3.13.17', '3.14.10'):
-            raise ValueError(f"{self.module}:python_version must be '3.12.10', '3.13.17', or '3.14.10'.")
+        if self.python_version not in ('3.12.10', '3.13.17', '3.14.10', '3.15.2'):
+            raise ValueError(f"{self.module}:python_version must be '3.12.10', '3.13.17', '3.14.10', or '3.15.2'.")
+        self.python_jit = Params.get(self.module, 'python_jit')
+        if self.python_jit not in ('off', 'on'):
+            raise ValueError(f"{self.module}:python_jit must be 'off' or 'on'.")
+        if self.python_jit == 'on' and self.python_version not in ('3.14.10', '3.15.2'):
+            raise ValueError(f"{self.module}:python_jit=on requires Python 3.14.10 or 3.15.2.")
         self.python_dll_clang = Params.get(self.module, 'python_dll_clang')
         if self.python_dll_clang not in ('off', 'on'):
             raise ValueError(f"{self.module}:python_dll_clang must be 'off' or 'on'.")
+        if self.python_jit == 'on' and self.python_dll_clang == 'on':
+            raise ValueError(f"{self.module}:python_jit=on cannot be combined with python_dll_clang=on.")
         drive = Params.get(self.module, 'workload_drive').strip()
         if self.python_dll_clang == 'on' and (self.python_version not in ('3.13.17', '3.14.10') or not drive):
             raise ValueError(f"{self.module}:python_dll_clang requires python_version=3.13.17 or 3.14.10 and a workload_drive.")
@@ -146,7 +154,7 @@ class FastApi(core.app_scenario.Scenario):
                 enabled = self.opt_profile == 'all' or (self.opt_profile == 'windows_only' and name in windows_only)
                 setattr(self, name, enabled_value if enabled else ('stock' if name == 'cov_variant' else 'off'))
         logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,
-                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'python_dll_clang', 'cpu_only', 'ppm_tune')))
+                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'python_dll_clang', 'cpu_only', 'ppm_tune', 'python_jit')))
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -216,8 +224,8 @@ class FastApi(core.app_scenario.Scenario):
         for name in files:
             self._upload(os.path.join(source, name), self.target, check_modified=False)
         for name in ("hobl_cov_lab.py", "hobl_cpu_probe.py", "report-reuse.patch", "coverage-bitmap.patch",
-                     "coverage-winabs.patch", "ntpath-312-realpath.patch", "ntpath-313-realpath.patch", "hobl_realpath_lab.py",
-                     "proactor-312-iocp-wakeup.patch", "proactor-313-iocp-wakeup.patch", "proactor-314-iocp-wakeup.patch", "hobl_proactor_lab.py", "coverage-numbits.patch",
+                     "coverage-winabs.patch", "ntpath-312-realpath.patch", "ntpath-313-realpath.patch", "ntpath-315-realpath.patch", "hobl_realpath_lab.py",
+                     "proactor-312-iocp-wakeup.patch", "proactor-313-iocp-wakeup.patch", "proactor-314-iocp-wakeup.patch", "proactor-315-iocp-wakeup.patch", "hobl_proactor_lab.py", "coverage-numbits.patch",
                      "coverage-sqlite-keepopen.patch", "xdist-parallel-start.patch", "xdist-early-exit.patch",
                      "coverage-buffered-lines.patch", "xdist-no-dup-cov.patch", "hobl_finalpath_lab.py", "hobl_protobuf_upb.py",
                      "coverage-sysmon-ctx.patch", "xdist-fast-worker-exit.patch",
@@ -298,6 +306,7 @@ class FastApi(core.app_scenario.Scenario):
                             f' -WinNtFinalpath {self.win_nt_finalpath}'
                             f' -ProtobufUpb {self.protobuf_upb}'
                             f' -PythonVersion {self.python_version}'
+                            f' -PythonJit {self.python_jit}'
                             f' -CovSysmon {self.cov_sysmon} -XdistFastWorkerExit {self.xdist_fast_worker_exit}'
                             f' -PythonDllClang {self.python_dll_clang}'
                             f' -CpuOnly {self.cpu_only}'

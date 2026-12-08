@@ -91,7 +91,7 @@ class HostTests(unittest.TestCase):
                     self.assertEqual({name: getattr(s, name) for name in all_on}, expected)
                     profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
                     logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
-                    self.assertEqual(logged, {**expected, 'cpu_only': 'off'})
+                    self.assertEqual(logged, {**expected, 'cpu_only': 'off', 'python_jit': 'off'})
                     self.assertEqual({name: self.values['mac_fast_api', name] for name in all_on}, individual)
                     s.checkPrepStatus.assert_called_once_with(['mac_fast_api11_py3_13_17'])
                     s.runTest()
@@ -100,7 +100,7 @@ class HostTests(unittest.TestCase):
                         command = call.args[0][1]
                         self.assertNotIn("'", command)
                         self.assertEqual(command.split(), [s.target + '/mac_fast_api_run.sh', 'auto', str(loop),
-                                         expected['cov_variant'], '--python-version', '3.13.17', '--cpu-only', 'off'] + switch_args(expected))
+                                         expected['cov_variant'], '--python-version', '3.13.17', '--python-jit', 'off', '--cpu-only', 'off'] + switch_args(expected))
 
     def test_cpu_only_independent_selection_and_rpc_forwarding(self):
         self.assertEqual(self.values['mac_fast_api', 'cpu_only'], 'off')
@@ -147,7 +147,7 @@ class HostTests(unittest.TestCase):
             self.assertEqual(call.args[0][0], 'zsh')
             self.assertEqual(shlex.split(call.args[0][1]),
                              [s.target + '/mac_fast_api_run.sh', 'auto', str(index), 'combined',
-                              '--python-version', '3.13.17', '--cpu-only', 'off'] + switch_args())
+                              '--python-version', '3.13.17', '--python-jit', 'off', '--cpu-only', 'off'] + switch_args())
         self.assertEqual(s.prep_version, '11')
         s.checkPrepStatus.assert_called_once_with(['mac_fast_api11_py3_13_17'])
 
@@ -164,9 +164,9 @@ class HostTests(unittest.TestCase):
         commands = [shlex.split(call.args[0][1]) for call in s._call.call_args_list]
         self.assertEqual(len(commands), 5)
         self.assertTrue(all(command[1] == '8' for command in commands))
-        self.assertEqual([i + 1 for i, command in enumerate(commands) if len(command) == 10 + len(switch_args())], [2])
+        self.assertEqual([i + 1 for i, command in enumerate(commands) if len(command) == 12 + len(switch_args())], [2])
         self.assertTrue(all(command[3] == 'combined' for command in commands))
-        self.assertTrue(all(command[4:8] == ['--python-version', '3.13.17', '--cpu-only', 'off'] and command[8:8 + len(switch_args())] == switch_args() for command in commands))
+        self.assertTrue(all(command[4:10] == ['--python-version', '3.13.17', '--python-jit', 'off', '--cpu-only', 'off'] and command[10:10 + len(switch_args())] == switch_args() for command in commands))
         self.assertEqual(commands[1][-2], s.trace_dir)
         self.assertTrue(s.trace_dir.startswith(s.dut_data_path + '/mac_fast_api_loop_2_'))
 
@@ -296,7 +296,7 @@ class HostTests(unittest.TestCase):
                     self.assertNotIn("'", command)
                     self.assertNotIn('"', command)
                     expected = [s.target + '/mac_fast_api_run.sh', 'auto', str(loop), 'combined',
-                                '--python-version', '3.13.17', '--cpu-only', 'off'] + switch_args()
+                                '--python-version', '3.13.17', '--python-jit', 'off', '--cpu-only', 'off'] + switch_args()
                     if selection == '2' and loop == 2:
                         expected.extend([s.trace_dir, s.trace_token])
                     # The RPC splitter does not interpret POSIX quotes.
@@ -335,7 +335,7 @@ class HostTests(unittest.TestCase):
                     self.assertNotIn("'", command)
                     self.assertNotIn('"', command)
                     expected = [s.target + '/mac_fast_api_run.sh', '2', str(loop), 'combined',
-                                '--python-version', '3.13.17', '--cpu-only', 'off'] + switch_args(values)
+                                '--python-version', '3.13.17', '--python-jit', 'off', '--cpu-only', 'off'] + switch_args(values)
                     if selection == '2' and loop == 2:
                         expected.extend([s.trace_dir, s.trace_token])
                     self.assertEqual(command.split(), expected)
@@ -349,8 +349,8 @@ class HostTests(unittest.TestCase):
         prepared = {'mac_fast_api11'}
         s.checkPrepStatus.side_effect = lambda markers: markers[0] not in prepared
         s.createPrepStatusControlFile.side_effect = lambda suffix: prepared.add('mac_fast_api' + suffix)
-        for version, fresh in (('3.12.10', False), ('3.13.17', True), ('3.14.10', True),
-                               ('3.12.10', False), ('3.13.17', False), ('3.14.10', False)):
+        for version, fresh in (('3.12.10', False), ('3.13.17', True), ('3.14.10', True), ('3.15.2', True),
+                               ('3.12.10', False), ('3.13.17', False), ('3.14.10', False), ('3.15.2', False)):
             with self.subTest(version=version, fresh=fresh):
                 self.values.update({('mac_fast_api', 'python_version'): version, ('mac_fast_api', 'trace_loop'): '2'})
                 suffix = '11' + ('_py' + version.replace('.', '_') if version != '3.12.10' else '')
@@ -374,7 +374,7 @@ class HostTests(unittest.TestCase):
                 s._abort_trace()
                 venv = '.venv' if version == '3.12.10' else '.venv-' + version
                 self.assertEqual(s._call.call_args.args[0][0], s.target + '/' + venv + '/bin/python')
-        self.assertEqual(prepared, {'mac_fast_api11', 'mac_fast_api11_py3_13_17', 'mac_fast_api11_py3_14_10'})
+        self.assertEqual(prepared, {'mac_fast_api11', 'mac_fast_api11_py3_13_17', 'mac_fast_api11_py3_14_10', 'mac_fast_api11_py3_15_2'})
 
     def test_invalid_python_versions_fail_before_rpc_or_prep(self):
         for version in ('', '3.13', '3.12.11', '3.13.17-arm', '3.13.17 --other', '3.14.9', '3.14.10-arm'):
@@ -384,6 +384,25 @@ class HostTests(unittest.TestCase):
         self.scenario._call.assert_not_called()
         self.scenario._upload.assert_not_called()
         self.scenario.checkPrepStatus.assert_not_called()
+
+    def test_jit_on_validation_and_forwarding_is_independent_of_presets(self):
+        self.assertEqual(self.values['mac_fast_api', 'python_jit'], 'off')
+        for version in ('3.14.10', '3.15.2'):
+            for profile in ('custom', 'all', 'stock', 'windows_only'):
+                self.values.update({('mac_fast_api', 'python_version'): version, ('mac_fast_api', 'python_jit'): 'on',
+                                    ('mac_fast_api', 'opt_profile'): profile, ('mac_fast_api', 'cpu_only'): 'on'})
+                self.scenario._call.reset_mock()
+                self.scenario.setUp()
+                self.scenario.runTest()
+                self.assertTrue(all('--python-jit on' in call.args[0][1] for call in self.scenario._call.call_args_list))
+        for mode, version in (('', '3.15.2'), ('ON', '3.15.2'), ('on', '3.12.10'), ('on', '3.13.17')):
+            self.values.update({('mac_fast_api', 'python_jit'): mode, ('mac_fast_api', 'python_version'): version})
+            self.scenario._call.reset_mock()
+            self.scenario._upload.reset_mock()
+            with self.assertRaisesRegex(ValueError, 'python_jit'):
+                self.scenario.setUp()
+            self.scenario._call.assert_not_called()
+            self.scenario._upload.assert_not_called()
 
 
 class ParserTests(unittest.TestCase):
@@ -678,6 +697,59 @@ class LifecycleTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('bash'), 'bash is required for portable shell fixtures')
 class ShellTests(unittest.TestCase):
+    def test_python315_builds_optional_jit_only_for_missing_install(self):
+        text = (RESOURCES / 'mac_fast_api_prep.sh').read_text(encoding='utf-8')
+        block = text[text.index('if ! pyenv versions --bare'):text.index('log "-- Setting Python version"')]
+        fixture = r'''
+TARGET_PYTHON_VERSION="$VERSION"
+PYTHON_CONFIGURE_OPTS="--existing-option"
+log() { :; }
+check_status() { code=$?; if [ "$code" -ne 0 ]; then exit "$code"; fi; }
+brew() { printf 'brew %s\n' "$*" >> calls; }
+pyenv() {
+    case "$*" in
+        'versions --bare') if [ "$INSTALLED" = yes ]; then echo "$VERSION"; fi ;;
+        'install --list') echo "  $VERSION" ;;
+        *) printf 'pyenv %s opts=%s\n' "$*" "$PYTHON_CONFIGURE_OPTS" >> calls ;;
+    esac
+}
+'''
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for version in ('3.12.10', '3.13.17', '3.14.10', '3.15.2'):
+                for installed in ('yes', 'no'):
+                    (root / 'calls').unlink(missing_ok=True)
+                    result = subprocess.run([shutil.which('bash'), '-c', fixture + block + '\necho "$PYTHON_CONFIGURE_OPTS"'],
+                                            cwd=root, env={**os.environ, 'VERSION': version, 'INSTALLED': installed},
+                                            capture_output=True, text=True, timeout=15)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), '--existing-option')
+                    calls = (root / 'calls').read_text() if (root / 'calls').exists() else ''
+                    if installed == 'yes':
+                        self.assertFalse(calls)
+                    else:
+                        self.assertIn('pyenv install -s ' + version, calls)
+                        self.assertEqual('brew install llvm@21' in calls, version == '3.15.2')
+                        self.assertEqual('--enable-experimental-jit=yes-off' in calls, version == '3.15.2')
+        self.assertIn('export PIP_INDEX_URL="$PYPI_INDEX_URL"', text)
+        self.assertIn('unset PIP_EXTRA_INDEX_URL PIP_FIND_LINKS', text)
+
+    def test_runner_jit_flags_reject_incompatible_versions_and_ambient_is_overridden(self):
+        text = (RESOURCES / 'mac_fast_api_run.sh').read_text(encoding='utf-8')
+        parser = text[:text.index('ROOT_LOG_DIR=')]
+        assignment = 'if [ "$PYTHON_JIT_SELECTION" = on ]; then export PYTHON_JIT=1; else export PYTHON_JIT=0; fi'
+        self.assertIn(assignment, text)
+        for version in ('3.12.10', '3.13.17', '3.14.10', '3.15.2'):
+            for selection in ('off', 'on'):
+                script = f'set -- 2 1 --python-version {version} --python-jit {selection}\n'
+                result = subprocess.run([shutil.which('bash'), '-c', script + parser + assignment + '\necho "$PYTHON_JIT"'],
+                                        env={**os.environ, 'PYTHON_JIT': '1' if selection == 'off' else '0'},
+                                        capture_output=True, text=True, timeout=15)
+                accepted = selection == 'off' or version in ('3.14.10', '3.15.2')
+                self.assertEqual(result.returncode == 0, accepted, result.stdout + result.stderr)
+                if accepted:
+                    self.assertEqual(result.stdout.strip(), '1' if selection == 'on' else '0')
+
     def test_cpu_only_needs_runtime_but_not_uv_checkout_or_test_packages(self):
         source = (RESOURCES / 'mac_fast_api_run.sh').read_text(encoding='utf-8')
         block = source[source.index('VENV_PYTHON="$SCRIPT_DIR/'):source.index('# uv does not read PIP_INDEX_URL')]
@@ -721,7 +793,7 @@ fixture_python() {
         shells = [shutil.which('bash'), shutil.which('sh')]
         with tempfile.TemporaryDirectory(prefix='mac-version-layout-') as temp:
             root = Path(temp)
-            for name in ('.venv', '.venv-3.13.17', '.venv-3.14.10'):
+            for name in ('.venv', '.venv-3.13.17', '.venv-3.14.10', '.venv-3.15.2'):
                 bin_dir = root / name / 'bin'
                 bin_dir.mkdir(parents=True)
                 for executable in ('python', 'uv'):
@@ -729,7 +801,7 @@ fixture_python() {
                     (bin_dir / executable).chmod(0o755)
                 (root / name / 'sentinel').write_text('preserve')
             for shell in filter(None, shells):
-                for version in (None, '3.12.10', '3.13.17', '3.14.10'):
+                for version in (None, '3.12.10', '3.13.17', '3.14.10', '3.15.2'):
                     expected = version or '3.13.17'
                     args = '' if version is None else f'set -- --python-version {version}\n'
                     venv = '.venv' if expected == '3.12.10' else '.venv-' + expected
@@ -741,7 +813,7 @@ fixture_python() {
                     self.assertTrue(chosen.endswith('/' + venv), chosen)
                     self.assertEqual(result.stdout.splitlines()[-3:],
                                      [chosen + '/bin/python', chosen + '/bin/uv', chosen])
-                    for other in ('.venv', '.venv-3.13.17', '.venv-3.14.10'):
+                    for other in ('.venv', '.venv-3.13.17', '.venv-3.14.10', '.venv-3.15.2'):
                         self.assertEqual((root / other / 'sentinel').read_text(), 'preserve')
                 for invalid in ('--python-version', '--python-version 3.12.11', '--python-version 3.13.17-arm',
                                 '--python-version ""', '--unknown on', '3.13.17'):
@@ -828,7 +900,7 @@ exit 7
         ])
         versioned = []
         for args, expected in accepted:
-            for version in ('3.12.10', '3.13.17', '3.14.10'):
+            for version in ('3.12.10', '3.13.17', '3.14.10', '3.15.2'):
                 # Preserve omitted WORKERS/LOOP_NUM defaults when adding named options.
                 explicit = (args + ['auto', '1'][len(args):]) if len(args) < 2 else args
                 venv = '.venv' if version == '3.12.10' else '.venv-' + version
@@ -878,7 +950,7 @@ exit 7
             text = path.read_text(encoding='utf-8')
             self.assertNotIn(b'\r', path.read_bytes())
             self.assertIn('TARGET_PYTHON_VERSION="3.13.17"', text)
-            self.assertIn('3.12.10|3.13.17|3.14.10)', text)
+            self.assertIn('3.12.10|3.13.17|3.14.10|3.15.2)', text)
             self.assertNotRegex(text, r'pyenv install[^\n]*(?:\s-f(?:\s|$)|--force)')
             self.assertNotIn('brew reinstall', text)
         text = script.read_text(encoding='utf-8')
@@ -958,6 +1030,7 @@ TARGET_PYTHON_VERSION="3.12.10"
 VENV_PYTHON=fixture_python
 fixture_python() { printf '%s\\n' "$FIXTURE_VERSION"; return "${FIXTURE_EXIT:-0}"; }
 log() { printf '%s\\n' "$1"; }
+check_status() { code=$?; if [ "$code" -ne 0 ]; then exit "$code"; fi; }
 '''
         for version, code, accepted in [('3.12.10', '0', True), ('3.13.17', '0', False), ('', '1', False)]:
             with self.subTest(version=version, code=code):
@@ -996,6 +1069,7 @@ fixture_python() {
                 shift 3
                 while [ "$#" -gt 0 ]; do
                     case "$1" in
+                        --python-jit) [ "$2" = "$PYTHON_JIT_SELECTION" ] || return 9 ;;
                         --metrics) metrics="$2" ;;
                         --json) json="$2" ;;
                         --workers) [ "$2" = "$WORKERS" ] || return 9 ;;

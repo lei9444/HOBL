@@ -2,7 +2,7 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 param([string]$WorkloadDrive, [string]$ExpectedVolumeId,
-    [ValidateSet('3.12.10', '3.12.10-arm', '3.13.17', '3.13.17-arm', '3.14.10', '3.14.10-arm', IgnoreCase = $false)][string]$PythonVersion = '3.13.17',
+    [ValidateSet('3.12.10', '3.12.10-arm', '3.13.17', '3.13.17-arm', '3.14.10', '3.14.10-arm', '3.15.2', '3.15.2-arm', IgnoreCase = $false)][string]$PythonVersion = '3.13.17',
     [switch]$ValidateOnly, [switch]$RequireDevDrive)
 
 $venvName = if ($PythonVersion -in '3.12.10', '3.12.10-arm') { '.venv' } else { '.venv-' + ($PythonVersion -replace '-arm$', '') }

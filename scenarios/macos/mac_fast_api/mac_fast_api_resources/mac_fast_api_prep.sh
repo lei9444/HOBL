@@ -7,8 +7,8 @@ while [ "$#" -gt 0 ]; do
     case "$1" in
         --python-version)
             case "${2:-}" in
-                3.12.10|3.13.17|3.14.10) TARGET_PYTHON_VERSION="$2" ;;
-                *) echo " ERROR - --python-version requires 3.12.10, 3.13.17 or 3.14.10."; exit 1 ;;
+                3.12.10|3.13.17|3.14.10|3.15.2) TARGET_PYTHON_VERSION="$2" ;;
+                *) echo " ERROR - --python-version requires 3.12.10, 3.13.17, 3.14.10 or 3.15.2."; exit 1 ;;
             esac
             shift 2
             ;;
@@ -198,7 +198,14 @@ if ! pyenv versions --bare | grep -qx "$TARGET_PYTHON_VERSION"; then
         fi
     fi
     log "-- Installing Python $TARGET_PYTHON_VERSION"
-    pyenv install -s "$TARGET_PYTHON_VERSION"
+    if [ "$TARGET_PYTHON_VERSION" = "3.15.2" ]; then
+        brew install llvm@21
+        check_status "Installing LLVM 21 for the Python JIT"
+        PYTHON_CONFIGURE_OPTS="${PYTHON_CONFIGURE_OPTS:+${PYTHON_CONFIGURE_OPTS} }--enable-experimental-jit=yes-off" \
+            pyenv install -s "$TARGET_PYTHON_VERSION"
+    else
+        pyenv install -s "$TARGET_PYTHON_VERSION"
+    fi
     check_status "Python $TARGET_PYTHON_VERSION installation"
 else
     log "-- Python $TARGET_PYTHON_VERSION already installed via pyenv; preserving existing install"
@@ -242,6 +249,8 @@ cd $BIN_DIR/fastapi || {
 # Services policy). Install through the approved Microsoft package feed proxy instead.
 # Same pinned versions are served, so there is no functional or performance change.
 PYPI_INDEX_URL="https://packagefeedproxy.microsoft.io/pypi/simple"
+export PIP_INDEX_URL="$PYPI_INDEX_URL"
+unset PIP_EXTRA_INDEX_URL PIP_FIND_LINKS
 log "-- Using approved PyPI feed proxy: $PYPI_INDEX_URL"
 "$VENV_PIP" install --index-url "$PYPI_INDEX_URL" "uv==0.12.23"
 check_status "Installing uv"
