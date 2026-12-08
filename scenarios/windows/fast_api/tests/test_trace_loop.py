@@ -50,6 +50,9 @@ class TraceLoopTests(unittest.TestCase):
         module = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, modules):
             spec.loader.exec_module(module)
+        self.ppm_default = self.values['fast_api', 'ppm_tune']
+        # Existing lifecycle fixtures exercise the explicit untuned baseline.
+        self.values['fast_api', 'ppm_tune'] = 'off'
         self.scenario = s = module.FastApi()
         temp = tempfile.TemporaryDirectory(prefix='hobl-trace-host-')
         self.addCleanup(temp.cleanup)
@@ -75,6 +78,123 @@ class TraceLoopTests(unittest.TestCase):
 
     def commands(self, text):
         return [call.args[0][1] for call in self.scenario._call.call_args_list if text in call.args[0][1]]
+
+    def test_ppm_default_on_orders_apply_after_base_and_restore_before_collection(self):
+        self.assertEqual(self.ppm_default, 'on')
+        s = self.scenario
+        base = type(s).__mro__[1]
+        for profile in ('custom', 'all', 'windows_only', 'stock'):
+            self.values.update({('fast_api', 'ppm_tune'): 'on', ('fast_api', 'opt_profile'): profile,
+                                ('fast_api', 'cpu_only'): 'on', ('fast_api', 'ppm_cp_min_cores'): '75',
+                                ('fast_api', 'ppm_epp'): '23', ('fast_api', 'ppm_sched_policy'): '5',
+                                ('fast_api', 'ppm_verify'): '0'})
+            events = []
+            def call(command, **kwargs):
+                if 'ppm_tune.ps1' in command[1]:
+                    events.append('restore' if '-Action Restore' in command[1] else 'apply')
+                return self.rpc(command, **kwargs)
+            s._call.reset_mock()
+            s._call.side_effect = call
+            s._upload.side_effect = lambda source, *args, **kwargs: events.append('ppm.upload') if source.endswith('ppm_tune.ps1') else None
+            with patch.object(base, 'setUp', side_effect=lambda *_: events.append('base.setup')), \
+                    patch.object(base, 'tearDown', side_effect=lambda *_: events.append('base.teardown')):
+                s.setUp()
+                self.assertEqual(events, ['base.setup', 'ppm.upload', 'apply'])
+                self.assertTrue(s._ppm.pending)
+                apply, = self.commands('-Action Apply')
+                self.assertIn('-CpMinCores 75 -Epp 23 -SchedPolicy 5 -Verify 0', apply)
+                self.assertIn('-DataDir "E:\\hobl data\\ppm_tune"', apply)
+                s.runTest()
+                self.assertTrue(all('-CpuOnly on' in command for command in self.commands('fast_api_run.ps1')))
+                s.tearDown()
+                self.assertEqual(events[-2:], ['restore', 'base.teardown'])
+                self.assertFalse(s._ppm.pending)
+                s.tearDown()
+                self.assertEqual(len(self.commands('-Action Restore')), 1)
+
+    def test_ppm_off_has_no_extra_copy_or_rpc_and_global_tool_owns_tuning(self):
+        s = self.scenario
+        s.setUp()
+        self.assertFalse(self.commands('ppm_tune.ps1'))
+        self.assertFalse(any(call.args[0].endswith('ppm_tune.ps1') for call in s._upload.call_args_list))
+        s.tearDown()
+        self.assertFalse(self.commands('ppm_tune.ps1'))
+        self.values.update({('fast_api', 'ppm_tune'): 'on', ('global', 'tools'): 'power_mode ppm_tune etl_trace'})
+        s._call.reset_mock()
+        s._upload.reset_mock()
+        with self.assertLogs(level='INFO') as captured:
+            s.setUp()
+        self.assertTrue(any('owned by global:tools' in row for row in captured.output))
+        self.assertIsNone(s._ppm)
+        s.tearDown()
+        self.assertFalse(self.commands('ppm_tune.ps1'))
+        self.assertFalse(any(call.args[0].endswith('ppm_tune.ps1') for call in s._upload.call_args_list))
+
+    def test_ppm_invalid_configuration_is_rejected_before_remote_operations(self):
+        for key, value in (('ppm_tune', 'ON'), ('ppm_cp_min_cores', '101'), ('ppm_epp', '-1'),
+                           ('ppm_sched_policy', '6'), ('ppm_verify', 'true')):
+            original = self.values['fast_api', key]
+            self.values['fast_api', key] = value
+            with self.assertRaisesRegex(ValueError, key):
+                self.scenario.setUp()
+            self.values['fast_api', key] = original
+        self.scenario._call.assert_not_called()
+        self.scenario._upload.assert_not_called()
+        self.scenario.checkPrepStatus.assert_not_called()
+
+    def test_ppm_partial_setup_rollback_and_teardown_failure_keep_restore_retryable(self):
+        s = self.scenario
+        self.values['fast_api', 'ppm_tune'] = 'on'
+        base = type(s).__mro__[1]
+        events = []
+        def partial_apply(command, **kwargs):
+            if '-Action Apply' in command[1]:
+                events.append('apply')
+                raise TimeoutError('partial PPM Apply')
+            if '-Action Restore' in command[1]:
+                events.append('restore')
+            return self.rpc(command, **kwargs)
+        s._call.side_effect = partial_apply
+        with patch.object(base, 'setUp', side_effect=lambda *_: events.append('base.setup')):
+            with self.assertRaisesRegex(TimeoutError, 'partial PPM'):
+                s.setUp()
+        self.assertEqual(events, ['base.setup', 'apply', 'restore'])
+        self.assertFalse(s._ppm.pending)
+        s._call.side_effect = self.rpc
+        s.setUp()
+        def fail_restore(command, **kwargs):
+            if '-Action Restore' in command[1]:
+                raise OSError('PPM restore offline')
+            return self.rpc(command, **kwargs)
+        s._call.side_effect = fail_restore
+        with patch.object(s, '_cleanup_selected_trace', side_effect=RuntimeError('trace failed')), \
+                patch.object(base, 'tearDown') as teardown:
+            with self.assertRaisesRegex(OSError, 'PPM restore offline'):
+                s.tearDown()
+            teardown.assert_called_once_with(s)
+        self.assertTrue(s._ppm.pending)
+        s._call.side_effect = self.rpc
+        with patch.object(base, 'tearDown'):
+            s.tearDown()
+        self.assertFalse(s._ppm.pending)
+
+    def test_ppm_restores_when_cpu_runner_fails_or_selected_kill_runs(self):
+        self.values.update({('fast_api', 'ppm_tune'): 'on', ('fast_api', 'cpu_only'): 'on', ('fast_api', 'trace_loop'): '2'})
+        s = self.scenario
+        s.setUp()
+        def fail_run(command, **kwargs):
+            if 'fast_api_run.ps1' in command[1]:
+                raise RuntimeError('CPU failed')
+            return self.rpc(command, **kwargs)
+        s._call.side_effect = fail_run
+        with self.assertRaisesRegex(RuntimeError, 'CPU failed'):
+            s.runTest()
+        s.tearDown()
+        self.assertEqual(len(self.commands('-Action Restore')), 1)
+        s._call.side_effect = self.rpc
+        s.setUp()
+        s.kill()
+        self.assertFalse(s._ppm.pending)
 
     def test_optimization_profiles_resolve_exact_values_and_log_forwarded_switches(self):
         cross_platform = {
@@ -103,7 +223,7 @@ class TraceLoopTests(unittest.TestCase):
                     self.assertEqual({name: getattr(self.scenario, name) for name in all_on}, expected)
                     profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
                     logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
-                    self.assertEqual(logged, {**expected, 'python_dll_clang': 'off', 'cpu_only': 'off'})
+                    self.assertEqual(logged, {**expected, 'python_dll_clang': 'off', 'cpu_only': 'off', 'ppm_tune': 'off'})
                     self.assertEqual({name: self.values['fast_api', name] for name in all_on}, individual)
                     self.scenario.checkPrepStatus.assert_called_once_with(['fast_api13_py3_13_17'])
                     self.scenario.runTest()

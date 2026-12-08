@@ -14,6 +14,7 @@ import re
 import uuid
 import core.app_scenario
 from core.parameters import Params
+from utilities.ppm_tune_support import PpmTuning, parse_ppm_settings
 from datetime import datetime
 
 class FastApi(core.app_scenario.Scenario):
@@ -46,16 +47,31 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'xdist_fast_worker_exit', 'on', desc="Skip worker interpreter finalization after acknowledged shutdown and exit handlers.", valOptions=['off', 'on'])
     Params.setDefault(module, 'python_dll_clang', 'off', desc="Swap private workload-drive python313.dll with DUT-staged python313_clang23_full_lto_lse_pgo.dll during run and restore stock afterward (Windows ARM64 3.13.17 only).", valOptions=['off', 'on'])
     Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'ppm_tune', 'on', desc="Temporarily tune Windows AC PPM and restore original scheme/overlay values; defer to the global ppm_tune tool when enabled.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'ppm_cp_min_cores', '100', desc="AC core parking min cores for both classes (0-100).")
+    Params.setDefault(module, 'ppm_epp', '0', desc="AC energy performance preference for both classes (0-100).")
+    Params.setDefault(module, 'ppm_sched_policy', '2', desc="Normal and short heterogeneous scheduling policy (0-5).")
+    Params.setDefault(module, 'ppm_verify', '1', desc="Read back applied AC values (0=skip, 1=verify); Restore is always verified.", valOptions=['0', '1'])
 
 
     def setUp(self):
         # Get parameters
+        self._ppm = None
         self.platform = Params.get('global', 'platform')
         self.loops = Params.get(self.module, 'loops')
         self.workers = Params.get(self.module, 'workers')
         self.cpu_only = Params.get(self.module, 'cpu_only')
         if self.cpu_only not in ('off', 'on'):
             raise ValueError(f"{self.module}:cpu_only must be 'off' or 'on'.")
+        self.ppm_tune = Params.get(self.module, 'ppm_tune')
+        if self.ppm_tune not in ('off', 'on'):
+            raise ValueError(f"{self.module}:ppm_tune must be 'off' or 'on'.")
+        ppm_settings = parse_ppm_settings(self.module, Params.get(self.module, 'ppm_cp_min_cores'),
+                                          Params.get(self.module, 'ppm_epp'), Params.get(self.module, 'ppm_sched_policy'),
+                                          Params.get(self.module, 'ppm_verify'), prefix='ppm_')
+        global_ppm = 'ppm_tune' in (Params.get('global', 'tools') or '').lower().split()
+        if self.ppm_tune == 'on' and global_ppm:
+            logging.info("fast_api: ppm_tune is owned by global:tools; skipping scenario Apply/Restore and using ppm_tune:* tool settings.")
         self.opt_profile = Params.get(self.module, 'opt_profile')
         if self.opt_profile not in ('custom', 'all', 'windows_only', 'stock'):
             raise ValueError(f"{self.module}:opt_profile must be 'custom', 'all', 'windows_only', or 'stock'.")
@@ -130,7 +146,7 @@ class FastApi(core.app_scenario.Scenario):
                 enabled = self.opt_profile == 'all' or (self.opt_profile == 'windows_only' and name in windows_only)
                 setattr(self, name, enabled_value if enabled else ('stock' if name == 'cov_variant' else 'off'))
         logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,
-                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'python_dll_clang', 'cpu_only')))
+                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'python_dll_clang', 'cpu_only', 'ppm_tune')))
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -220,6 +236,17 @@ class FastApi(core.app_scenario.Scenario):
 
         # Call base class setUp() to dump config, call tool callbacks, and start measurment
         core.app_scenario.Scenario.setUp(self)
+        if self.ppm_tune == 'on' and not global_ppm:
+            self._ppm = PpmTuning(self, ppm_settings)
+            try:
+                self._ppm.upload()
+                self._ppm.apply()
+            except Exception:
+                try:
+                    self._ppm.restore()
+                except Exception:
+                    logging.exception("fast_api: PPM setup rollback failed; original settings remain saved for recovery.")
+                raise
 
     def _start_trace(self):
         if not self.trace_loop:
@@ -288,18 +315,26 @@ class FastApi(core.app_scenario.Scenario):
         logging.info("Performing teardown.")
         # Call base class tearDown() to stop measurment, copy back data from DUT, and call tool callbacks
         try:
-            self._cleanup_selected_trace()
+            try:
+                self._cleanup_selected_trace()
+            finally:
+                if getattr(self, '_ppm', None) is not None:
+                    self._ppm.restore()
         finally:
             core.app_scenario.Scenario.tearDown(self)
 
 
     def kill(self):
-        if self.scenario_managed_trace:
-            self._cleanup_selected_trace()
-            return 0
         try:
-            logging.debug("Killing powershell shell")
-            self._kill("pwsh.exe")
-        except:
-            pass
+            if self.scenario_managed_trace:
+                self._cleanup_selected_trace()
+                return 0
+            try:
+                logging.debug("Killing powershell shell")
+                self._kill("pwsh.exe")
+            except:
+                pass
+        finally:
+            if getattr(self, '_ppm', None) is not None:
+                self._ppm.restore()
 

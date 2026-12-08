@@ -37,6 +37,43 @@ saved values; switch back to `custom` to resume individual A/B controls.
 `hobl.log` records the resolved profile and every effective switch. No re-prep,
 runner/workload changes or prep-version bump is required.
 
+## Temporary AC PPM tuning
+
+Windows FastAPI now defaults to `fast_api:ppm_tune=on`, independently of
+`opt_profile`, with `ppm_cp_min_cores=100`, `ppm_epp=0`, `ppm_sched_policy=2`,
+and `ppm_verify=1`. This applies AC core-parking, energy-performance preference
+and scheduling settings to the active scheme and supported Best Performance
+overlay entries after base setup. It restores **each scheme's own original
+values** before base teardown, power-mode restoration and result collection.
+Partial Apply and setup/run failures retain or restore the original state;
+restoration is retried if it fails. No prep-version bump is required.
+
+Set `fast_api:ppm_tune=off` for the previous untuned baseline: no extra DUT copy
+or PPM RPC occurs. `opt_profile=stock` alone does not disable PPM. If
+`global:tools=+ppm_tune` is active, FastAPI logs delegation and uses that tool's
+`ppm_tune:*` parameters; it never applies a second configuration. Both entry
+points share validation and the same PowerShell engine. `ppm_cp_min_cores` and
+`ppm_epp` accept 0-100, `ppm_sched_policy` 0-5, and `ppm_verify` only 0/1.
+`ppm_verify=0` skips post-Apply readback, not Restore verification.
+
+For the existing N1X DUT profile, use these overrides (including for CPU-only):
+
+```text
+fast_api:ppm_tune=on fast_api:ppm_cp_min_cores=100 fast_api:ppm_epp=0 fast_api:ppm_sched_policy=2 fast_api:ppm_verify=1 fast_api:cpu_only=on fast_api:workers=auto
+```
+
+Keep the profile's power mode, Python and other settings constant for comparison.
+The authoritative backup is `<dut_exec_path>\ppm_tune_state\saved_state.json`,
+outside `hobl_data` which HOBL clears between runs. Repeated Apply preserves it.
+Diagnostics are copied from `<dut_data_path>\ppm_tune`: scheme/overlay
+before/after/restored dumps, parked CPU snapshots, and `ppm_verification.txt`.
+Verified Restore removes the pending-state files. After interruption, restore
+with the uploaded `ppm_tune.ps1 -Action Restore` or re-enable tuning; do not
+delete the backup. Legacy backups have an explicit warning when independent
+overlay originals are unavailable. See `utilities/open_source/README.md` for
+global-tool usage and recovery details. Local validation mocks all power-setting
+writes; only CPU-state and powercfg queries execute read-only.
+
 ## Optional Clang-CL Python DLL comparison
 
 `fast_api:python_dll_clang=off|on` defaults to **off** and is independent of every
