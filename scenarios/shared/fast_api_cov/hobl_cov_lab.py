@@ -54,7 +54,7 @@ SQLDATA_SHA256 = {
 }
 COLLECTOR_SHA256 = {
     "stock": "7b13f8125ec97d5654ccba76f374baed272a9333a2258bf481f0c2e4227b24e1",
-    "buffered": "fc39993edade01f427d17bccf3c6f37cc0801000129604a29b82dccb76fe23bc",
+    "buffered": "e281f38fe54b5d31f3a943ee7eaf3c452cfde041fb90a88a2493bb3a1a9fe59d",
 }
 SQLITEDB_SHA256 = {
     "stock": "a923cc0fedcd49e4ec13ab2560d4e7734003f6d916fc421d1ec316f6ea214038",

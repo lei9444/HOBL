@@ -350,6 +350,117 @@ function Assert([bool]$Condition, [string]$Message) {
 }
 $pwsh = (Get-Process -Id $PID).Path
 & {
+    . (Join-Path $resources 'fast_api_wsl.ps1')
+    & {
+        function Get-Command {
+            param($Name, $ErrorAction)
+            Assert ($Name -eq 'wsl.exe') 'Transport fixture tried to launch an unexpected executable.'
+            [pscustomobject]@{ Source = $pwsh }
+        }
+        $child = "[Console]::WriteLine('READY'); [Console]::Out.Flush(); `$a=[Console]::In.Read(); `$b=[Console]::In.Read(); `$c=[Console]::In.Read(); [Console]::WriteLine(`"`$a,`$b,`$c`")"
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($child))
+        $lines = [Collections.Generic.List[string]]::new()
+        $result = Invoke-HoblWsl -Arguments @('-NoProfile', '-EncodedCommand', $encoded) -OnLine {
+            param($line, $process)
+            if ($line -eq 'READY') { $process.StandardInput.WriteLine('GO'); $process.StandardInput.Flush() }
+            else { $lines.Add($line) }
+        } -TimeoutSeconds 10
+        Assert ($result.ExitCode -eq 0 -and $lines[0] -eq '71,79,10') 'Host acknowledgement must end in LF, not CRLF.'
+        $result = Invoke-HoblWsl -Arguments @('-NoProfile', '-Command', "if ('a`r`nb'.Contains([char]13)) { exit 3 }")
+        Assert ($result.ExitCode -eq 0) 'Multiline command arguments retained CRLF.'
+    }
+    $listing = "  NAME STATE VERSION`n* Ubuntu-26.10 Running 2`n  Old-Distro Stopped 1`n  Ubuntu-24.04 Stopped 2"
+    $utf16 = [Text.Encoding]::UTF8.GetString([Text.Encoding]::Unicode.GetBytes($listing))
+    Assert ((Select-HoblWslDistro $utf16 '') -eq 'Ubuntu-26.10') 'UTF-16 WSL default parsing failed.'
+    Assert ((Select-HoblWslDistro $listing 'Ubuntu-24.04') -eq 'Ubuntu-24.04') 'Explicit WSL distro ignored.'
+    foreach ($name in 'Old-Distro', 'Missing') {
+        $rejected = $false
+        try { Select-HoblWslDistro $listing $name | Out-Null } catch {
+            $rejected = $_.Exception.Message.Contains('wsl --install Ubuntu-24.04 --web-download')
+        }
+        Assert $rejected 'Missing/WSL1 distro did not fail with installation guidance.'
+    }
+    $model = @{ User = 'root'; Calls = [Collections.Generic.List[string]]::new() }
+    function Invoke-HoblWsl {
+        param($Arguments)
+        $model.Calls.Add($Arguments -join ' ')
+        [pscustomobject]@{ Output = if ($Arguments[0] -eq '--list') { $listing } else { $model.User }; ExitCode = 0 }
+    }
+    Assert ((Get-HoblWsl '').User -eq 'hobl') 'Root default user did not select non-root hobl.'
+    $model.User = 'runner'
+    Assert ((Get-HoblWsl '').Root -eq '/home/runner/hobl_fast_api') 'Default user workload root is not isolated.'
+    Assert ($model.Calls -contains '-d Ubuntu-26.10 --exec id -un') 'Default user was not discovered before root bootstrap.'
+    foreach ($file in 'fast_api_wsl_prep.ps1', 'fast_api_wsl_run.ps1') {
+        $tokens = $null; $errors = $null
+        $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $resources $file), [ref]$tokens, [ref]$errors)
+        Assert (-not $errors) "$file has syntax errors."
+        $bind = [scriptblock]::Create($ast.ParamBlock.Extent.Text + "`n`$Distro")
+        $options = @{ PrepReceipt = 'fast_api13_wsl_py3_13_17.ready' }
+        if ($file -like '*run*') { $options.startTime = '2026-12-09T00:00:00+00:00' }
+        Assert ((& $bind @options) -eq '') 'WSL default distro changed.'
+        foreach ($bad in '-evil', 'Ubuntu;echo', 'two names') {
+            $rejected = $false
+            try { & $bind @options -Distro $bad | Out-Null } catch { $rejected = $true }
+            Assert $rejected 'WSL wrapper accepted unsafe distro input.'
+        }
+    }
+    $ast = (Get-Command (Join-Path $resources 'fast_api_wsl_run.ps1')).ScriptBlock.Ast
+    $statements = $ast.EndBlock.Statements
+    $definition = ($statements | Where-Object { $_.Extent.Text.StartsWith("if (-not ('HoblWslPhases'") }).Extent.Text
+    Invoke-Expression $definition
+    $transaction = ($statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] }).Extent.Text
+    $callbackText = ($statements | Where-Object { $_.Extent.Text.StartsWith('$callback =') }).Extent.Text
+    $root = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('hobl-wsl-test-' + [guid]::NewGuid()))).FullName
+    try {
+        foreach ($mode in 'success', 'failure', 'exception') {
+            $logDir = (New-Item -ItemType Directory -Path (Join-Path $root $mode)).FullName
+            $results = 'loop-1-' + [guid]::NewGuid().ToString('N')
+            $archive = Join-Path $logDir "$results.tar"
+            $extract = Join-Path $logDir $results
+            $runLog = Join-Path $logDir 'fast_api_run.log'
+            $context = [pscustomobject]@{ Distro = 'Ubuntu-26.10'; User = 'runner'; Root = '/home/runner/hobl_fast_api' }
+            $selectedTrace = @{ Directory = (New-Item -ItemType Directory -Path (Join-Path $logDir 'selected')).FullName }
+            $state = @{ Started = $false; Stopped = $false; ExitCode = 1 }
+            $workloadError = $null
+            $events = [Collections.Generic.List[string]]::new()
+            $fixture = (New-Item -ItemType Directory -Path (Join-Path $logDir 'fixture')).FullName
+            Set-Content -LiteralPath (Join-Path $fixture 'fast_api_results.csv') -Value "scenario_runtime,3`nbuild_time,1`ntest_time,2"
+            Set-Content -LiteralPath (Join-Path $fixture 'result_time.trace') -Value "Timestamp,build_time,test_time,total_time`n5,1,2,3"
+            Set-Content -LiteralPath (Join-Path $fixture 'fast_api_cov_trials.jsonl') -Value '{"trial":1}'
+            function Invoke-HoblTrace { param($Config, $Action) $events.Add($Action) }
+            function Invoke-HoblWsl {
+                param($Arguments, $OnLine, [switch]$AllowFailure, $TimeoutSeconds, $OutputFile)
+                if ($OutputFile) {
+                    $events.Add('collect')
+                    & (Get-Command tar.exe).Source -cf $OutputFile -C $fixture fast_api_results.csv result_time.trace fast_api_cov_trials.jsonl
+                    if ($LASTEXITCODE) { throw 'Fixture archive failed' }
+                    return
+                }
+                $writer = [IO.StringWriter]::new()
+                $process = [pscustomobject]@{ StandardInput = $writer }
+                & $OnLine 'fixture run output' $process
+                & $OnLine 'HOBL_TRACE_START' $process
+                Assert ($writer.ToString().Trim() -eq 'GO') 'Linux was not acknowledged after WPR start.'
+                if ($mode -eq 'exception') { throw 'injected workload error' }
+                if ($mode -eq 'success') { & $OnLine 'HOBL_TRACE_STOP' $process }
+                return [pscustomobject]@{ ExitCode = if ($mode -eq 'success') { 0 } else { 7 } }
+            }
+            Invoke-Expression $callbackText
+            $caught = $false
+            try { Invoke-Expression $transaction } catch {
+                if ($_.Exception.Message -notmatch 'injected workload error') { throw }
+                $caught = $true
+            }
+            Assert ($caught -eq ($mode -eq 'exception')) 'WSL exception was lost.'
+            Assert (($events -join ',') -eq 'Start,Stop,collect') 'WPR stop/collection ordering changed on WSL failure.'
+            Assert (Test-Path -LiteralPath (Join-Path $selectedTrace.Directory 'fast_api_results.csv')) 'Selected WSL results not collected.'
+            Assert (Test-Path -LiteralPath (Join-Path $logDir 'result_time.trace')) 'WSL timeline missing.'
+            Assert (-not (Test-Path $archive) -and -not (Test-Path $extract)) 'WSL transfer temporary files leaked.'
+        }
+    } finally { Remove-Item -LiteralPath $root -Recurse -Force }
+    Write-Host 'PASS: WSL2 selection, non-root discovery, strict parameters, selected WPR and failure result collection (mock WSL/WPR only).'
+}
+& {
     $root = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('hobl-pyc-tests-' + [guid]::NewGuid()))).FullName
     $outside = (New-Item -ItemType Directory -Path (Join-Path $root 'outside')).FullName
     $checkout = (New-Item -ItemType Directory -Path (Join-Path $root 'checkout')).FullName

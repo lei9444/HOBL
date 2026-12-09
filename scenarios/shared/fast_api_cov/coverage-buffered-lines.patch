@@ -37,9 +37,8 @@ Upstream notices: https://github.com/coveragepy/coveragepy/blob/7.17.2/NOTICE.tx
                  for fname, linenos in cast(dict[str, set[int]], self.data).copy().items()
 +                if linenos
              }
--            self.covdata.add_lines(self.mapped_file_dict(line_data))
-+            if line_data:
-+                self.covdata.add_lines(self.mapped_file_dict(line_data))
++            # Empty flushes still declare line mode for touch_files before worker merges.
+             self.covdata.add_lines(self.mapped_file_dict(line_data))
  
 -        file_tracers = {
 -            self.cached_mapped_file(k): v

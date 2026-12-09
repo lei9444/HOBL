@@ -29,6 +29,8 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'workers', 'auto')
     Params.setDefault(module, 'python_version', '3.13.17', desc="Python runtime with an isolated per-version environment.", valOptions=['3.12.10', '3.13.17', '3.14.10', '3.15.2'])
     Params.setDefault(module, 'python_jit', 'off', desc="Require an enabled JIT in Python 3.14.10/3.15.2; independent of optimization presets.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'wsl', 'off', desc="Run inside a WSL2 distro's native Linux filesystem; independent of optimization presets.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'wsl_distro', '', desc="Optional installed WSL2 distro name; empty uses the DUT default.")
     Params.setDefault(module, 'opt_profile', 'custom', desc="Optimization preset; custom preserves individual switches, other presets override them.", valOptions=['custom', 'all', 'windows_only', 'stock'])
     Params.setDefault(module, 'workload_drive', '', desc="Optional DUT drive letter (e.g. E:) or 'devdrive' to require the DUT's only fixed, lettered Windows Dev Drive.")
     Params.setDefault(module, 'trace_loop', '0', desc="Capture combined ETL profiles only during this 1-based loop's Build/Test; 0 keeps whole-scenario tracing.")
@@ -56,8 +58,22 @@ class FastApi(core.app_scenario.Scenario):
 
 
     def setUp(self):
+        self.wsl_used = False
+        try:
+            self._set_up()
+        except Exception:
+            self._shutdown_wsl()
+            raise
+
+    def _set_up(self):
         # Get parameters
         self._ppm = None
+        self.wsl = Params.get(self.module, 'wsl')
+        self.wsl_distro = Params.get(self.module, 'wsl_distro')
+        if self.wsl not in ('off', 'on'):
+            raise ValueError(f"{self.module}:wsl must be 'off' or 'on'.")
+        if self.wsl == 'on' and self.wsl_distro and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', self.wsl_distro):
+            raise ValueError(f"{self.module}:wsl_distro must be a simple installed distro name (1-64 letters, digits, '.', '_' or '-').")
         self.platform = Params.get('global', 'platform')
         self.loops = Params.get(self.module, 'loops')
         self.workers = Params.get(self.module, 'workers')
@@ -89,7 +105,12 @@ class FastApi(core.app_scenario.Scenario):
             raise ValueError(f"{self.module}:python_dll_clang must be 'off' or 'on'.")
         if self.python_jit == 'on' and self.python_dll_clang == 'on':
             raise ValueError(f"{self.module}:python_jit=on cannot be combined with python_dll_clang=on.")
+        if self.wsl == 'on' and (self.python_jit == 'on' or self.python_dll_clang == 'on'):
+            raise ValueError(f"{self.module}:wsl=on requires python_jit=off and python_dll_clang=off.")
         drive = Params.get(self.module, 'workload_drive').strip()
+        if self.wsl == 'on':
+            logging.info("FastAPI WSL2 uses native Linux ext4, ignoring workload_drive=%s; no Windows drive probe.", drive)
+            drive = ''
         if self.python_dll_clang == 'on' and (self.python_version not in ('3.13.17', '3.14.10') or not drive):
             raise ValueError(f"{self.module}:python_dll_clang requires python_version=3.13.17 or 3.14.10 and a workload_drive.")
         venv_name = '.venv' if self.python_version == '3.12.10' else '.venv-' + self.python_version
@@ -153,8 +174,11 @@ class FastApi(core.app_scenario.Scenario):
             for name, enabled_value in optimizations.items():
                 enabled = self.opt_profile == 'all' or (self.opt_profile == 'windows_only' and name in windows_only)
                 setattr(self, name, enabled_value if enabled else ('stock' if name == 'cov_variant' else 'off'))
+        if self.wsl == 'on':
+            for name in windows_only:
+                setattr(self, name, 'off')
         logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,
-                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'python_dll_clang', 'cpu_only', 'ppm_tune', 'python_jit')))
+                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'python_dll_clang', 'cpu_only', 'ppm_tune', 'python_jit', 'wsl')))
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -170,6 +194,10 @@ class FastApi(core.app_scenario.Scenario):
 
         self.target = f"{self.dut_exec_path}\\{self.resources}"
         source = os.path.join("scenarios", "windows", self.module, self.resources)
+        if self.wsl == 'on':
+            self._prepare_wsl(source)
+            self._set_up_measurement(ppm_settings, global_ppm)
+            return
         require_dev_drive = drive.lower() == 'devdrive'
         prep_suffix = self.prep_version
         if self.python_version != '3.12.10':
@@ -242,7 +270,9 @@ class FastApi(core.app_scenario.Scenario):
                 raise RuntimeError(f"FastAPI prep did not leave its success marker at {volume_receipt}.")
             self.createPrepStatusControlFile(prep_suffix)
 
-        # Call base class setUp() to dump config, call tool callbacks, and start measurment
+        self._set_up_measurement(ppm_settings, global_ppm)
+
+    def _set_up_measurement(self, ppm_settings, global_ppm):
         core.app_scenario.Scenario.setUp(self)
         if self.ppm_tune == 'on' and not global_ppm:
             self._ppm = PpmTuning(self, ppm_settings)
@@ -255,6 +285,53 @@ class FastApi(core.app_scenario.Scenario):
                 except Exception:
                     logging.exception("fast_api: PPM setup rollback failed; original settings remain saved for recovery.")
                 raise
+
+    def _prepare_wsl(self, source):
+        suffix = self.prep_version + '_wsl'
+        if self.wsl_distro:
+            suffix += '_' + self.wsl_distro
+        if self.python_version != '3.12.10':
+            suffix += '_py' + self.python_version.replace('.', '_')
+        self.wsl_receipt = self.module + suffix + '.ready'
+        self.wsl_arg = f' -Distro {self.wsl_distro}' if self.wsl_distro else ''
+        logging.info("FastAPI WSL prep marker: %s%s", self.module, suffix)
+        self._remote_make_dir(self.target)
+        files = ['fast_api_wsl.ps1', 'fast_api_wsl_prep.ps1', 'fast_api_wsl_prep.sh',
+                 'fast_api_wsl_run.ps1', 'fast_api_wsl_run.sh']
+        if self.trace_loop:
+            files.append('fast_api_trace.ps1')
+        for name in files:
+            self._upload(os.path.join(source, name), self.target, check_modified=False)
+        for name in ('hobl_cov_lab.py', 'hobl_cpu_probe.py', 'report-reuse.patch', 'coverage-bitmap.patch',
+                     'coverage-numbits.patch', 'coverage-sqlite-keepopen.patch', 'coverage-buffered-lines.patch',
+                     'coverage-sysmon-ctx.patch', 'xdist-parallel-start.patch', 'xdist-early-exit.patch',
+                     'xdist-no-dup-cov.patch', 'xdist-fast-worker-exit.patch', 'pytest-cov-no-dup-worker.patch',
+                     'pytest-cov-early-exit.patch'):
+            self._upload(os.path.join('scenarios', 'shared', 'fast_api_cov', name), self.target, check_modified=False)
+        needs_prep = self.checkPrepStatus([self.module + suffix])
+        command = (f'-NoProfile -File "{self.target}\\fast_api_wsl_prep.ps1"'
+                   f' -PythonVersion {self.python_version} -PrepReceipt {self.wsl_receipt}{self.wsl_arg}')
+        self.wsl_used = True
+        if not needs_prep:
+            ready = self._call(['pwsh', command + ' -CheckReady']).strip()
+            if ready not in ('ready', 'missing'):
+                raise RuntimeError(f"Unexpected WSL prep receipt response: {ready!r}")
+            needs_prep = ready == 'missing'
+        if needs_prep:
+            try:
+                self._call(['pwsh', command], timeout=7200)
+            finally:
+                self._copy_data_from_remote(self.result_dir)
+            self.createPrepStatusControlFile(suffix)
+
+    def _shutdown_wsl(self):
+        if getattr(self, 'wsl_used', False):
+            try:
+                self._call(['wsl.exe', '--shutdown'], timeout=120)
+            except Exception:
+                logging.exception(" ERROR - Could not shut down WSL2; run wsl --shutdown on the DUT before another scenario.")
+            finally:
+                self.wsl_used = False
 
     def _start_trace(self):
         if not self.trace_loop:
@@ -296,7 +373,19 @@ class FastApi(core.app_scenario.Scenario):
                 trace_arg = f" -TraceConfig {self.trace_config}"
                 self.trace_pending = True
             try:
-                self._call(["pwsh", f'-File "{self.target}\\{self.module}_run.ps1" -startTime {start_time}'
+                if self.wsl == 'on':
+                    self.wsl_used = True
+                    self._call(['pwsh', f'-NoProfile -File "{self.target}\\fast_api_wsl_run.ps1"'
+                                f' -startTime {start_time} -Workers {self.workers} -LoopNum {i + 1}'
+                                f' -PythonVersion {self.python_version} -PrepReceipt {self.wsl_receipt}'
+                                f' -CpuOnly {self.cpu_only} -CovVariant {self.cov_variant}'
+                                f' -CovNumbits {self.cov_numbits} -CovSqliteKeepopen {self.cov_sqlite_keepopen}'
+                                f' -XdistParallelStart {self.xdist_parallel_start} -XdistEarlyExit {self.xdist_early_exit}'
+                                f' -CovBufferedLines {self.cov_buffered_lines} -XdistNoDupCov {self.xdist_no_dup_cov}'
+                                f' -CovSysmon {self.cov_sysmon} -XdistFastWorkerExit {self.xdist_fast_worker_exit}'
+                                f'{self.wsl_arg}{trace_arg}'], timeout=3600)
+                else:
+                    self._call(["pwsh", f'-File "{self.target}\\{self.module}_run.ps1" -startTime {start_time}'
                             f' -Workers {self.workers} -LoopNum {i + 1} -CovVariant {self.cov_variant}'
                             f' -CovWinabs {self.cov_winabs} -RealpathVariant {self.realpath_variant}'
                             f' -ProactorWakeup {self.proactor_wakeup} -CovNumbits {self.cov_numbits}'
@@ -330,7 +419,10 @@ class FastApi(core.app_scenario.Scenario):
                 if getattr(self, '_ppm', None) is not None:
                     self._ppm.restore()
         finally:
-            core.app_scenario.Scenario.tearDown(self)
+            try:
+                self._shutdown_wsl()
+            finally:
+                core.app_scenario.Scenario.tearDown(self)
 
 
     def kill(self):

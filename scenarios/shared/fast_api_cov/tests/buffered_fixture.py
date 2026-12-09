@@ -55,14 +55,17 @@ class BufferedLinesTests(unittest.TestCase):
         collector.core = SimpleNamespace(packed_arcs=packed)
         return collector
 
-    def test_empty_collector_sets_are_not_copied_cleared_or_written(self):
+    def test_empty_collector_sets_are_not_copied_or_cleared(self):
         for branch, packed in ((False, False), (True, False), (True, True)):
             with self.subTest(branch=branch, packed=packed):
                 collector = self.collector(branch, packed)
                 empty = collector.data["empty.py"]
                 self.assertTrue(collector.flush_data())
                 self.assertEqual((empty.copies, empty.clears), (0, 0))
-                collector.covdata.add_lines.assert_not_called()
+                if branch:
+                    collector.covdata.add_lines.assert_not_called()
+                else:
+                    collector.covdata.add_lines.assert_called_once_with({})
                 collector.covdata.add_file_tracers.assert_not_called()
                 collector.tracers[0].reset_activity.assert_called_once()
                 values = [(1, 2)] if branch and not packed else [(2 << 28) | 1] if packed else [1, 2]
@@ -83,6 +86,19 @@ class BufferedLinesTests(unittest.TestCase):
         collector.disabled_plugins = {"disabled"}
         collector.flush_data()
         collector.covdata.add_file_tracers.assert_called_once_with({"first.py": "plugin"})
+
+    def test_empty_controller_can_touch_source_files_before_combining_workers(self):
+        collector = self.collector()
+        collector.covdata = controller = self.data("controller")
+        collector.flush_data()
+        controller.touch_files(["unexecuted.py"])
+        self.assertEqual(controller.lines("unexecuted.py"), [])
+        worker = self.data("worker")
+        worker.set_context("test_worker")
+        worker.add_lines({"executed.py": {1, 3}})
+        controller.update(worker)
+        controller.set_query_context("test_worker")
+        self.assertEqual(set(controller.lines("executed.py")), {1, 3})
 
     def test_add_lines_buffers_without_connecting_and_owns_input_sets(self):
         data = self.data()

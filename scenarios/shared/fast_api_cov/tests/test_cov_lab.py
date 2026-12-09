@@ -245,7 +245,7 @@ print("SQLITE_HANDLES_PASS")
                                         cwd=self.root, env={**os.environ, "PYTHONPATH": str(overlay)},
                                         capture_output=True, text=True, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertIn("Ran 10 tests", result.stderr)
+                self.assertIn("Ran 11 tests", result.stderr)
 
     def test_buffered_patch_all_eight_combinations_apply_in_any_order(self):
         source = self.source_packages[1]

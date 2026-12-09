@@ -67,6 +67,58 @@ CPU workers use `-s -P -B`, a cleaned `PYTHON*` environment and explicit
 prepare/finalize helpers retain `-I`: isolated mode ignores `PYTHON_JIT`, so
 their own JIT state is not used as evidence for the measured workload.
 
+## Optional WSL2 execution
+
+Install a WSL2 distro on the Windows DUT first, for example:
+
+```powershell
+wsl --install Ubuntu-24.04 --web-download
+```
+
+Keep the existing Lab profile and add `fast_api:wsl=on`; optionally select
+`fast_api:wsl_distro=Ubuntu-24.04` instead of the default distro. `wsl=off` is
+the default and retains native Windows uploads, RPCs and preparation markers.
+WSL ignores `workload_drive=devdrive` without probing it: source, interpreters,
+venvs and overlays live on native Linux ext4 under
+`/home/<runner>/hobl_fast_api`, never `/mnt/c` or another Windows-mounted drive.
+The distro's non-root default user runs the workload; a root-default distro
+gets a non-root `hobl` user. Root is used only for unattended bootstrap.
+
+Prep installs missing Ubuntu/Debian build dependencies, builds the selected
+official CPython with the normal release optimization level (no PGO/LTO/JIT),
+and preserves a verified existing runtime. On OpenSSL 4 systems, Python
+3.12/3.13 gets a private cached OpenSSL 3.5.9. FastAPI stays at 0.162.5 with
+its hash-locked test dependencies and the configured package-feed proxy.
+The four Python selections remain available; default is 3.13.17. Separate
+`fast_api13_wsl[_<distro>][_py<version>]` markers and per-version venv receipts
+avoid invalidating native prep; `prep_version` stays 13.
+
+WSL accepts the nine portable optimization switches, with `opt_profile`
+resolved like macOS (`windows_only` becomes portable stock/off). Windows-only
+path, IOCP and protobuf overlays are disabled. `python_dll_clang=on` and
+`python_jit=on` are rejected. `cpu_only=on` and Windows-host PPM tuning still
+work. For example:
+
+```text
+fast_api:wsl=on fast_api:wsl_distro=Ubuntu-26.10 fast_api:python_version=3.13.17 fast_api:cpu_only=on
+```
+
+WSL wakeup, helper sync, overlay preparation, result transfer and shutdown are
+outside measured work. Selected-loop Windows WPR starts after the Linux
+runner's preparation handshake and stops before receipt generation, including
+failure cleanup; ETL phase markers still identify Build/Test. Windows ETL shows
+the VM/host activity, not native Linux userspace stacks. Logs, receipts,
+canonical CSV metrics and timelines return to the DUT's drive-relative
+`hobl_data` and selected trace folder. Linux user/sys/CPU times and
+`architecture`, `wsl_distro`, `wsl_kernel` identify these results separately
+from native Windows. High-resolution wall times determine `scenario_runtime`.
+
+Teardown restores PPM, then issues **`wsl --shutdown` (all distros)** before
+base teardown restores power mode. Use a dedicated DUT with no unrelated WSL
+work running. Setup failures also attempt shutdown. This is a separate Linux
+workload comparison, not a claim that native Windows or FastAPI became faster;
+keep workers/loops fixed and distinguish cold preparation from repeated runs.
+
 ## Temporary AC PPM tuning
 
 Windows FastAPI now defaults to `fast_api:ppm_tune=on`, independently of
@@ -599,8 +651,11 @@ cold/repeated run distinctions rather than inferring gains from fixture timings.
 ### Windows buffered coverage lines
 
 `fast_api:cov_buffered_lines=on` (default) avoids copying/clearing empty collector
-sets and batches non-empty `add_lines` data by context/file in memory. Read/query,
-combine and save boundaries flush pending lines; save flushes before computing
+sets and batches non-empty `add_lines` data by context/file in memory.
+An empty flush still initializes coverage's line-data mode, so an xdist
+controller with no executed source lines can register unexecuted files before
+combining workers (also required by WSL). Empty sets are still not copied/cleared.
+Read/query, combine and save boundaries flush pending lines; save flushes before computing
 the content-derived filename. Existing contexts are unioned, erase discards
 pending data, and read-only/line-versus-arc conflicts still fail immediately.
 Branch tracing keeps its original storage path and only skips empty snapshots.

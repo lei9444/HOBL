@@ -11,6 +11,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -78,6 +79,150 @@ class TraceLoopTests(unittest.TestCase):
 
     def commands(self, text):
         return [call.args[0][1] for call in self.scenario._call.call_args_list if text in call.args[0][1]]
+
+    def test_wsl_off_keeps_native_calls_uploads_markers_and_teardown(self):
+        s = self.scenario
+        self.assertEqual(self.values['fast_api', 'wsl'], 'off')
+        s.setUp()
+        s.runTest()
+        s.tearDown()
+        calls, uploads = s._call.call_args_list[:], s._upload.call_args_list[:]
+        self.assertFalse(any('wsl' in str(call) for call in calls + uploads))
+        s._call.reset_mock()
+        s._upload.reset_mock()
+        self.values['fast_api', 'wsl_distro'] = 'ignored;even when invalid'
+        s.setUp()
+        s.runTest()
+        s.tearDown()
+        # startTime is generated each invocation; all other command bytes stay the same.
+        normalize = lambda rows: [re.sub(r'-startTime \S+', '-startTime <time>', str(row)) for row in rows]
+        self.assertEqual(normalize(calls), normalize(s._call.call_args_list))
+        self.assertEqual(uploads, s._upload.call_args_list)
+        self.assertEqual(s.prep_version, '13')
+        s.checkPrepStatus.assert_called_with(['fast_api13_py3_13_17'])
+
+    def wsl_rpc(self, command, **kwargs):
+        if '-CheckReady' in command[1]:
+            return 'ready'
+        return self.rpc(command, **kwargs)
+
+    def test_wsl_rejects_invalid_modes_and_linux_incompatible_options_before_rpc(self):
+        cases = [
+            {'wsl': 'ON'}, {'wsl': 'on', 'wsl_distro': 'Ubuntu;whoami'},
+            {'wsl': 'on', 'wsl_distro': '-Ubuntu'}, {'wsl': 'on', 'wsl_distro': 'a' * 65},
+            {'wsl': 'on', 'wsl_distro': 'Ubuntu 24'}, {'wsl': 'on', 'wsl_distro': 'Ubuntu\n'},
+            {'wsl': 'on', 'python_dll_clang': 'on', 'workload_drive': 'devdrive'},
+            {'wsl': 'on', 'python_jit': 'on', 'python_version': '3.15.2'},
+        ]
+        original = self.values.copy()
+        for options in cases:
+            with self.subTest(options=options):
+                self.values.clear()
+                self.values.update(original)
+                self.values.update({('fast_api', key): value for key, value in options.items()})
+                with self.assertRaisesRegex(ValueError, 'wsl'):
+                    self.scenario.setUp()
+                self.scenario._call.assert_not_called()
+                self.scenario._upload.assert_not_called()
+
+    def test_wsl_ignores_devdrive_preserves_version_markers_and_refreshes_missing_receipt(self):
+        s = self.scenario
+        self.values.update({('fast_api', 'wsl'): 'on', ('fast_api', 'workload_drive'): 'devdrive'})
+        s._call.side_effect = self.wsl_rpc
+        for distro in ('', 'Ubuntu-26.10'):
+            for version in ('3.12.10', '3.13.17', '3.14.10', '3.15.2'):
+                with self.subTest(distro=distro, version=version):
+                    self.values.update({('fast_api', 'wsl_distro'): distro, ('fast_api', 'python_version'): version})
+                    s._call.reset_mock()
+                    s._upload.reset_mock()
+                    s.createPrepStatusControlFile.reset_mock()
+                    with self.assertLogs(level='INFO') as logs:
+                        s.setUp()
+                    suffix = '13_wsl' + ('_' + distro if distro else '') + ('_py' + version.replace('.', '_') if version != '3.12.10' else '')
+                    s.checkPrepStatus.assert_called_with(['fast_api' + suffix])
+                    self.assertTrue(any('ignoring workload_drive=devdrive' in line for line in logs.output))
+                    self.assertFalse(self.commands('mountvol'))
+                    self.assertFalse(self.commands('fast_api_dev_drive'))
+                    names = {Path(call.args[0]).name for call in s._upload.call_args_list}
+                    self.assertIn('fast_api_wsl_run.sh', names)
+                    self.assertNotIn('fast_api_run.ps1', names)
+                    self.assertNotIn('hobl_finalpath_lab.py', names)
+                    s.createPrepStatusControlFile.assert_not_called()
+                    self.assertIn('-PrepReceipt fast_api' + suffix + '.ready', self.commands('-CheckReady')[0])
+        s._call.side_effect = lambda command, **kw: 'missing' if '-CheckReady' in command[1] else self.wsl_rpc(command, **kw)
+        s.setUp()
+        self.assertEqual(len([c for c in self.commands('fast_api_wsl_prep.ps1') if '-CheckReady' not in c]), 1)
+        s.createPrepStatusControlFile.assert_called_once_with('13_wsl_Ubuntu-26.10_py3_15_2')
+
+    def test_wsl_profiles_forward_only_portable_options_cpu_and_selected_trace(self):
+        s = self.scenario
+        s._call.side_effect = self.wsl_rpc
+        self.values.update({('fast_api', 'wsl'): 'on', ('fast_api', 'trace_loop'): '2', ('fast_api', 'cpu_only'): 'on'})
+        for profile in ('custom', 'all', 'stock', 'windows_only'):
+            with self.subTest(profile=profile):
+                self.values['fast_api', 'opt_profile'] = profile
+                s._call.reset_mock()
+                s.setUp()
+                s.runTest()
+                runs = self.commands('fast_api_wsl_run.ps1')
+                self.assertEqual(len(runs), 5)
+                self.assertEqual([i + 1 for i, cmd in enumerate(runs) if '-TraceConfig ' in cmd], [2])
+                for cmd in runs:
+                    self.assertIn('-CpuOnly on', cmd)
+                    self.assertIn('-CovSysmon ' + ('off' if profile in ('stock', 'windows_only') else 'on'), cmd)
+                    self.assertNotRegex(cmd, r'-(CovWinabs|RealpathVariant|ProactorWakeup|WinNtFinalpath|ProtobufUpb|WorkloadDrive|PythonJit|PythonDllClang)\b')
+                for name in ('cov_winabs', 'realpath_variant', 'proactor_wakeup', 'win_nt_finalpath', 'protobuf_upb'):
+                    self.assertEqual(getattr(s, name), 'off')
+
+    def test_wsl_shutdown_runs_after_trace_and_ppm_before_base_even_on_failure(self):
+        s = self.scenario
+        base = type(s).__mro__[1]
+        self.values.update({('fast_api', 'wsl'): 'on', ('fast_api', 'ppm_tune'): 'on'})
+        events = []
+        def rpc(command, **kwargs):
+            if command[0] == 'wsl.exe':
+                events.append('shutdown')
+            elif '-Action Restore' in command[1]:
+                events.append('restore')
+            return self.wsl_rpc(command, **kwargs)
+        s._call.side_effect = rpc
+        s.setUp()
+        with patch.object(s, '_cleanup_selected_trace', side_effect=lambda: events.append('trace')), \
+                patch.object(base, 'tearDown', side_effect=lambda *_: events.append('base')):
+            s.tearDown()
+        self.assertEqual(events, ['trace', 'restore', 'shutdown', 'base'])
+        events.clear()
+        s.setUp()
+        with patch.object(s, '_cleanup_selected_trace', side_effect=RuntimeError('trace failed')), \
+                patch.object(base, 'tearDown', side_effect=lambda *_: events.append('base')):
+            with self.assertRaisesRegex(RuntimeError, 'trace failed'):
+                s.tearDown()
+        self.assertEqual(events, ['restore', 'shutdown', 'base'])
+        s._call.side_effect = lambda command, **kw: (_ for _ in ()).throw(RuntimeError('WSL unavailable'))
+        s.checkPrepStatus.return_value = True
+        with self.assertLogs(level='ERROR'), self.assertRaisesRegex(RuntimeError, 'WSL unavailable'):
+            s.setUp()
+        self.assertFalse(s.wsl_used)
+        self.assertEqual(s._call.call_args.args[0], ['wsl.exe', '--shutdown'])
+
+    @unittest.skipUnless(shutil.which('bash'), 'bash required for portable WSL shell syntax tests')
+    def test_wsl_shell_syntax_lf_and_rejected_options_before_work(self):
+        resources = Path(__file__).parents[1] / 'fast_api_resources'
+        for name in ('fast_api_wsl_prep.sh', 'fast_api_wsl_run.sh'):
+            path = resources / name
+            self.assertNotIn(b'\r', path.read_bytes())
+            result = subprocess.run([shutil.which('bash'), '-n', str(path)], capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        run = resources / 'fast_api_wsl_run.sh'
+        for options in (['--unknown', 'on'], ['--cov-sysmon', 'invalid'], ['--workers']):
+            result = subprocess.run([shutil.which('bash'), str(run), *options], capture_output=True, text=True, timeout=15)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(' ERROR - ', result.stdout)
+        prep = resources / 'fast_api_wsl_prep.sh'
+        result = subprocess.run([shutil.which('bash'), str(prep), 'root', '3.13.17', 'fast_api13_wsl.ready'],
+                                capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Non-root runner required', result.stdout)
 
     def test_ppm_default_on_orders_apply_after_base_and_restore_before_collection(self):
         self.assertEqual(self.ppm_default, 'on')
@@ -223,7 +368,7 @@ class TraceLoopTests(unittest.TestCase):
                     self.assertEqual({name: getattr(self.scenario, name) for name in all_on}, expected)
                     profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
                     logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
-                    self.assertEqual(logged, {**expected, 'python_dll_clang': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'python_jit': 'off'})
+                    self.assertEqual(logged, {**expected, 'python_dll_clang': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'python_jit': 'off', 'wsl': 'off'})
                     self.assertEqual({name: self.values['fast_api', name] for name in all_on}, individual)
                     self.scenario.checkPrepStatus.assert_called_once_with(['fast_api13_py3_13_17'])
                     self.scenario.runTest()
