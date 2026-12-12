@@ -13,6 +13,29 @@ function Assert([bool]$Condition, [string]$Message) {
 $commands = @($ast.FindAll({ param($node) $node -is [Management.Automation.Language.CommandAst] }, $true) |
     ForEach-Object { $_.GetCommandName() } | Where-Object { $_ -like '*-MpPreference' } | Sort-Object -Unique)
 Assert (($commands -join ',') -eq 'Add-MpPreference,Get-MpPreference,Remove-MpPreference') 'Unexpected Defender command; never allow global preference replacement.'
+$progressSetting = ($ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith('$ProgressPreference =') }).Extent.Text
+Assert ([bool]$progressSetting) 'Defender helper must suppress progress before module autoload.'
+$child = $progressSetting + "`nWrite-Progress -Activity 'Preparing modules for first use.' -Status 'Mock module autoload'; Write-Output 'ready'"
+$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($child))
+$info = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+$info.Arguments = "-NoProfile -NonInteractive -EncodedCommand $encoded"
+$info.UseShellExecute = $false
+$info.RedirectStandardOutput = $true
+$info.RedirectStandardError = $true
+$process = [Diagnostics.Process]::new()
+$process.StartInfo = $info
+try {
+    Assert ($process.Start()) 'Could not launch progress-output regression fixture.'
+    $stdout = $process.StandardOutput.ReadToEndAsync()
+    $stderr = $process.StandardError.ReadToEndAsync()
+    if (-not $process.WaitForExit(30000)) {
+        $process.Kill()
+        throw ' ERROR - Progress-output regression timed out.'
+    }
+    Assert ($process.ExitCode -eq 0) 'Progress-output regression failed.'
+    Assert ($stdout.GetAwaiter().GetResult().Trim() -eq 'ready') 'Progress output polluted stdout.'
+    Assert ($stderr.GetAwaiter().GetResult() -eq '') 'Redirected progress emitted CLIXML on stderr.'
+} finally { $process.Dispose() }
 $binding = [scriptblock]::Create($ast.ParamBlock.Extent.Text + "`n`$PythonVersion")
 Assert ((& $binding -Action Apply) -eq '3.13.17') 'Default Python version changed.'
 foreach ($version in '3.12.10', '3.13.17', '3.14.10', '3.15.2') {
@@ -33,6 +56,7 @@ $model = @{
     ProcessRemoves = [Collections.Generic.List[string]]::new()
     Reads = 0; FailRead = 0; FailAdd = ''; PartialAdd = ''; IgnoreAdd = ''; IgnoreRemove = ''; FailRemove = ''
     MissingTarget = ''; ReparseTarget = ''; Home = ''; NoHome = $false; RuntimeSuffix = '-arm'
+    HiddenKind = ''; HiddenRead = 0
 }
 function Test-Path {
     param($LiteralPath, $PathType)
@@ -65,7 +89,11 @@ function Get-MpPreference {
     [CmdletBinding()]param()
     $model.Reads++
     if ($model.Reads -eq $model.FailRead) { throw 'mock preference read denied' }
-    [pscustomobject]@{ ExclusionPath = $model.Paths.ToArray(); ExclusionProcess = $model.Processes.ToArray(); DisableRealtimeMonitoring = $false }
+    $values = @{ ExclusionPath = $model.Paths.ToArray(); ExclusionProcess = $model.Processes.ToArray(); DisableRealtimeMonitoring = $false }
+    if ($model.HiddenKind -and $model.Reads -eq $model.HiddenRead) {
+        $values[$model.HiddenKind] = @('N/A: Must be and administrator to view exclusions')
+    }
+    [pscustomobject]$values
 }
 function Assert-Journal([string]$Path, [string]$Kind) {
     $saved = Read-DefenderState
@@ -117,6 +145,7 @@ function Reset-Case([string]$Name, [string[]]$Existing = @(), [string[]]$Existin
     foreach ($entry in $Existing) { $model.Paths.Add($entry) }
     foreach ($entry in $ExistingProcesses) { $model.Processes.Add($entry) }
     $model.Reads = 0; $model.FailRead = 0
+    $model.HiddenKind = ''; $model.HiddenRead = 0
     $model.Home = ''; $model.NoHome = $false; $model.RuntimeSuffix = '-arm'
     foreach ($key in 'FailAdd', 'PartialAdd', 'IgnoreAdd', 'IgnoreRemove', 'FailRemove', 'MissingTarget', 'ReparseTarget') { $model[$key] = '' }
 }
@@ -134,6 +163,39 @@ try {
     Invoke-FastApiDefender
     Assert ($model.Reads -eq 0 -and $model.Adds.Count -eq 0 -and $model.Removes.Count -eq 0) 'No-state Restore touched Defender.'
     Assert (-not (Test-Path -LiteralPath $StateDir)) 'No-state Restore created state files.'
+
+    foreach ($kind in 'ExclusionPath', 'ExclusionProcess') {
+        Reset-Case "hidden-initial-$kind"
+        $model.HiddenKind = $kind; $model.HiddenRead = 1
+        Expect-Failure { Invoke-FastApiDefender } "Defender $kind is hidden"
+        Assert ($model.Adds.Count + $model.ProcessAdds.Count + $model.Removes.Count + $model.ProcessRemoves.Count -eq 0) 'Hidden exclusions reached mutation.'
+        Assert (-not (Test-Path -LiteralPath $stateFile)) 'Hidden exclusions were journaled as an empty original list.'
+
+        Reset-Case "hidden-apply-readback-$kind"
+        $model.HiddenKind = $kind; $model.HiddenRead = 2
+        Expect-Failure { Invoke-FastApiDefender } 'administrator privileges'
+        Assert ($model.Paths.Count + $model.Processes.Count -eq 0 -and -not (Test-Path -LiteralPath $stateFile)) 'Hidden Apply readback did not roll back.'
+
+        Reset-Case "hidden-restore-$kind"
+        Invoke-FastApiDefender
+        $model.HiddenKind = $kind; $model.HiddenRead = $model.Reads + 1
+        $Action = 'Restore'
+        Expect-Failure { Invoke-FastApiDefender } "Defender $kind is hidden"
+        Assert ((Test-Path -LiteralPath $stateFile) -and $model.Removes.Count + $model.ProcessRemoves.Count -eq 0) 'Hidden Restore readback lost ownership or removed unverified entries.'
+        $model.HiddenKind = ''
+        Invoke-FastApiDefender
+        Assert ($model.Paths.Count + $model.Processes.Count -eq 0) 'Restore did not recover after readable preferences returned.'
+
+        Reset-Case "hidden-restore-verification-$kind"
+        Invoke-FastApiDefender
+        $model.HiddenKind = $kind; $model.HiddenRead = $model.Reads + 2
+        $Action = 'Restore'
+        Expect-Failure { Invoke-FastApiDefender } "Defender $kind is hidden"
+        Assert ((Test-Path -LiteralPath $stateFile) -and $model.Paths.Count + $model.Processes.Count -eq 0) 'Unverifiable removal discarded recovery state.'
+        $model.HiddenKind = ''
+        Invoke-FastApiDefender
+        Assert (-not (Test-Path -LiteralPath $stateFile)) 'Readable removal verification did not clear recovered state.'
+    }
 
     Reset-Case 'default-preexisting' @('Q:/FASTAPI/', 'Q:\unrelated') @('Q:/HOBL_BIN/fast_api_resources/.venv-3.13.17/Scripts/PYTHON.EXE', 'python.exe', 'Q:\external\git.exe')
     Invoke-FastApiDefender

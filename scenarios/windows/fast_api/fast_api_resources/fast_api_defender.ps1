@@ -8,6 +8,7 @@ param(
     [string]$StateDir = ''
 )
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 $scriptDrive = Split-Path -Qualifier $PSScriptRoot
 if (-not $StateDir) { $StateDir = Join-Path $PSScriptRoot 'defender_exclude_state' }
 $stateFile = Join-Path $StateDir 'saved_state.json'
@@ -64,6 +65,9 @@ function Get-DefenderPreferences {
         $entries = @{}
         foreach ($entry in $preference.($kind.Parameter)) {
             if ($entry -isnot [string] -or -not $entry) { throw " ERROR - Invalid Defender $($kind.Parameter) readback." }
+            if ($entry -match '^\s*N/A(?:\s*:|\s*$)') {
+                throw " ERROR - Defender $($kind.Parameter) is hidden (N/A); run with administrator privileges and policy permission to read exclusions."
+            }
             $key = ConvertTo-DefenderPath $entry
             $entries[$key] = @($entries[$key]) + $entry | Where-Object { $null -ne $_ }
         }

@@ -75,6 +75,8 @@ class TraceLoopTests(unittest.TestCase):
     def rpc(self, command, **kwargs):
         if '-profiles' in command[1]:
             return 'Built-in profiles\nName Description\nCPU CPU\nDiskIO Disk\nFileIO File\nNetwork Network\n'
+        if command[0] == 'cmd.exe' and 'defender_exclude_state' in command[1]:
+            return 'absent'
         return ''
 
     def commands(self, text):
@@ -86,11 +88,13 @@ class TraceLoopTests(unittest.TestCase):
         s.setUp()
         s.runTest()
         s.tearDown()
-        probes = self.commands('-EncodedCommand')
+        probes = self.commands('defender_exclude_state')
         self.assertEqual(len(probes), 1)
-        script = base64.b64decode(probes[0].split()[-1]).decode('utf-16-le')
-        self.assertIn(r"Test-Path -LiteralPath 'E:\hobl bin\defender_exclude_state\saved_state.json'", script)
-        self.assertNotIn('MpPreference', script)
+        self.assertEqual(probes[0], r'/D /V:OFF /C if exist "E:\hobl bin\defender_exclude_state\saved_state.json" (echo pending) else (echo absent)')
+        probe_call, = (call for call in s._call.call_args_list if 'defender_exclude_state' in call.args[0][1])
+        self.assertEqual(probe_call.args[0][0], 'cmd.exe')
+        self.assertEqual(probe_call.kwargs, {})  # Keep the RPC default exit-code check.
+        self.assertFalse(self.commands('-EncodedCommand'))
         self.assertFalse(self.commands('fast_api_defender.ps1'))
         self.assertFalse(any('fast_api_defender' in call.args[0] for call in s._upload.call_args_list))
         s.checkPrepStatus.assert_called_once_with(['fast_api13_py3_13_17'])
@@ -103,6 +107,70 @@ class TraceLoopTests(unittest.TestCase):
                 self.scenario.setUp()
             self.scenario._call.assert_not_called()
             self.scenario._upload.assert_not_called()
+
+    def test_defender_recovery_probe_accepts_only_explicit_status_and_propagates_rpc_failure(self):
+        s = self.scenario
+        for output in ('pending', 'pending\r\n', 'absent', 'absent\r\n', '', 'Pending',
+                       '#< CLIXML\r\n<Objs>Preparing modules for first use.</Objs>',
+                       'absent\r\naccess denied', 'pending\r\nabsent'):
+            with self.subTest(output=output):
+                s._call.reset_mock()
+                s._call.side_effect = None
+                s._call.return_value = output
+                s._defender_pending = False
+                with patch.object(s, '_upload_defender') as upload, patch.object(s, '_restore_defender') as restore:
+                    if output.strip() in ('pending', 'absent'):
+                        s._recover_defender()
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, 'Unexpected FastAPI Defender recovery check response'):
+                            s._recover_defender()
+                    self.assertEqual(upload.call_count, int(output.strip() == 'pending'))
+                    self.assertEqual(restore.call_count, int(output.strip() == 'pending'))
+                s._call.assert_called_once()
+                self.assertEqual(s._call.call_args.args[0][0], 'cmd.exe')
+                self.assertNotIn('-EncodedCommand', s._call.call_args.args[0][1])
+                self.assertFalse(s._call.call_args.kwargs)
+        s._call.side_effect = RuntimeError('RPC exit code 5')
+        with patch.object(s, '_upload_defender') as upload, self.assertRaisesRegex(RuntimeError, 'RPC exit code 5'):
+            s._recover_defender()
+        upload.assert_not_called()
+
+    def test_defender_recovery_rejects_cmd_expansion_and_quote_characters_before_rpc(self):
+        s = self.scenario
+        for character in ('"', '%', '\r', '\n', '\0'):
+            with self.subTest(character=character):
+                s.dut_exec_path = 'E:\\hobl' + character + 'bin'
+                with self.assertRaisesRegex(ValueError, 'recovery state path'):
+                    s._recover_defender()
+        s._call.assert_not_called()
+        s._upload.assert_not_called()
+
+    @unittest.skipUnless(os.name == 'nt' and shutil.which('cmd.exe'), 'Requires Windows cmd.exe')
+    def test_defender_recovery_real_cmd_quotes_paths_and_returns_clean_pending_absent(self):
+        s = self.scenario
+        with tempfile.TemporaryDirectory(prefix="hobl ! & (probe) ' ") as temp:
+            s.dut_exec_path = temp
+            state = Path(temp) / 'defender_exclude_state' / 'saved_state.json'
+            outputs = []
+            def rpc(command, **kwargs):
+                self.assertEqual(command[0], 'cmd.exe')
+                self.assertFalse(kwargs)
+                result = subprocess.run(f'"{shutil.which("cmd.exe")}" {command[1]}',
+                                        capture_output=True, text=True, timeout=15, check=True)
+                self.assertEqual(result.stderr, '')
+                outputs.append(result.stdout.strip())
+                return result.stdout + result.stderr
+            s._call.side_effect = rpc
+            with patch.object(s, '_upload_defender') as upload, patch.object(s, '_restore_defender') as restore:
+                s._recover_defender()
+                upload.assert_not_called()
+                restore.assert_not_called()
+                state.parent.mkdir()
+                state.write_text('{}')
+                s._recover_defender()
+                upload.assert_called_once()
+                restore.assert_called_once()
+            self.assertEqual(outputs, ['absent', 'pending'])
 
     def test_defender_presets_and_resolved_drives_do_not_change_timed_runner_commands(self):
         s = self.scenario
@@ -150,7 +218,7 @@ class TraceLoopTests(unittest.TestCase):
                 events = []
                 self.values['fast_api', 'wsl'] = wsl
                 def rpc(cmd, **kw):
-                    if '-EncodedCommand' in cmd[1]:
+                    if cmd[0] == 'cmd.exe' and 'defender_exclude_state' in cmd[1]:
                         events.append('probe')
                         return 'pending'
                     if 'fast_api_defender.ps1' in cmd[1]:
@@ -259,7 +327,7 @@ class TraceLoopTests(unittest.TestCase):
     def test_defender_off_failed_recovery_never_runs_workload_or_discards_pending_state(self):
         s = self.scenario
         s._call.side_effect = lambda cmd, **kw: (
-            'pending' if '-EncodedCommand' in cmd[1] else
+            'pending' if cmd[0] == 'cmd.exe' and 'defender_exclude_state' in cmd[1] else
             (_ for _ in ()).throw(RuntimeError('Defender restore unverified')))
         with self.assertLogs(level='ERROR'), self.assertRaisesRegex(RuntimeError, 'unverified'):
             s.setUp()
@@ -271,7 +339,7 @@ class TraceLoopTests(unittest.TestCase):
         self.values['fast_api', 'workload_drive'] = 'devdrive'
         events = []
         def rpc(cmd, **kw):
-            if '-EncodedCommand' in cmd[1]:
+            if cmd[0] == 'cmd.exe' and 'defender_exclude_state' in cmd[1]:
                 return 'pending'
             if 'fast_api_defender.ps1' in cmd[1]:
                 events.append('restore')
@@ -405,7 +473,8 @@ class TraceLoopTests(unittest.TestCase):
                 s.tearDown()
         self.assertEqual(events, ['restore', 'shutdown', 'base'])
         s._call.side_effect = lambda command, **kw: (
-            '' if '-EncodedCommand' in command[1] else (_ for _ in ()).throw(RuntimeError('WSL unavailable')))
+            'absent' if command[0] == 'cmd.exe' and 'defender_exclude_state' in command[1]
+            else (_ for _ in ()).throw(RuntimeError('WSL unavailable')))
         s.checkPrepStatus.return_value = True
         with self.assertLogs(level='ERROR'), self.assertRaisesRegex(RuntimeError, 'WSL unavailable'):
             s.setUp()

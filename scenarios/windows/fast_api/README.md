@@ -158,6 +158,9 @@ absence, then deletes the journal; failed recovery keeps it for a retry.
 
 Even an `off` run performs one read-only pending-file check before prep. With no
 state it neither uploads the helper nor queries/changes Defender preferences.
+The probe uses quoted `cmd.exe` output (`pending`/`absent`), avoiding redirected
+PowerShell progress/CLIXML. Defender operations suppress progress and reject
+non-admin `N/A: ...` exclusion lists rather than treating them as empty.
 After an interrupted run, `off` restores surviving owned exclusions before
 continuing (including when switching to WSL). Do not delete recovery state;
 manual recovery is the uploaded `fast_api_defender.ps1 -Action Restore`.

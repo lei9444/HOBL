@@ -326,14 +326,15 @@ class FastApi(core.app_scenario.Scenario):
             self._defender_uploaded = True
 
     def _recover_defender(self):
-        state = ntpath.join(self.dut_exec_path, 'defender_exclude_state', 'saved_state.json').replace("'", "''")
-        probe = (f"$ErrorActionPreference='Stop'; if (Test-Path -LiteralPath '{state}') "
-                 "{ Write-Output 'pending' }")
-        encoded = base64.b64encode(probe.encode('utf-16-le')).decode('ascii')
-        result = self._call(['powershell.exe', f'-NoProfile -NonInteractive -EncodedCommand {encoded}']).strip()
-        if result not in ('', 'pending'):
+        state = ntpath.join(self.dut_exec_path, 'defender_exclude_state', 'saved_state.json')
+        if any(char in state for char in ('"', '%', '\r', '\n', '\0')):
+            raise ValueError("fast_api: Defender recovery state path contains unsafe command characters.")
+        # Avoid PowerShell's CLIXML progress stream: the RPC runner merges stderr into stdout.
+        probe = f'/D /V:OFF /C if exist "{state}" (echo pending) else (echo absent)'
+        result = self._call(['cmd.exe', probe]).strip()
+        if result not in ('pending', 'absent'):
             raise RuntimeError(f"Unexpected FastAPI Defender recovery check response: {result!r}")
-        if result:
+        if result == 'pending':
             logging.info("fast_api: recovering interrupted Defender path/process exclusions before preparation")
             self._upload_defender()
             self._defender_pending = True
