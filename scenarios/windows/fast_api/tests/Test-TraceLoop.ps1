@@ -144,6 +144,7 @@ if ($Case) {
     }
     function Invoke-FakeUv {
         Assert-ActiveDll
+        if ($env:PYTHONMALLOC -ne 'malloc') { throw 'Allocator selection leaked into Build.' }
         if (Test-Path -LiteralPath (Join-Path $cacheDirectory 'before.pyc.123')) {
             throw 'Previous-loop pytest temporary file entered Build.'
         }
@@ -175,6 +176,7 @@ if ($Case) {
             return
         }
         if ($args[0] -eq '-I') {
+            if ($env:PYTHONMALLOC -ne 'malloc') { throw 'Allocator selection leaked into prepare/finalize.' }
             if ($args[[array]::IndexOf($args, '--cov-winabs') + 1] -ne $CovWinabs -or
                 $args[[array]::IndexOf($args, '--realpath-variant') + 1] -ne $RealpathVariant -or
                 $args[[array]::IndexOf($args, '--proactor-wakeup') + 1] -ne $ProactorWakeup -or
@@ -192,6 +194,9 @@ if ($Case) {
                 $args[[array]::IndexOf($args, '--pytest-no-double-gc') + 1] -ne $PytestNoDoubleGc -or
                 $args[[array]::IndexOf($args, '--pytest-fast-ctrl-exit') + 1] -ne $PytestFastCtrlExit -or
                 $args[[array]::IndexOf($args, '--pytest-parallel-rmrf') + 1] -ne $PytestParallelRmrf -or
+                $args[[array]::IndexOf($args, '--win-fast-platform') + 1] -ne $WinFastPlatform -or
+                $args[[array]::IndexOf($args, '--win-lazy-mimetypes') + 1] -ne $WinLazyMimetypes -or
+                $args[[array]::IndexOf($args, '--python-mimalloc') + 1] -ne $PythonMimalloc -or
                 $args[[array]::IndexOf($args, '--python-jit') + 1] -ne $PythonJit) {
                 throw 'Path variant options not passed to overlay preparation/finalization.'
             }
@@ -208,6 +213,8 @@ if ($Case) {
                 New-Item -ItemType Directory -Path $cache -Force | Out-Null
                 Set-Content -LiteralPath (Join-Path $cache 'sentinel.txt') -Value 'preserve cache'
                 New-Item -ItemType Directory -Path $args[4] -ErrorAction Stop | Out-Null
+                $effective = if ($Case -eq 'Default') { 'off' } else { 'on' }
+                Set-Content -LiteralPath (Join-Path $args[4] 'settings.json') -Value ('{"python_mimalloc_effective":"' + $effective + '"}')
                 $global:LASTEXITCODE = if ($Case -eq 'OverlayFailure') { 1 } else { 0 }
                 return
             }
@@ -234,6 +241,8 @@ if ($Case) {
             throw 'Coverage overlay did not activate for pytest.'
         }
         Record ('pytest ' + ($args -join ' '))
+        $expectedAllocator = if ($effectiveMimalloc -eq 'on') { 'mimalloc' } else { 'default' }
+        if ($env:PYTHONMALLOC -ne $expectedAllocator) { throw 'pytest did not inherit the verified allocator.' }
         Set-Content -LiteralPath (Join-Path $cacheDirectory 'after.pyc.456') -Value 'pytest temporary fixture'
         "$Case test output"
         $global:LASTEXITCODE = if ($Case -in 'TestFailure', 'DllRestoreTestFailure') { 7 } else { 0 }
@@ -285,6 +294,7 @@ if ($Case) {
     $venvPython = 'Invoke-FakePython'
     $env:PYTEST_PLUGINS = 'fixture_plugin'
     $env:PYTHONPATH = 'fixture_path'
+    $env:PYTHONMALLOC = 'malloc'
     $workloadRoot = (New-Item -ItemType Directory -Path (Join-Path $Fixture 'workload volume') -Force).FullName
     $runtime = (New-Item -ItemType Directory -Path (Join-Path $workloadRoot 'python-3.13.17-arm') -Force).FullName
     Set-Content -LiteralPath (Join-Path $runtime '.hobl-runtime') -Value 'private'
@@ -325,6 +335,9 @@ if ($Case) {
     $PytestNoDoubleGc = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $PytestFastCtrlExit = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $PytestParallelRmrf = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    $WinFastPlatform = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    $WinLazyMimetypes = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    $PythonMimalloc = 'on'
     $ProtobufUpb = if ($Case -eq 'SelectedSerial') { 'off' } else { 'on' }
     $logSuffix = if ($Case -in 'Default', 'CpuDefault') { 'x64' } else { 'ARM64' }
     $env:PIP_INDEX_URL = 'https://packagefeedproxy.microsoft.io/pypi/simple'
@@ -349,7 +362,10 @@ if ($Case) {
     $savedPythonJit = [Environment]::GetEnvironmentVariable('PYTHON_JIT', 'Process')
     $wrapped = "try {`n$jitEnvironment`n$initialize`nInvoke-FakePython runtime-verify`n$cpuBranch`n$body`n} finally " + $transaction.Finally.Extent.Text
     try { Invoke-Expression ($wrapped.Replace('$PSScriptRoot', '$resources')) }
-    finally { Set-Content -LiteralPath (Join-Path $Fixture 'jit-after.txt') -Value $env:PYTHON_JIT }
+    finally {
+        Set-Content -LiteralPath (Join-Path $Fixture 'jit-after.txt') -Value $env:PYTHON_JIT
+        Set-Content -LiteralPath (Join-Path $Fixture 'malloc-after.txt') -Value $env:PYTHONMALLOC
+    }
     throw 'Runner did not exit with its workload status.'
 }
 
@@ -747,7 +763,7 @@ $bindSysmon = [scriptblock]::Create($runnerParameters + "`n`$CovSysmon")
 Assert ((& $bindSysmon) -eq 'on' -and (& $bindSysmon -CovSysmon off) -eq 'off') 'Sysmon defaults/override changed.'
 $bindFastExit = [scriptblock]::Create($runnerParameters + "`n`$XdistFastWorkerExit")
 Assert ((& $bindFastExit) -eq 'on' -and (& $bindFastExit -XdistFastWorkerExit off) -eq 'off') 'Fast worker exit defaults/override changed.'
-foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf') {
+foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf', 'WinFastPlatform', 'WinLazyMimetypes', 'PythonMimalloc') {
     $binding = [scriptblock]::Create($runnerParameters + "`n`$$name")
     $arguments = @{}; $arguments[$name] = 'off'
     Assert ((& $binding) -eq 'on' -and (& $binding @arguments) -eq 'off') "$name runner binding/default incorrect."
@@ -846,6 +862,7 @@ try {
         $workloadRoot = Join-Path $fixturePath 'workload volume'
         if (Test-Path -LiteralPath $workloadRoot) {
             Assert ((Get-Content -LiteralPath (Join-Path $fixturePath 'jit-after.txt') -Raw).Trim() -eq '1') 'Runner did not restore ambient JIT after exit/failure.'
+            Assert ((Get-Content -LiteralPath (Join-Path $fixturePath 'malloc-after.txt') -Raw).Trim() -eq 'malloc') 'Runner did not restore ambient allocator after exit/failure.'
             $cacheDirectory = Join-Path $workloadRoot 'checkout\__pycache__'
             Assert (Test-Path -LiteralPath (Join-Path $cacheDirectory 'keep.pyc')) 'Runner removed normal bytecode.'
             Assert (-not (Test-Path -LiteralPath (Join-Path $cacheDirectory 'after.pyc.456'))) 'Final-loop pytest temporary file leaked.'

@@ -20,17 +20,17 @@ Both `fast_api:opt_profile` and `mac_fast_api:opt_profile` offer:
 | Preset | Windows | macOS |
 | --- | --- | --- |
 | `custom` (default) | Preserve individual switch values | Preserve individual switch values |
-| `all` | All 18 optimization selections enabled | All 12 cross-platform selections enabled |
-| `windows_only` | Six Windows-only selections enabled; all cross-platform selections stock/off | All selections stock/off |
+| `all` | All 21 optimization selections enabled | All 13 cross-platform selections enabled |
+| `windows_only` | Eight Windows-only selections enabled; all cross-platform selections stock/off | All selections stock/off |
 | `stock` | All selections stock/off | All selections stock/off |
 
 For the Windows-only comparison select `opt_profile=windows_only` on **both**
 machines, retaining identical Python version, workers, loops and workload.
-The six Windows-only selections are `cov_winabs=on`, `realpath_variant=exact`,
+The eight Windows-only selections are `cov_winabs=on`, `realpath_variant=exact`,
 `proactor_wakeup=iocp`, `win_nt_finalpath=on`, `protobuf_upb=on`,
-`pytest_parallel_rmrf=on` (the existing x64
-runner still disables the ARM64 protobuf overlay). The twelve shared selections
-are `cov_variant` plus the eleven cross-platform on/off switches; their disabled
+`pytest_parallel_rmrf=on`, `win_fast_platform=on`, `win_lazy_mimetypes=on` (the existing x64
+runner still disables the ARM64 protobuf overlay). The thirteen shared selections
+are `cov_variant` plus the twelve cross-platform on/off switches; their disabled
 values are `stock` and `off`, respectively.
 
 Non-`custom` presets override valid individual selections without changing their
@@ -69,6 +69,42 @@ coverage reporting or exit handlers; cleanup errors retain a failing status.
 No workload, coverage, timed phase or prep-version changes are required.
 Measure full FastAPI runs on each DUT; fixture parity does not establish a
 Windows, WSL or macOS wall-clock speedup.
+
+## Windows stdlib startup and pytest allocator
+
+Native Windows defaults `win_fast_platform=on` and `win_lazy_mimetypes=on`.
+They belong to `windows_only` and `all`, are disabled by `stock`, and are
+forced off under WSL; macOS has neither switch. A small source-attested
+import hook patches these modules only when imported, so unused modules are
+not eagerly loaded by `sitecustomize`. Existing IOCP/final-path startup
+overlays compose with the same startup file.
+
+`win_fast_platform` obtains version/service-pack/product information from
+Windows APIs and `CurrentVersion`, preferring processor environment information
+over WMI. The registry build number corrects cases where `platform_version`
+lags the actual OS build. Incomplete/unavailable fast-path data uses stock
+fallback behavior. `win_lazy_mimetypes` defers the default HKCR scan to direct
+extension lookups, including registry spelling (case-insensitive registry keys
+must not change stock MIME results). Reverse MIME lookups materialize the full
+registry in stock order, then replay known-file and user `add_type` overrides.
+Explicit file initialization and explicit registry reads retain stock behavior.
+Registry queries are read-only and synchronized per instance.
+
+`python_mimalloc=on` defaults on for Windows, WSL and macOS, is enabled by `all`
+and disabled by `stock`/`windows_only`. It affects **only timed pytest**, not
+Build, overlay prepare/finalize or CPU-only mode. Preparation probes the actual
+selected interpreter without `-I`/`-E` (which ignore `PYTHONMALLOC`).
+Python 3.12 or a build without mimalloc logs a fallback to effective `off`;
+supported 3.13+ uses `PYTHONMALLOC=mimalloc`. An off/fallback pytest run explicitly
+uses `PYTHONMALLOC=default`, preventing an ambient allocator override. Windows
+restores the previous environment in `finally`; Mac/WSL use a subshell.
+
+Controller/worker receipts attest both stdlib selections and requested/effective
+mimalloc plus the observed allocator environment. Finalization verifies them;
+CSV adds `python_mimalloc`, `python_mimalloc_effective`, `pythonmalloc_observed`.
+Compare the same effective allocator across platforms, and measure full FastAPI
+wall time separately for cold/repeated runs. These controls do not change the
+test workload, coverage, pinned Python defaults or prep versions.
 
 ## Optional Python JIT
 
@@ -126,7 +162,7 @@ The four Python selections remain available; default is 3.13.17. Separate
 `fast_api13_wsl[_<distro>][_py<version>]` markers and per-version venv receipts
 avoid invalidating native prep; `prep_version` stays 13.
 
-WSL accepts the twelve portable optimization selections, with `opt_profile`
+WSL accepts the thirteen portable optimization selections, with `opt_profile`
 resolved like macOS (`windows_only` becomes portable stock/off). Windows-only
 path, IOCP and protobuf overlays are disabled. `python_dll_clang=on` and
 `python_jit=on` are rejected. `cpu_only=on` and Windows-host PPM tuning still
@@ -607,6 +643,8 @@ and `xdist_no_dup_cov=off`, `win_nt_finalpath=off`, `protobuf_upb=off`,
 Also set `cov_bulk_combine=off`, `pytest_no_double_gc=off`,
 `pytest_fast_ctrl_exit=off`, and `pytest_parallel_rmrf=off`, or use
 `opt_profile=stock` to resolve all optimization selections together.
+For individual controls also disable `win_fast_platform`, `win_lazy_mimetypes`
+and `python_mimalloc`.
 `realpath_variant=stock` loads verified original
 code rather than disabling the activation mechanism; use stock versus exact
 to isolate the code change from its receipt overhead.

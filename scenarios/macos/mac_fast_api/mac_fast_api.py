@@ -42,6 +42,7 @@ class MacFastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'cov_bulk_combine', 'on', desc="Incrementally merge coverage shards with one bulk SQLite transaction.", valOptions=['off', 'on'])
     Params.setDefault(module, 'pytest_no_double_gc', 'on', desc="Avoid pytest's second full GC after unconfigure.", valOptions=['off', 'on'])
     Params.setDefault(module, 'pytest_fast_ctrl_exit', 'on', desc="Exit the pytest controller after exit handlers and stream flushes.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'python_mimalloc', 'on', desc="Use mimalloc only during pytest when supported; otherwise log effective off.", valOptions=['off', 'on'])
     Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
 
     def _ensure_askpass(self):
@@ -119,7 +120,7 @@ class MacFastApi(core.app_scenario.Scenario):
         self.xdist_fast_worker_exit = Params.get(self.module, 'xdist_fast_worker_exit')
         if self.xdist_fast_worker_exit not in ('off', 'on'):
             raise ValueError(f"{self.module}:xdist_fast_worker_exit must be 'off' or 'on'.")
-        for name in ('cov_bulk_combine', 'pytest_no_double_gc', 'pytest_fast_ctrl_exit'):
+        for name in ('cov_bulk_combine', 'pytest_no_double_gc', 'pytest_fast_ctrl_exit', 'python_mimalloc'):
             value = Params.get(self.module, name)
             if value not in ('off', 'on'):
                 raise ValueError(f"{self.module}:{name} must be 'off' or 'on'.")
@@ -129,6 +130,7 @@ class MacFastApi(core.app_scenario.Scenario):
             'xdist_parallel_start': 'on', 'xdist_early_exit': 'on', 'cov_buffered_lines': 'on',
             'xdist_no_dup_cov': 'on', 'cov_sysmon': 'on', 'xdist_fast_worker_exit': 'on',
             'cov_bulk_combine': 'on', 'pytest_no_double_gc': 'on', 'pytest_fast_ctrl_exit': 'on',
+            'python_mimalloc': 'on',
         }
         if self.opt_profile != 'custom':
             for name, enabled_value in optimizations.items():
@@ -217,7 +219,7 @@ class MacFastApi(core.app_scenario.Scenario):
                          "--cov-buffered-lines", self.cov_buffered_lines, "--xdist-no-dup-cov", self.xdist_no_dup_cov,
                          "--cov-sysmon", self.cov_sysmon, "--xdist-fast-worker-exit", self.xdist_fast_worker_exit,
                          "--cov-bulk-combine", self.cov_bulk_combine, "--pytest-no-double-gc", self.pytest_no_double_gc,
-                         "--pytest-fast-ctrl-exit", self.pytest_fast_ctrl_exit])
+                         "--pytest-fast-ctrl-exit", self.pytest_fast_ctrl_exit, "--python-mimalloc", self.python_mimalloc])
             if i + 1 == self.trace_loop:
                 args.extend([self.trace_dir, self.trace_token])
                 self.trace_pending = True

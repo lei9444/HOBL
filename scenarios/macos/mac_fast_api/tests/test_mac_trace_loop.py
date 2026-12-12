@@ -25,7 +25,7 @@ SCENARIO = Path(__file__).resolve().parents[1]
 RESOURCES = SCENARIO / 'mac_fast_api_resources'
 CROSS_PLATFORM_SWITCHES = ('cov_numbits', 'cov_sqlite_keepopen', 'xdist_parallel_start',
                            'xdist_early_exit', 'cov_buffered_lines', 'xdist_no_dup_cov', 'cov_sysmon', 'xdist_fast_worker_exit',
-                           'cov_bulk_combine', 'pytest_no_double_gc', 'pytest_fast_ctrl_exit')
+                           'cov_bulk_combine', 'pytest_no_double_gc', 'pytest_fast_ctrl_exit', 'python_mimalloc')
 SHARED_FILES = ['hobl_cov_lab.py', 'hobl_cpu_probe.py', 'report-reuse.patch', 'coverage-bitmap.patch',
                 'coverage-numbits.patch', 'coverage-sqlite-keepopen.patch', 'coverage-buffered-lines.patch',
                 'xdist-parallel-start.patch', 'xdist-early-exit.patch', 'xdist-no-dup-cov.patch',
@@ -699,6 +699,27 @@ class LifecycleTests(unittest.TestCase):
 
 @unittest.skipUnless(shutil.which('bash'), 'bash is required for portable shell fixtures')
 class ShellTests(unittest.TestCase):
+    def test_mimalloc_subshell_preserves_ambient_value_and_pytest_failure(self):
+        source = (RESOURCES / 'mac_fast_api_run.sh').read_text(encoding='utf-8')
+        start = source.index('( export PYTHONMALLOC=')
+        block = source[start:source.index('trace_mark phase.run_test.end', start)].replace('/usr/bin/time', 'fixture_time')
+        setup = '''
+export PYTHONMALLOC=malloc
+PYTEST_ALLOCATOR="$CHOICE"
+LOG_DIR="$PWD"
+TEST_LOG="$PWD/test.log"
+fixture_time() { printf '%s' "$PYTHONMALLOC"; return 7; }
+'''
+        for choice in ('mimalloc', 'default'):
+            with tempfile.TemporaryDirectory() as temp:
+                result = subprocess.run([shutil.which('bash'), '-c', setup + block +
+                                         '\nprintf "%s|%s" "$test_status" "$PYTHONMALLOC"'],
+                                        cwd=temp, env={**os.environ, 'CHOICE': choice},
+                                        capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, '7|malloc')
+                self.assertEqual((Path(temp) / 'test.log').read_text(), choice)
+
     def run_jit_prep(self, version='3.15.2', installed=False, interpreters=(('3.14.10', (3, 14)),),
                      fallback=None, bootstrap='ok', sdk='discovered', clang=True, root_name='custom pyenv'):
         text = (RESOURCES / 'mac_fast_api_prep.sh').read_text(encoding='utf-8')
@@ -1176,17 +1197,24 @@ VENV_PYTHON=fixture_python
 UV=fixture_uv
 BIN_DIR="$PWD"
 PIP_INDEX_URL="fixture-index"
+export PYTHONMALLOC=malloc
 log() { printf '%s\n' "$1" >> "$LOG_FILE"; }
+check_status() { code=$?; if [ "$code" -ne 0 ]; then exit "$code"; fi; }
 parse_time_output() {
     if [ "$2" = build ]; then build_real=2; build_user=1; build_sys=1; build_cputime=2;
     else test_real=3; test_user=2; test_sys=1; test_cputime=3; fi
 }
 bc() { cat >/dev/null; echo 5; }
-fixture_uv() { echo "build $LOOP_NUM"; return "${BUILD_RC:-0}"; }
+fixture_uv() { [ "$PYTHONMALLOC" = malloc ] || return 91; echo "build $LOOP_NUM"; return "${BUILD_RC:-0}"; }
 fixture_python() {
-    if [ "$1" = -m ]; then echo "tests $LOOP_NUM"; return "${TEST_RC:-0}"; fi
+    if [ "$1" = -m ]; then
+        [ "$PYTHONMALLOC" = "$PYTEST_ALLOCATOR" ] || return 92
+        echo "tests $LOOP_NUM"; return "${TEST_RC:-0}";
+    fi
     if [ "$1" = -I ]; then
+        [ "$PYTHONMALLOC" = malloc ] || return 93
         case "$3" in
+            -c) printf '%s\n' "${MIMALLOC_EFFECTIVE:-on}"; return 0 ;;
             */hobl_cpu_probe.py)
                 echo cpu.probe >> events.log
                 shift 3
@@ -1217,7 +1245,7 @@ fixture_python() {
                 --metrics) metrics="$2" ;;
                 --trials) trials="$2" ;;
                 --receipt) receipt="$2" ;;
-                --cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit|--cov-bulk-combine|--pytest-no-double-gc|--pytest-fast-ctrl-exit)
+                --cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit|--cov-bulk-combine|--pytest-no-double-gc|--pytest-fast-ctrl-exit|--python-mimalloc)
                     printf '%s %s\n' "$1" "$2" >> "$action-options.log" ;;
             esac
             shift 2

@@ -81,6 +81,8 @@ class CoverageOverlayTests(unittest.TestCase):
         (self.root / ".coveragerc").write_text("[run]\ncore = ctrace\nsource = subject\n", encoding="utf-8")
         env = {**os.environ, "PYTHONPATH": str(overlay) + os.pathsep + str(self.root),
                "PYTEST_PLUGINS": "hobl_cov_lab", "PYTHONDONTWRITEBYTECODE": "1"}
+        settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
+        env["PYTHONMALLOC"] = "mimalloc" if settings["python_mimalloc_effective"] == "on" else "default"
         env.pop("PYTEST_CURRENT_TEST", None)
         result = subprocess.run([sys.executable, "-m", "pytest", "-n", workers, "--dist",
                                  "no" if workers == "0" else "loadgroup", "--cov", "--cov-context=test",
@@ -99,6 +101,72 @@ class CoverageOverlayTests(unittest.TestCase):
                     for file in data.measured_files()}
         data.close(force=True)
         return json.loads(output.read_text()), snapshot
+
+    @unittest.skipUnless(sys.platform == "win32", "Native Windows only")
+    def test_windows_stdlib_real_parity_and_lazy_semantics(self):
+        result = subprocess.run([sys.executable, "-B", ROOT / "tests" / "win_stdlib_fixture.py", "-v"],
+                                env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True,
+                                text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Ran 5 tests", result.stderr)
+
+    def test_mimalloc_capability_probe_does_not_ignore_environment_or_change_parent(self):
+        with patch.dict(os.environ, PYTHONMALLOC="malloc"):
+            before = dict(os.environ)
+            with patch.object(lab.subprocess, "run") as probe:
+                self.assertEqual(lab.select_mimalloc("off"), "off")
+                with patch.object(lab.sys, "version_info", (3, 12, 10)):
+                    self.assertEqual(lab.select_mimalloc("on"), "off")
+                probe.assert_not_called()
+            expected = "on" if sys.version_info >= (3, 13) else "off"
+            self.assertEqual(lab.select_mimalloc("on"), expected)
+            with patch.object(lab.sys, "version_info", (3, 13, 17)), \
+                    patch.object(lab.subprocess, "run", return_value=SimpleNamespace(returncode=1, stderr="unsupported allocator")) as probe:
+                self.assertEqual(lab.select_mimalloc("on"), "off")
+                self.assertNotIn("-I", probe.call_args.args[0])
+                self.assertNotIn("-E", probe.call_args.args[0])
+                self.assertEqual(probe.call_args.kwargs["env"]["PYTHONMALLOC"], "mimalloc")
+            self.assertEqual(dict(os.environ), before)
+
+    def test_stdlib_allocator_receipts_and_stock_context_parity(self):
+        baseline = None
+        modes = [(False, "off"), (True, "on")]
+        for enabled, selection in modes:
+            options = dict(python_mimalloc=selection)
+            if sys.platform == "win32" and enabled:
+                options.update(win_fast_platform="on", win_lazy_mimetypes="on",
+                               win_nt_finalpath="on", proactor_wakeup="iocp")
+            before = os.environ.get("PYTHONMALLOC")
+            for workers in ("0", "2"):
+                overlay = self.make_overlay("combined", f"stdlib-malloc-{selection}-{workers}", isolated_cli=True, **options)
+                receipt, snapshot = self.small_trial(overlay, workers, **options)
+                baseline = snapshot if baseline is None else baseline
+                self.assertEqual(snapshot, baseline)
+                self.assertEqual(receipt["python_mimalloc"], selection)
+                effective = "on" if enabled and sys.version_info >= (3, 13) else "off"
+                self.assertEqual(receipt["python_mimalloc_effective"], effective)
+                self.assertEqual(receipt["pythonmalloc_observed"], "mimalloc" if effective == "on" else "default")
+                if enabled:
+                    self.assertGreaterEqual(receipt["runtime_workers"], int(workers))
+                    self.assertEqual(len(receipt["pythonmalloc_processes"]), int(workers) + 1)
+                    self.assertEqual(set(receipt["pythonmalloc_processes"].values()),
+                                     {"mimalloc" if effective == "on" else "default"})
+                self.assertEqual(os.environ.get("PYTHONMALLOC"), before)
+            if enabled:
+                env = {**os.environ, "PYTHONPATH": str(overlay), "PYTHONMALLOC": "malloc"}
+                env.pop("PYTEST_CURRENT_TEST", None)
+                code = ("from pathlib import Path; from types import SimpleNamespace; import hobl_cov_lab;"
+                        "hobl_cov_lab.pytest_sessionstart(SimpleNamespace(config=SimpleNamespace(rootpath=Path.cwd())))")
+                result = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True, timeout=30)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("allocator environment does not match", result.stderr)
+                record = overlay / "runtime_receipts" / "gw0.json"
+                state = json.loads(record.read_text())
+                state["pythonmalloc_observed"] = "wrong"
+                record.write_text(json.dumps(state))
+                with self.assertRaisesRegex(ValueError, "receipt mismatch"):
+                    lab.finalize(overlay, self.root / "metrics.csv", self.root / "trials.jsonl",
+                                 self.root / "bad-receipt.json", "2", 1, 0, **options)
 
     def test_bulk_and_pytest_cleanup_semantics_in_real_overlay(self):
         options = dict(cov_bulk_combine="on", pytest_no_double_gc="on", pytest_fast_ctrl_exit="on",

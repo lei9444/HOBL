@@ -4,7 +4,7 @@
 set -euo pipefail
 root= version= receipt= results= workers=auto loop=1 cpu_only=off variant=combined
 start_time= distro=
-options=(--cov-bulk-combine on --pytest-no-double-gc on --pytest-fast-ctrl-exit on)
+options=(--cov-bulk-combine on --pytest-no-double-gc on --pytest-fast-ctrl-exit on --python-mimalloc on)
 while (($#)); do
     [[ $# -ge 2 ]] || { echo " ERROR - Missing option value"; exit 1; }
     case "$1" in
@@ -18,7 +18,7 @@ while (($#)); do
         --cov-variant) variant=$2 ;;
         --start-time) start_time=$2 ;;
         --distro) distro=$2 ;;
-        --cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit|--cov-bulk-combine|--pytest-no-double-gc|--pytest-fast-ctrl-exit)
+        --cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit|--cov-bulk-combine|--pytest-no-double-gc|--pytest-fast-ctrl-exit|--python-mimalloc)
             [[ $2 == on || $2 == off ]] || { echo " ERROR - Invalid optimization selection"; exit 1; }
             options+=("$1" "$2") ;;
         *) echo " ERROR - Unknown WSL option: $1"; exit 1 ;;
@@ -81,6 +81,8 @@ else
     lab=$(mktemp -d "$root/cov-lab-XXXXXXXX")
     overlay="$lab/$variant"
     "$python" -I -B "$tools/hobl_cov_lab.py" prepare "$overlay" "${options[@]}" --python-jit off
+    effective_mimalloc=$("$python" -I -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["python_mimalloc_effective"])' "$overlay/settings.json")
+    case "$effective_mimalloc" in on) pytest_allocator=mimalloc ;; off) pytest_allocator=default ;; *) echo " ERROR - Invalid effective mimalloc selection"; exit 1 ;; esac
     measure() {
         "$python" -I -B - "$@" <<'TIME'
 import pathlib, subprocess, sys, time
@@ -103,8 +105,8 @@ TIME
     dist=loadgroup
     [[ $workers =~ ^0+$ ]] && dist=no
     control phase.run_test.start
-    measure "$log_dir/fast_api_test.log" "$log_dir/fast_api_test_time.log" \
-        "$python" -m pytest -n "$workers" --dist "$dist" --cov --cov-context=test --cov-report=term tests scripts/tests || test_status=$?
+    ( export PYTHONMALLOC="$pytest_allocator"; measure "$log_dir/fast_api_test.log" "$log_dir/fast_api_test_time.log" \
+        "$python" -m pytest -n "$workers" --dist "$dist" --cov --cov-context=test --cov-report=term tests scripts/tests ) || test_status=$?
     control phase.run_test.end
     control TRACE_STOP
     "$python" -I -B - "$log_dir" <<'METRICS'

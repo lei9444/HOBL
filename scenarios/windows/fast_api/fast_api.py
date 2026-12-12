@@ -53,6 +53,9 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'pytest_no_double_gc', 'on', desc="Avoid pytest's second full GC after unconfigure.", valOptions=['off', 'on'])
     Params.setDefault(module, 'pytest_fast_ctrl_exit', 'on', desc="Exit the pytest controller after exit handlers and stream flushes.", valOptions=['off', 'on'])
     Params.setDefault(module, 'pytest_parallel_rmrf', 'on', desc="Remove independent pytest temp subdirectories in parallel on native Windows.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'win_fast_platform', 'on', desc="Avoid Windows WMI for platform information with verified OS/environment fallbacks.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'win_lazy_mimetypes', 'on', desc="Read Windows MIME registry entries on demand; preserve reverse lookups and overrides.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'python_mimalloc', 'on', desc="Use mimalloc only during pytest when the selected runtime supports it; otherwise log effective off.", valOptions=['off', 'on'])
     Params.setDefault(module, 'python_dll_clang', 'off', desc="Temporarily use the DUT-staged python313_clang23_full_lto_lse_pgo.dll or python314_clang23_tailcall_full_lto_lse_pgo.dll in the matching private workload runtime (Windows ARM64 3.13.17/3.14.10).", valOptions=['off', 'on'])
     Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
     Params.setDefault(module, 'ppm_tune', 'on', desc="Temporarily tune Windows AC PPM and restore original scheme/overlay values; defer to the global ppm_tune tool when enabled.", valOptions=['off', 'on'])
@@ -183,7 +186,8 @@ class FastApi(core.app_scenario.Scenario):
         self.xdist_fast_worker_exit = Params.get(self.module, 'xdist_fast_worker_exit')
         if self.xdist_fast_worker_exit not in ('off', 'on'):
             raise ValueError(f"{self.module}:xdist_fast_worker_exit must be 'off' or 'on'.")
-        for name in ('cov_bulk_combine', 'pytest_no_double_gc', 'pytest_fast_ctrl_exit', 'pytest_parallel_rmrf'):
+        for name in ('cov_bulk_combine', 'pytest_no_double_gc', 'pytest_fast_ctrl_exit', 'pytest_parallel_rmrf',
+                     'win_fast_platform', 'win_lazy_mimetypes', 'python_mimalloc'):
             value = Params.get(self.module, name)
             if value not in ('off', 'on'):
                 raise ValueError(f"{self.module}:{name} must be 'off' or 'on'.")
@@ -193,11 +197,13 @@ class FastApi(core.app_scenario.Scenario):
             'xdist_parallel_start': 'on', 'xdist_early_exit': 'on', 'cov_buffered_lines': 'on',
             'xdist_no_dup_cov': 'on', 'cov_sysmon': 'on', 'xdist_fast_worker_exit': 'on',
             'cov_bulk_combine': 'on', 'pytest_no_double_gc': 'on', 'pytest_fast_ctrl_exit': 'on',
+            'python_mimalloc': 'on',
         }
         windows_only = {
             'cov_winabs': 'on', 'realpath_variant': 'exact', 'proactor_wakeup': 'iocp',
             'win_nt_finalpath': 'on', 'protobuf_upb': 'on',
             'pytest_parallel_rmrf': 'on',
+            'win_fast_platform': 'on', 'win_lazy_mimetypes': 'on',
         }
         optimizations = {**cross_platform, **windows_only}
         if self.opt_profile != 'custom':
@@ -291,7 +297,8 @@ class FastApi(core.app_scenario.Scenario):
                      "coverage-sysmon-ctx.patch", "xdist-fast-worker-exit.patch",
                      "pytest-cov-no-dup-worker.patch", "pytest-cov-early-exit.patch",
                      "coverage-bulk-combine.patch", "pytest-cov-inc-combine.patch",
-                     "pytest-no-double-gc.patch", "pytest-fast-ctrl-exit.patch", "pytest-parallel-rmrf.patch"):
+                     "pytest-no-double-gc.patch", "pytest-fast-ctrl-exit.patch", "pytest-parallel-rmrf.patch",
+                     "hobl_win_stdlib_lab.py"):
             self._upload(os.path.join("scenarios", "shared", "fast_api_cov", name), self.target, check_modified=False)
 
         if needs_prep:
@@ -460,6 +467,7 @@ class FastApi(core.app_scenario.Scenario):
                                 f' -CovSysmon {self.cov_sysmon} -XdistFastWorkerExit {self.xdist_fast_worker_exit}'
                                 f' -CovBulkCombine {self.cov_bulk_combine} -PytestNoDoubleGc {self.pytest_no_double_gc}'
                                 f' -PytestFastCtrlExit {self.pytest_fast_ctrl_exit}'
+                                f' -PythonMimalloc {self.python_mimalloc}'
                                 f'{self.wsl_arg}{trace_arg}'], timeout=3600)
                 else:
                     self._call(["pwsh", f'-File "{self.target}\\{self.module}_run.ps1" -startTime {start_time}'
@@ -476,6 +484,8 @@ class FastApi(core.app_scenario.Scenario):
                             f' -CovSysmon {self.cov_sysmon} -XdistFastWorkerExit {self.xdist_fast_worker_exit}'
                             f' -CovBulkCombine {self.cov_bulk_combine} -PytestNoDoubleGc {self.pytest_no_double_gc}'
                             f' -PytestFastCtrlExit {self.pytest_fast_ctrl_exit} -PytestParallelRmrf {self.pytest_parallel_rmrf}'
+                            f' -WinFastPlatform {self.win_fast_platform} -WinLazyMimetypes {self.win_lazy_mimetypes}'
+                            f' -PythonMimalloc {self.python_mimalloc}'
                             f' -PythonDllClang {self.python_dll_clang}'
                             f' -CpuOnly {self.cpu_only}'
                             f'{self.drive_arg}{trace_arg}'], timeout=3600)

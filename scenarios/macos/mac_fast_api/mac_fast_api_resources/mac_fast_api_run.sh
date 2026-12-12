@@ -22,6 +22,7 @@ XDIST_FAST_WORKER_EXIT="on"
 COV_BULK_COMBINE="on"
 PYTEST_NO_DOUBLE_GC="on"
 PYTEST_FAST_CTRL_EXIT="on"
+PYTHON_MIMALLOC="on"
 if [ "$#" -gt 0 ]; then shift; fi
 if [ "$#" -gt 0 ]; then shift; fi
 POSITION=0
@@ -35,7 +36,7 @@ while [ "$#" -gt 0 ]; do
             esac
             shift 2
             ;;
-        --python-jit|--cpu-only|--cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit|--cov-bulk-combine|--pytest-no-double-gc|--pytest-fast-ctrl-exit)
+        --python-jit|--cpu-only|--cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit|--cov-bulk-combine|--pytest-no-double-gc|--pytest-fast-ctrl-exit|--python-mimalloc)
             case "${2:-}" in
                 on|off) ;;
                 *) echo " ERROR - $1 requires on or off."; exit 1 ;;
@@ -54,6 +55,7 @@ while [ "$#" -gt 0 ]; do
                 --cov-bulk-combine) COV_BULK_COMBINE="$2" ;;
                 --pytest-no-double-gc) PYTEST_NO_DOUBLE_GC="$2" ;;
                 --pytest-fast-ctrl-exit) PYTEST_FAST_CTRL_EXIT="$2" ;;
+                --python-mimalloc) PYTHON_MIMALLOC="$2" ;;
             esac
             shift 2
             ;;
@@ -375,11 +377,15 @@ COVERAGE_HELPER="$SCRIPT_DIR/hobl_cov_lab.py"
     --xdist-parallel-start "$XDIST_PARALLEL_START" --xdist-early-exit "$XDIST_EARLY_EXIT" \
     --cov-buffered-lines "$COV_BUFFERED_LINES" --xdist-no-dup-cov "$XDIST_NO_DUP_COV" \
     --cov-sysmon "$COV_SYSMON" --xdist-fast-worker-exit "$XDIST_FAST_WORKER_EXIT" --python-jit "$PYTHON_JIT_SELECTION" \
-    --cov-bulk-combine "$COV_BULK_COMBINE" --pytest-no-double-gc "$PYTEST_NO_DOUBLE_GC" --pytest-fast-ctrl-exit "$PYTEST_FAST_CTRL_EXIT"
+    --cov-bulk-combine "$COV_BULK_COMBINE" --pytest-no-double-gc "$PYTEST_NO_DOUBLE_GC" --pytest-fast-ctrl-exit "$PYTEST_FAST_CTRL_EXIT" --python-mimalloc "$PYTHON_MIMALLOC"
 if [ $? -ne 0 ]; then
     log " ERROR - Could not prepare coverage variant $COV_VARIANT; refusing to run."
     exit 1
 fi
+EFFECTIVE_MIMALLOC=$("$VENV_PYTHON" -I -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["python_mimalloc_effective"])' "$OVERLAY/settings.json")
+check_status "Reading effective mimalloc selection"
+case "$EFFECTIVE_MIMALLOC" in on) PYTEST_ALLOCATOR=mimalloc ;; off) PYTEST_ALLOCATOR=default ;; *) log " ERROR - Invalid effective mimalloc selection"; exit 1 ;; esac
+log "-- python_mimalloc=$PYTHON_MIMALLOC effective=$EFFECTIVE_MIMALLOC (pytest only)"
 if [ -n "$TRACE_DIR" ]; then
     TRACE_RUNNING=1
     "$VENV_PYTHON" "$SCRIPT_DIR/mac_fast_api_trace.py" --start --dir "$TRACE_DIR" \
@@ -424,7 +430,9 @@ case "$WORKERS" in
     *) DISTRIBUTION="no" ;;
 esac
 trace_mark phase.run_test.start || exit $?
-/usr/bin/time -p -o "$LOG_DIR/mac_fast_api_test_time.log" "$VENV_PYTHON" -m pytest -n "$WORKERS" --dist "$DISTRIBUTION" --cov --cov-context=test --cov-report=term tests scripts/tests > "$TEST_LOG" 2>&1
+( export PYTHONMALLOC="$PYTEST_ALLOCATOR"
+  /usr/bin/time -p -o "$LOG_DIR/mac_fast_api_test_time.log" "$VENV_PYTHON" -m pytest -n "$WORKERS" --dist "$DISTRIBUTION" --cov --cov-context=test --cov-report=term tests scripts/tests > "$TEST_LOG" 2>&1
+)
 test_status=$?
 trace_mark phase.run_test.end
 mark_status=$?
@@ -484,6 +492,7 @@ EOF
     --cov-buffered-lines "$COV_BUFFERED_LINES" --xdist-no-dup-cov "$XDIST_NO_DUP_COV" \
     --cov-sysmon "$COV_SYSMON" --xdist-fast-worker-exit "$XDIST_FAST_WORKER_EXIT" \
     --cov-bulk-combine "$COV_BULK_COMBINE" --pytest-no-double-gc "$PYTEST_NO_DOUBLE_GC" --pytest-fast-ctrl-exit "$PYTEST_FAST_CTRL_EXIT" \
+    --python-mimalloc "$PYTHON_MIMALLOC" \
     --python-jit "$PYTHON_JIT_SELECTION" \
     --trials "$ROOT_LOG_DIR/mac_fast_api_cov_trials.jsonl" --receipt "$LOG_DIR/mac_fast_api_cov_receipt.json" \
     --workers "$WORKERS" --loop "$LOOP_NUM" --exit-code "$test_status"

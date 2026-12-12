@@ -130,7 +130,9 @@ class TraceLoopTests(unittest.TestCase):
     def test_combine_and_pytest_switches_validate_forward_and_disable_native_only_on_wsl(self):
         s = self.scenario
         switches = {'cov_bulk_combine': 'CovBulkCombine', 'pytest_no_double_gc': 'PytestNoDoubleGc',
-                    'pytest_fast_ctrl_exit': 'PytestFastCtrlExit', 'pytest_parallel_rmrf': 'PytestParallelRmrf'}
+                    'pytest_fast_ctrl_exit': 'PytestFastCtrlExit', 'pytest_parallel_rmrf': 'PytestParallelRmrf',
+                    'win_fast_platform': 'WinFastPlatform', 'win_lazy_mimetypes': 'WinLazyMimetypes',
+                    'python_mimalloc': 'PythonMimalloc'}
         for name, flag in switches.items():
             self.assertEqual(self.values['fast_api', name], 'on')
             self.values['fast_api', name] = 'invalid'
@@ -145,17 +147,19 @@ class TraceLoopTests(unittest.TestCase):
                 self.values.update({('fast_api', name): selection for name in switches})
                 s._call.side_effect = self.wsl_rpc
                 s._call.reset_mock()
+                s._upload.reset_mock()
                 s.setUp()
                 s.runTest()
                 runs = self.commands('fast_api_wsl_run.ps1' if wsl == 'on' else 'fast_api_run.ps1')
                 self.assertEqual(len(runs), 5)
                 for name, flag in switches.items():
-                    if wsl == 'on' and name == 'pytest_parallel_rmrf':
-                        self.assertEqual(s.pytest_parallel_rmrf, 'off')
+                    if wsl == 'on' and name in ('pytest_parallel_rmrf', 'win_fast_platform', 'win_lazy_mimetypes'):
+                        self.assertEqual(getattr(s, name), 'off')
                         self.assertTrue(all('-' + flag not in cmd for cmd in runs))
                     else:
                         self.assertTrue(all(f'-{flag} {selection}' in cmd for cmd in runs))
                 files = {Path(call.args[0]).name for call in s._upload.call_args_list}
+                self.assertEqual('hobl_win_stdlib_lab.py' in files, wsl == 'off')
                 for patch_name in ('coverage-bulk-combine.patch', 'pytest-cov-inc-combine.patch',
                                    'pytest-no-double-gc.patch', 'pytest-fast-ctrl-exit.patch'):
                     self.assertIn(patch_name, files)
@@ -552,6 +556,28 @@ class TraceLoopTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Non-root runner required', result.stdout)
 
+    @unittest.skipUnless(shutil.which('bash'), 'bash required for portable allocator-scope test')
+    def test_wsl_mimalloc_subshell_scopes_only_pytest_and_preserves_failure(self):
+        path = Path(__file__).parents[1] / 'fast_api_resources' / 'fast_api_wsl_run.sh'
+        source = path.read_text(encoding='utf-8')
+        start = source.index('    ( export PYTHONMALLOC=')
+        block = source[start:source.index('    control phase.run_test.end', start)]
+        setup = '''
+export PYTHONMALLOC=malloc
+pytest_allocator="$CHOICE"
+test_status=0
+measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
+'''
+        for choice in ('mimalloc', 'default'):
+            with tempfile.TemporaryDirectory() as temp:
+                result = subprocess.run([shutil.which('bash'), '-c', setup + block +
+                                         '\nprintf "%s|%s" "$test_status" "$PYTHONMALLOC"'],
+                                        cwd=temp, env={**os.environ, 'CHOICE': choice},
+                                        capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, '7|malloc')
+                self.assertEqual((Path(temp) / 'allocator.txt').read_text(), choice)
+
     def test_ppm_default_on_orders_apply_after_base_and_restore_before_collection(self):
         self.assertEqual(self.ppm_default, 'on')
         s = self.scenario
@@ -675,9 +701,11 @@ class TraceLoopTests(unittest.TestCase):
             'xdist_parallel_start': 'on', 'xdist_early_exit': 'on', 'cov_buffered_lines': 'on',
             'xdist_no_dup_cov': 'on', 'cov_sysmon': 'on', 'xdist_fast_worker_exit': 'on',
             'cov_bulk_combine': 'on', 'pytest_no_double_gc': 'on', 'pytest_fast_ctrl_exit': 'on',
+            'python_mimalloc': 'on',
         }
         windows_only = {'cov_winabs': 'on', 'realpath_variant': 'exact', 'proactor_wakeup': 'iocp',
-                        'win_nt_finalpath': 'on', 'protobuf_upb': 'on', 'pytest_parallel_rmrf': 'on'}
+                        'win_nt_finalpath': 'on', 'protobuf_upb': 'on', 'pytest_parallel_rmrf': 'on',
+                        'win_fast_platform': 'on', 'win_lazy_mimetypes': 'on'}
         all_on = {**cross_platform, **windows_only}
         stock = {name: 'stock' if name == 'cov_variant' else 'off' for name in all_on}
         self.assertEqual(self.values['fast_api', 'opt_profile'], 'custom')

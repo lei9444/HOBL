@@ -25,8 +25,8 @@ re-prep is needed for an existing selected venv. See the Windows README's
 CPU-only section for the exact shared metric list and standalone CLI.
 
 `opt_profile` is a symmetric master dropdown: `custom` (default) preserves
-individual settings; `all` enables `cov_variant=combined` and all eleven shared
-switches; `windows_only` and `stock` use `cov_variant=stock` and all eleven switches
+individual settings; `all` enables `cov_variant=combined` and all twelve shared
+switches; `windows_only` and `stock` use `cov_variant=stock` and all twelve switches
 `off` on macOS. Non-`custom` presets override valid individual selections for the
 run, without changing their saved values. `hobl.log` lists the profile and every
 effective switch.
@@ -34,7 +34,8 @@ effective switch.
 To isolate Windows-only gains, select `mac_fast_api:opt_profile=windows_only`
 and `fast_api:opt_profile=windows_only`: Mac is stock, while Windows enables only
 `cov_winabs`, `realpath_variant`, `proactor_wakeup`, `win_nt_finalpath` and
-`protobuf_upb` and `pytest_parallel_rmrf`. Keep Python, worker count and loops fixed. No re-prep is needed;
+`protobuf_upb`, `pytest_parallel_rmrf`, `win_fast_platform` and `win_lazy_mimetypes`.
+Keep Python, worker count and loops fixed. No re-prep is needed;
 the host resolves existing runner arguments, with no workload/script changes.
 
 The symmetric `python_version` dropdown selects **3.13.17 (default)**,
@@ -81,7 +82,7 @@ to the missing 3.15.2 build; resolved paths are logged. Prep versions stay uncha
 Prep exports its selected `PIP_INDEX_URL` into PEP 517 build isolation, including
 the locked PyYAML 6.0.3 source build on 3.15, retaining required dependency hashes.
 
-`mac_fast_api` defaults to `cov_variant=combined` and enables the same eleven
+`mac_fast_api` defaults to `cov_variant=combined` and enables the same twelve
 cross-platform switches as Windows `fast_api`, each independently `on|off`:
 
 - `cov_numbits`
@@ -95,6 +96,18 @@ cross-platform switches as Windows `fast_api`, each independently `on|off`:
 - `cov_bulk_combine`
 - `pytest_no_double_gc`
 - `pytest_fast_ctrl_exit`
+- `python_mimalloc`
+
+`python_mimalloc` is symmetric across Windows, WSL and macOS: only timed pytest
+receives `PYTHONMALLOC=mimalloc`, inherited by workers and test subprocesses.
+Prep probes the chosen interpreter without `-I`/`-E`; Python 3.12 and unsupported
+builds log effective `off` and pytest uses `PYTHONMALLOC=default`.
+Build and overlay preparation/finalization keep their environment unchanged;
+a shell subshell scopes the pytest override. Receipts and CSV report requested
+and effective mode, plus controller/worker observed environment. CPU-only mode
+does not use this pytest control. Compare effective selections, not just defaults.
+The Windows no-WMI and lazy MIME-registry helpers are not uploaded or enabled
+on macOS.
 
 `cov_bulk_combine` reads coverage shards once and merges contexts/line bitmaps
 or arcs in memory, ingesting collocated worker data incrementally and publishing
@@ -115,7 +128,7 @@ loops and tracing fixed and change only the selected switch, for example
 Use the corresponding `fast_api:` parameters on Windows. Report the Windows-only
 settings separately: `cov_winabs`, `realpath_variant`, `proactor_wakeup` and
 `win_nt_finalpath` are not macOS options and their helpers are not uploaded.
-For a stock coverage/xdist baseline, use `cov_variant=stock` and all eleven switches
+For a stock coverage/xdist baseline, use `cov_variant=stock` and all twelve switches
 `off`; `cov_variant=stock` alone does not disable the independent switches.
 
 The runner accepts `WORKERS LOOP_NUM COV_VARIANT [TRACE_DIR TRACE_TOKEN]` and

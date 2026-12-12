@@ -104,6 +104,7 @@ VARIANTS = {"stock": ("stock", "stock"), "reuse": ("reuse", "stock"), "combined"
 TIMINGS = ("coverage_report_time_s", "coverage_bitmap_read_time_s")
 FINALPATH_SHA256 = "f5749347e8329cff1c40b9ddd99274f7c9e476c37c9820309f9be9962b62ccb5"
 JIT_SELECTION = "on" if os.environ.get("PYTHON_JIT") == "1" else "off"
+WIN_STDLIB_SHA256 = "03e15af2d3aaa0820662864e078e93a69817b8a3341ba7be96bda54131d702f3"
 
 
 def check_source(path, expected):
@@ -203,7 +204,7 @@ def prepare_proactor(git, overlay):
     shutil.copyfile(Path(__file__).with_name("hobl_proactor_lab.py"), overlay / "_hobl_proactor_lab.py")
 
 
-def prepare_startup(overlay, proactor_wakeup, win_nt_finalpath):
+def prepare_startup(overlay, proactor_wakeup, win_nt_finalpath, win_fast_platform="off", win_lazy_mimetypes="off"):
     modules = []
     if proactor_wakeup == "iocp":
         modules.append(("_hobl_proactor_lab", "IOCP"))
@@ -216,14 +217,40 @@ def prepare_startup(overlay, proactor_wakeup, win_nt_finalpath):
         if not compileall.compile_file(target, quiet=1, force=True):
             raise RuntimeError(f"Cannot precompile NT final-path helper: {target}")
         modules.append(("_hobl_finalpath_lab", "NT final-path"))
+    stdlib = win_fast_platform == "on" or win_lazy_mimetypes == "on"
+    if stdlib:
+        source = Path(__file__).with_name("hobl_win_stdlib_lab.py")
+        check_source(source, WIN_STDLIB_SHA256)
+        shutil.copyfile(source, overlay / "_hobl_win_stdlib_lab.py")
+        modules.insert(0, ("_hobl_win_stdlib_lab", "Windows stdlib"))
     if not modules:
         return
     # site normally prints and suppresses Exception; turn activation failures into a fatal startup error.
     startup = "".join(
-        f"try:\n    import {module}\n    {module}.activate()\n"
+        f"try:\n    import {module}\n    {module}.activate("
+        + (f"win_fast_platform={win_fast_platform == 'on'}, win_lazy_mimetypes={win_lazy_mimetypes == 'on'}" if module == "_hobl_win_stdlib_lab" else "")
+        + ")\n"
         f"except Exception as error:\n    raise SystemExit(' ERROR - {label} startup activation: ' + str(error)) from error\n"
         for module, label in modules)
     (overlay / "sitecustomize.py").write_text(startup, encoding="utf-8")
+
+
+def select_mimalloc(requested):
+    if requested == "off":
+        return "off"
+    if sys.version_info < (3, 13):
+        print("python_mimalloc=on unavailable before Python 3.13; effective=off")
+        return "off"
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("PYTHON")}
+    env["PYTHONMALLOC"] = "mimalloc"
+    # -I/-E ignore PYTHONMALLOC and would make an unsupported allocator look supported.
+    probe = subprocess.run([sys.executable, "-s", "-P", "-B", "-c", "pass"],
+                           env=env, capture_output=True, text=True, errors="replace", timeout=30)
+    if probe.returncode:
+        print(f"python_mimalloc=on probe failed ({probe.returncode}); effective=off: {probe.stderr.strip()}")
+        return "off"
+    print("python_mimalloc=on verified; effective=on")
+    return "on"
 
 
 def check_finalpath_loaded(overlay):
@@ -251,7 +278,8 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
             cov_sqlite_keepopen="off", xdist_parallel_start="off", xdist_early_exit="off", cov_buffered_lines="off",
             xdist_no_dup_cov="off", win_nt_finalpath="off", protobuf_upb="off", protobuf_cache=None, protobuf_index_url=None,
             cov_sysmon="off", xdist_fast_worker_exit="off", python_jit=JIT_SELECTION,
-            cov_bulk_combine="off", pytest_no_double_gc="off", pytest_fast_ctrl_exit="off", pytest_parallel_rmrf="off"):
+            cov_bulk_combine="off", pytest_no_double_gc="off", pytest_fast_ctrl_exit="off", pytest_parallel_rmrf="off",
+            win_fast_platform="off", win_lazy_mimetypes="off", python_mimalloc="off"):
     if overlay.name not in VARIANTS:
         raise ValueError(f"Unknown coverage lab variant: {overlay.name}")
     if (cov_winabs not in ("off", "on") or realpath_variant not in ("off", "stock", "exact")
@@ -261,7 +289,8 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
             or xdist_no_dup_cov not in ("off", "on") or win_nt_finalpath not in ("off", "on")
             or protobuf_upb not in ("off", "on") or cov_sysmon not in ("off", "on")
             or xdist_fast_worker_exit not in ("off", "on") or python_jit not in ("off", "on")
-            or any(value not in ("off", "on") for value in (cov_bulk_combine, pytest_no_double_gc, pytest_fast_ctrl_exit, pytest_parallel_rmrf))):
+            or any(value not in ("off", "on") for value in (cov_bulk_combine, pytest_no_double_gc, pytest_fast_ctrl_exit, pytest_parallel_rmrf,
+                                                            win_fast_platform, win_lazy_mimetypes, python_mimalloc))):
         raise ValueError("Invalid Windows path optimization selection")
     if (cov_winabs != "off" or realpath_variant != "off" or proactor_wakeup != "off" or win_nt_finalpath != "off") and sys.platform != "win32":
         raise ValueError("Path optimizations require Windows")
@@ -269,6 +298,9 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
         load_helper("hobl_protobuf_upb").check_runtime()
     if pytest_parallel_rmrf == "on" and sys.platform != "win32":
         raise ValueError("Parallel pytest removal requires native Windows")
+    if "on" in (win_fast_platform, win_lazy_mimetypes) and sys.platform != "win32":
+        raise ValueError("Windows stdlib overlays require native Windows")
+    effective_mimalloc = select_mimalloc(python_mimalloc)
     pytest_settings = dict(pytest_no_double_gc=pytest_no_double_gc, pytest_fast_ctrl_exit=pytest_fast_ctrl_exit,
                            pytest_parallel_rmrf=pytest_parallel_rmrf)
     report, reader = VARIANTS[overlay.name]
@@ -374,7 +406,7 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
         prepare_realpath(git, overlay, realpath_variant)
     if proactor_wakeup == "iocp":
         prepare_proactor(git, overlay)
-    prepare_startup(overlay, proactor_wakeup, win_nt_finalpath)
+    prepare_startup(overlay, proactor_wakeup, win_nt_finalpath, win_fast_platform, win_lazy_mimetypes)
     if protobuf_upb == "on":
         load_helper("hobl_protobuf_upb").prepare(overlay, protobuf_cache, protobuf_index_url)
         shutil.copyfile(Path(__file__).with_name("hobl_protobuf_upb.py"), overlay / "hobl_protobuf_upb.py")
@@ -385,13 +417,20 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
          "cov_buffered_lines": cov_buffered_lines, "xdist_no_dup_cov": xdist_no_dup_cov,
          "win_nt_finalpath": win_nt_finalpath, "protobuf_upb": protobuf_upb,
          "cov_sysmon": cov_sysmon, "xdist_fast_worker_exit": xdist_fast_worker_exit,
-         "python_jit": python_jit, "cov_bulk_combine": cov_bulk_combine, **pytest_settings}), encoding="utf-8")
+         "python_jit": python_jit, "cov_bulk_combine": cov_bulk_combine, **pytest_settings,
+         "win_fast_platform": win_fast_platform, "win_lazy_mimetypes": win_lazy_mimetypes,
+         "python_mimalloc": python_mimalloc, "python_mimalloc_effective": effective_mimalloc}), encoding="utf-8")
+    if "on" in (win_fast_platform, win_lazy_mimetypes, python_mimalloc):
+        (overlay / "runtime_receipts").mkdir()
     shutil.copyfile(__file__, overlay / Path(__file__).name)
     (overlay / "source.txt").write_text(str(Path.cwd().resolve()), encoding="utf-8")
     for package in ("coverage", "pytest_cov", "xdist", "_pytest", "pytest"):
         path = overlay / package
         if path.is_dir() and not compileall.compile_dir(path, quiet=1, force=True):
             raise RuntimeError(f"Cannot precompile the verified overlay package: {path}")
+    if (overlay / "_hobl_win_stdlib_lab.py").exists():
+        if not compileall.compile_file(overlay / "_hobl_win_stdlib_lab.py", quiet=1, force=True):
+            raise RuntimeError("Cannot precompile Windows stdlib helper")
     print(f"Prepared {overlay.name} in {overlay} from {pytest_cov} and {coverage}")
 
 
@@ -399,8 +438,14 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
              cov_sqlite_keepopen="off", xdist_parallel_start="off", xdist_early_exit="off", cov_buffered_lines="off",
              xdist_no_dup_cov="off", win_nt_finalpath="off", protobuf_upb="off", cov_sysmon="off", xdist_fast_worker_exit="off",
              python_jit=JIT_SELECTION, cov_bulk_combine="off", pytest_no_double_gc="off",
-             pytest_fast_ctrl_exit="off", pytest_parallel_rmrf="off"):
+             pytest_fast_ctrl_exit="off", pytest_parallel_rmrf="off",
+             win_fast_platform="off", win_lazy_mimetypes="off", python_mimalloc="off", python_mimalloc_effective=None):
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
+    effective_mimalloc = settings.get("python_mimalloc_effective")
+    if python_mimalloc_effective is not None and python_mimalloc_effective != effective_mimalloc:
+        raise ValueError("Effective mimalloc selection changed")
+    if effective_mimalloc not in ("off", "on") or (effective_mimalloc == "on" and (python_mimalloc != "on" or sys.version_info < (3, 13))):
+        raise ValueError("Invalid effective mimalloc selection")
     if settings != {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup,
                     "cov_numbits": cov_numbits, "cov_sqlite_keepopen": cov_sqlite_keepopen,
                     "xdist_parallel_start": xdist_parallel_start, "xdist_early_exit": xdist_early_exit,
@@ -409,7 +454,9 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
                     "cov_sysmon": cov_sysmon, "xdist_fast_worker_exit": xdist_fast_worker_exit,
                     "python_jit": python_jit, "cov_bulk_combine": cov_bulk_combine,
                     "pytest_no_double_gc": pytest_no_double_gc, "pytest_fast_ctrl_exit": pytest_fast_ctrl_exit,
-                    "pytest_parallel_rmrf": pytest_parallel_rmrf}:
+                    "pytest_parallel_rmrf": pytest_parallel_rmrf,
+                    "win_fast_platform": win_fast_platform, "win_lazy_mimetypes": win_lazy_mimetypes,
+                    "python_mimalloc": python_mimalloc, "python_mimalloc_effective": effective_mimalloc}:
         raise ValueError("Overlay path settings do not match requested variants")
     report, reader = VARIANTS[overlay.name]
     engine = overlay / "pytest_cov" / "engine.py"
@@ -456,6 +503,14 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
                 xdist_no_dup_cov=xdist_no_dup_cov, win_nt_finalpath=win_nt_finalpath, protobuf_upb=protobuf_upb)
     result.update(pytest_no_double_gc=pytest_no_double_gc, pytest_fast_ctrl_exit=pytest_fast_ctrl_exit,
                   pytest_parallel_rmrf=pytest_parallel_rmrf)
+    result.update(win_fast_platform=win_fast_platform, win_lazy_mimetypes=win_lazy_mimetypes,
+                  python_mimalloc=python_mimalloc, python_mimalloc_effective=effective_mimalloc,
+                  pythonmalloc_observed="mimalloc" if effective_mimalloc == "on" else "default")
+    helper = overlay / "_hobl_win_stdlib_lab.py"
+    if "on" in (win_fast_platform, win_lazy_mimetypes):
+        result.update(win_stdlib_path=str(helper), win_stdlib_sha256=check_source(helper, WIN_STDLIB_SHA256))
+    elif helper.exists():
+        raise ValueError("Disabled Windows stdlib overlay must not contain a startup helper")
     for package, needed in (("_pytest", "on" in (pytest_no_double_gc, pytest_parallel_rmrf)), ("pytest", pytest_fast_ctrl_exit == "on")):
         if (overlay / package).exists() != needed:
             raise ValueError(f"Unexpected pytest package staging: {package}")
@@ -534,6 +589,27 @@ def pytest_sessionstart(session):
     enabled = bool(jit is not None and jit.is_enabled())
     if enabled != (settings["python_jit"] == "on") or (enabled and not jit.is_available()):
         raise RuntimeError("Python JIT runtime does not match the requested selection")
+    allocator = os.environ.get("PYTHONMALLOC") or "default"
+    expected_allocator = "mimalloc" if settings["python_mimalloc_effective"] == "on" else "default"
+    if allocator != expected_allocator or (sys.flags.ignore_environment and allocator == "mimalloc"):
+        raise RuntimeError("Actual pytest allocator environment does not match the prepared mimalloc selection")
+    if "on" in (settings["win_fast_platform"], settings["win_lazy_mimetypes"]):
+        helper = sys.modules.get("_hobl_win_stdlib_lab")
+        expected = overlay / "_hobl_win_stdlib_lab.py"
+        if helper is None or Path(helper.__file__).resolve() != expected:
+            raise RuntimeError("Windows stdlib startup hook did not activate")
+        check_source(expected, WIN_STDLIB_SHA256)
+        helper.verify(settings["win_fast_platform"] == "on", settings["win_lazy_mimetypes"] == "on")
+    if (overlay / "runtime_receipts").exists():
+        worker = getattr(session.config, "workerinput", None)
+        role = worker["workerid"] if worker else "controller"
+        if role != "controller" and (not role.startswith("gw") or not role[2:].isdigit()):
+            raise RuntimeError("Unexpected pytest worker identity")
+        receipt = dict(win_fast_platform=settings["win_fast_platform"], win_lazy_mimetypes=settings["win_lazy_mimetypes"],
+                       python_mimalloc=settings["python_mimalloc"], python_mimalloc_effective=settings["python_mimalloc_effective"],
+                       pythonmalloc_observed=allocator, pythonmalloc_environment=os.environ.get("PYTHONMALLOC"),
+                       workers=worker.get("workercount", 0) if worker else (getattr(session.config.option, "numprocesses", 0) or 0))
+        (overlay / "runtime_receipts" / f"{role}.json").write_text(json.dumps(receipt), encoding="utf-8")
     if settings["protobuf_upb"] == "on":
         load_helper("hobl_protobuf_upb").verify_loaded(overlay)
     elif (overlay / "google").exists():
@@ -649,17 +725,40 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
              proactor_wakeup="off", cov_numbits="off", cov_sqlite_keepopen="off", xdist_parallel_start="off", xdist_early_exit="off",
              cov_buffered_lines="off", xdist_no_dup_cov="off", win_nt_finalpath="off", protobuf_upb="off",
              cov_sysmon="off", xdist_fast_worker_exit="off", python_jit=JIT_SELECTION,
-             cov_bulk_combine="off", pytest_no_double_gc="off", pytest_fast_ctrl_exit="off", pytest_parallel_rmrf="off"):
+             cov_bulk_combine="off", pytest_no_double_gc="off", pytest_fast_ctrl_exit="off", pytest_parallel_rmrf="off",
+             win_fast_platform="off", win_lazy_mimetypes="off", python_mimalloc="off"):
     expected = identity(overlay, cov_winabs, realpath_variant, proactor_wakeup, cov_numbits, cov_sqlite_keepopen,
                         xdist_parallel_start, xdist_early_exit, cov_buffered_lines, xdist_no_dup_cov, win_nt_finalpath, protobuf_upb,
                         cov_sysmon, xdist_fast_worker_exit, python_jit,
-                        cov_bulk_combine, pytest_no_double_gc, pytest_fast_ctrl_exit, pytest_parallel_rmrf)
+                        cov_bulk_combine, pytest_no_double_gc, pytest_fast_ctrl_exit, pytest_parallel_rmrf,
+                        win_fast_platform, win_lazy_mimetypes, python_mimalloc)
     path = overlay / "loaded.json"
     if not path.is_file():
         raise ValueError("The pytest controller did not attest the requested coverage variant; see the test log")
     receipt = json.loads(path.read_text(encoding="utf-8"))
     if any(receipt.get(key) != value for key, value in expected.items()):
         raise ValueError("Controller coverage identity does not match the requested overlay")
+    if "on" in (win_fast_platform, win_lazy_mimetypes, python_mimalloc):
+        try:
+            runtime = json.loads((overlay / "runtime_receipts" / "controller.json").read_text(encoding="utf-8"))
+            count = runtime["workers"]
+            if not isinstance(count, int) or count < 0:
+                raise ValueError("Invalid attested worker count")
+            records = {"controller": runtime}
+            records.update({path.stem: json.loads(path.read_text(encoding="utf-8")) for path in
+                            (overlay / "runtime_receipts").glob("gw*.json")})
+            if len(records) - 1 < count:
+                raise ValueError("Missing worker runtime receipts")
+            for record in records.values():
+                if any(record.get(key) != expected[key] for key in ("win_fast_platform", "win_lazy_mimetypes",
+                       "python_mimalloc", "python_mimalloc_effective", "pythonmalloc_observed")):
+                    raise ValueError("Worker stdlib/allocator receipt mismatch")
+            receipt.update(runtime_workers=len(records) - 1, pythonmalloc_environment=runtime["pythonmalloc_environment"],
+                           pythonmalloc_processes={role: record["pythonmalloc_environment"] for role, record in records.items()})
+        except (OSError, ValueError, KeyError) as error:
+            if exit_code == 0:
+                raise
+            receipt["runtime_verify_error"] = str(error)
     if realpath_variant != "off":
         try:
             realpath = load_helper("hobl_realpath_lab")
@@ -701,8 +800,9 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
         stream.write(encoded + "\n")
     rows = [row for row in rows if row[0] not in TIMINGS]
     rows.extend([key, "" if receipt[key] is None else format(receipt[key], ".9f")] for key in TIMINGS)
-    rows = [row for row in rows if row[0] not in ("python_jit", "python_jit_enabled")]
-    rows.extend([key, str(receipt[key]).lower()] for key in ("python_jit", "python_jit_enabled"))
+    runtime_keys = ("python_jit", "python_jit_enabled", "python_mimalloc", "python_mimalloc_effective", "pythonmalloc_observed")
+    rows = [row for row in rows if row[0] not in runtime_keys]
+    rows.extend([key, str(receipt[key]).lower()] for key in runtime_keys)
     with metrics.open("w", encoding="utf-8", newline="") as stream:
         csv.writer(stream, lineterminator="\n").writerows(rows)
     print(f"Coverage trial: {encoded}")
@@ -742,6 +842,9 @@ if __name__ == "__main__":
         command.add_argument("--pytest-no-double-gc", choices=("off", "on"), default="off")
         command.add_argument("--pytest-fast-ctrl-exit", choices=("off", "on"), default="off")
         command.add_argument("--pytest-parallel-rmrf", choices=("off", "on"), default="off")
+        command.add_argument("--win-fast-platform", choices=("off", "on"), default="off")
+        command.add_argument("--win-lazy-mimetypes", choices=("off", "on"), default="off")
+        command.add_argument("--python-mimalloc", choices=("off", "on"), default="off")
     args = parser.parse_args()
     try:
         if args.action == "prepare":
@@ -749,13 +852,15 @@ if __name__ == "__main__":
                     args.cov_sqlite_keepopen, args.xdist_parallel_start, args.xdist_early_exit, args.cov_buffered_lines,
                     args.xdist_no_dup_cov, args.win_nt_finalpath, args.protobuf_upb, args.protobuf_cache, args.protobuf_index_url,
                     args.cov_sysmon, args.xdist_fast_worker_exit, args.python_jit,
-                    args.cov_bulk_combine, args.pytest_no_double_gc, args.pytest_fast_ctrl_exit, args.pytest_parallel_rmrf)
+                    args.cov_bulk_combine, args.pytest_no_double_gc, args.pytest_fast_ctrl_exit, args.pytest_parallel_rmrf,
+                    args.win_fast_platform, args.win_lazy_mimetypes, args.python_mimalloc)
         else:
             finalize(args.overlay.resolve(), args.metrics, args.trials, args.receipt,
                      args.workers, args.loop, args.exit_code, args.cov_winabs, args.realpath_variant, args.proactor_wakeup,
                      args.cov_numbits, args.cov_sqlite_keepopen, args.xdist_parallel_start, args.xdist_early_exit,
                      args.cov_buffered_lines, args.xdist_no_dup_cov, args.win_nt_finalpath, args.protobuf_upb,
                      args.cov_sysmon, args.xdist_fast_worker_exit, args.python_jit,
-                     args.cov_bulk_combine, args.pytest_no_double_gc, args.pytest_fast_ctrl_exit, args.pytest_parallel_rmrf)
+                     args.cov_bulk_combine, args.pytest_no_double_gc, args.pytest_fast_ctrl_exit, args.pytest_parallel_rmrf,
+                     args.win_fast_platform, args.win_lazy_mimetypes, args.python_mimalloc)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f" ERROR - Coverage variant: {error}")

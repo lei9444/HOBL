@@ -21,6 +21,7 @@ param(
     [ValidateSet('off', 'on')][string]$CovBulkCombine = 'on',
     [ValidateSet('off', 'on')][string]$PytestNoDoubleGc = 'on',
     [ValidateSet('off', 'on')][string]$PytestFastCtrlExit = 'on',
+    [ValidateSet('off', 'on')][string]$PythonMimalloc = 'on',
     [string]$TraceConfig = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -60,7 +61,7 @@ $arguments = @('-d', $context.Distro, '-u', $context.User, '--exec', 'bash', "$(
     '--cov-buffered-lines', $CovBufferedLines, '--xdist-no-dup-cov', $XdistNoDupCov,
     '--cov-sysmon', $CovSysmon, '--xdist-fast-worker-exit', $XdistFastWorkerExit,
     '--cov-bulk-combine', $CovBulkCombine, '--pytest-no-double-gc', $PytestNoDoubleGc,
-    '--pytest-fast-ctrl-exit', $PytestFastCtrlExit)
+    '--pytest-fast-ctrl-exit', $PytestFastCtrlExit, '--python-mimalloc', $PythonMimalloc)
 $state = @{ Started = $false; Stopped = $false; ExitCode = 1 }
 $callback = {
     param($line, $process)

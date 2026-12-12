@@ -31,7 +31,10 @@ param(
     [ValidateSet('off', 'on')][string]$CovBulkCombine = "on",
     [ValidateSet('off', 'on')][string]$PytestNoDoubleGc = "on",
     [ValidateSet('off', 'on')][string]$PytestFastCtrlExit = "on",
-    [ValidateSet('off', 'on')][string]$PytestParallelRmrf = "on"
+    [ValidateSet('off', 'on')][string]$PytestParallelRmrf = "on",
+    [ValidateSet('off', 'on')][string]$WinFastPlatform = "on",
+    [ValidateSet('off', 'on')][string]$WinLazyMimetypes = "on",
+    [ValidateSet('off', 'on')][string]$PythonMimalloc = "on"
 )
 if ($PythonJit -eq 'on' -and ($PythonVersion -notin '3.14.10', '3.15.2' -or $PythonDllClang -eq 'on')) {
     throw " ERROR - python_jit=on requires Python 3.14.10/3.15.2 without python_dll_clang."
@@ -644,9 +647,14 @@ try {
         --cov-sysmon $CovSysmon.ToLowerInvariant() --xdist-fast-worker-exit $XdistFastWorkerExit.ToLowerInvariant() `
         --cov-bulk-combine $CovBulkCombine.ToLowerInvariant() --pytest-no-double-gc $PytestNoDoubleGc.ToLowerInvariant() `
         --pytest-fast-ctrl-exit $PytestFastCtrlExit.ToLowerInvariant() --pytest-parallel-rmrf $PytestParallelRmrf.ToLowerInvariant() `
+        --win-fast-platform $WinFastPlatform.ToLowerInvariant() --win-lazy-mimetypes $WinLazyMimetypes.ToLowerInvariant() `
+        --python-mimalloc $PythonMimalloc.ToLowerInvariant() `
         --python-jit $PythonJit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb --protobuf-cache $protobufCache --protobuf-index-url $env:PIP_INDEX_URL 2>&1 | log
     if ($LASTEXITCODE -ne 0) { throw " ERROR - Could not prepare coverage variant '$CovVariant'; refusing to run." }
+    $effectiveMimalloc = (Get-Content -LiteralPath (Join-Path $overlay 'settings.json') -Raw -ErrorAction Stop | ConvertFrom-Json).python_mimalloc_effective
+    if ($effectiveMimalloc -notin 'on', 'off') { throw " ERROR - Invalid prepared mimalloc selection." }
+    "python_mimalloc=$PythonMimalloc effective=$effectiveMimalloc (pytest only)" | log
     Remove-HoblPytestTemps $workload.Checkout
     "Building FastAPI..." | log
     Write-RunPhaseMarker "phase.run_prep.end"
@@ -681,10 +689,14 @@ try {
         "Test output: $testLog" | log
         # pytest-cov needs --dist no to record per-test contexts when there are no workers.
         $distribution = if ($Workers -match '^0+$') { "no" } else { "loadgroup" }
-        $testTime = (Measure-Command {
-            & $venvPython -m pytest -n $Workers --dist $distribution --cov --cov-context=test --cov-report=term tests "scripts\tests" *> $testLog
-        }).TotalSeconds
-        $testExitCode = $LASTEXITCODE
+        $savedPythonMalloc = [Environment]::GetEnvironmentVariable('PYTHONMALLOC', 'Process')
+        try {
+            $env:PYTHONMALLOC = if ($effectiveMimalloc -eq 'on') { 'mimalloc' } else { 'default' }
+            $testTime = (Measure-Command {
+                & $venvPython -m pytest -n $Workers --dist $distribution --cov --cov-context=test --cov-report=term tests "scripts\tests" *> $testLog
+            }).TotalSeconds
+            $testExitCode = $LASTEXITCODE
+        } finally { [Environment]::SetEnvironmentVariable('PYTHONMALLOC', $savedPythonMalloc, 'Process') }
         Write-RunPhaseMarker "phase.run_test.end"
     } finally {
         if ($selectedTrace) { Invoke-HoblTrace -Config $selectedTrace -Action Stop }
@@ -734,6 +746,8 @@ test_time,$testTime
         --cov-sysmon $CovSysmon.ToLowerInvariant() --xdist-fast-worker-exit $XdistFastWorkerExit.ToLowerInvariant() `
         --cov-bulk-combine $CovBulkCombine.ToLowerInvariant() --pytest-no-double-gc $PytestNoDoubleGc.ToLowerInvariant() `
         --pytest-fast-ctrl-exit $PytestFastCtrlExit.ToLowerInvariant() --pytest-parallel-rmrf $PytestParallelRmrf.ToLowerInvariant() `
+        --win-fast-platform $WinFastPlatform.ToLowerInvariant() --win-lazy-mimetypes $WinLazyMimetypes.ToLowerInvariant() `
+        --python-mimalloc $PythonMimalloc.ToLowerInvariant() `
         --python-jit $PythonJit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb `
         --trials (Join-Path $latestLogDir "fast_api_cov_trials.jsonl") `
