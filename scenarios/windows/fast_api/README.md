@@ -119,6 +119,52 @@ work running. Setup failures also attempt shutdown. This is a separate Linux
 workload comparison, not a claim that native Windows or FastAPI became faster;
 keep workers/loops fixed and distinguish cold preparation from repeated runs.
 
+## Optional temporary Defender path/process exclusions
+
+`fast_api:defender_exclude=on` temporarily adds native Windows FastAPI path and
+exact executable-path exclusions. Default is **off**, independent of
+`opt_profile`; it cannot be combined with `wsl=on`. With a resolved
+`workload_drive`, the sole directory target is
+`<drive>\hobl_workloads\fast_api`. Without one, targets are `<dut_drive>\fastapi`
+and `<dut_drive>\hobl_bin\fast_api_resources`. Broad directories and reparse-point
+workload paths are refused. `ExclusionProcess` also includes the selected venv's
+`Scripts\python.exe` and `Scripts\uv.exe`, plus its base `python.exe` discovered
+from `pyvenv.cfg`'s `home` when present. On a workload drive, that base must match
+`<drive>\hobl_workloads\fast_api\python-<selected-version>[-arm]\python.exe`.
+All executables must exist; no bare process names, wildcards, or `git.exe`
+entries are added. Global realtime protection stays enabled; no
+Tamper Protection, policy or service settings are changed.
+
+Use only on a trusted, dedicated benchmark DUT: these directories and files
+accessed by the excluded executables can be outside Defender scanning.
+Process exclusions apply even outside the workload directories, and a shared
+base Python path can affect other workloads while active. Sufficient permissions
+and policy approval are required. A denied change or failed readback fails the run and attempts rollback;
+the helper does not bypass GPO or Tamper Protection. For comparison:
+
+```text
+fast_api:defender_exclude=on
+```
+
+Apply occurs after prep/base setup/PPM, before any Build/Test or selected-loop
+WPR recording. Teardown and kill restore after selected-trace cleanup, before
+PPM/base teardown; setup failures also roll back. Existing exclusions are
+preserved using case-insensitive normalized path comparison. The durable
+`<dut_exec_path>\defender_exclude_state\saved_state.json` journals `added_paths`
+and `added_processes`: only entries absent before this helper's additions,
+published before making changes. Both preference arrays are read back.
+Repeated Apply preserves that journal. Restore removes only these owned entries, verifies their
+absence, then deletes the journal; failed recovery keeps it for a retry.
+
+Even an `off` run performs one read-only pending-file check before prep. With no
+state it neither uploads the helper nor queries/changes Defender preferences.
+After an interrupted run, `off` restores surviving owned exclusions before
+continuing (including when switching to WSL). Do not delete recovery state;
+manual recovery is the uploaded `fast_api_defender.ps1 -Action Restore`.
+Avoid concurrent manual edits to the same path/process exclusions while a run owns them.
+Status is logged in `hobl.log`. All local tests mock Defender preference commands;
+no live policy change or performance gain is claimed. No prep-version bump.
+
 ## Temporary AC PPM tuning
 
 Windows FastAPI now defaults to `fast_api:ppm_tune=on`, independently of

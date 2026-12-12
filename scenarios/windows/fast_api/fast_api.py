@@ -31,6 +31,7 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'python_jit', 'off', desc="Require an enabled JIT in Python 3.14.10/3.15.2; independent of optimization presets.", valOptions=['off', 'on'])
     Params.setDefault(module, 'wsl', 'off', desc="Run inside a WSL2 distro's native Linux filesystem; independent of optimization presets.", valOptions=['off', 'on'])
     Params.setDefault(module, 'wsl_distro', '', desc="Optional installed WSL2 distro name; empty uses the DUT default.")
+    Params.setDefault(module, 'defender_exclude', 'off', desc="Temporarily exclude native FastAPI paths and exact Python/uv executable paths from Defender; restore helper-owned entries after the run.", valOptions=['off', 'on'])
     Params.setDefault(module, 'opt_profile', 'custom', desc="Optimization preset; custom preserves individual switches, other presets override them.", valOptions=['custom', 'all', 'windows_only', 'stock'])
     Params.setDefault(module, 'workload_drive', '', desc="Optional DUT drive letter (e.g. E:) or 'devdrive' to require the DUT's only fixed, lettered Windows Dev Drive.")
     Params.setDefault(module, 'trace_loop', '0', desc="Capture combined ETL profiles only during this 1-based loop's Build/Test; 0 keeps whole-scenario tracing.")
@@ -59,9 +60,21 @@ class FastApi(core.app_scenario.Scenario):
 
     def setUp(self):
         self.wsl_used = False
+        self._defender_pending = False
+        self._defender_uploaded = False
         try:
             self._set_up()
         except Exception:
+            if getattr(self, 'defender_exclude', 'off') == 'on' or self._defender_pending:
+                try:
+                    self._restore_defender()
+                except Exception:
+                    logging.exception(" ERROR - FastAPI Defender setup rollback failed; recovery state retained on DUT.")
+                if getattr(self, '_ppm', None) is not None and self._ppm.pending:
+                    try:
+                        self._ppm.restore()
+                    except Exception:
+                        logging.exception(" ERROR - FastAPI PPM setup rollback failed; recovery state retained on DUT.")
             self._shutdown_wsl()
             raise
 
@@ -74,6 +87,11 @@ class FastApi(core.app_scenario.Scenario):
             raise ValueError(f"{self.module}:wsl must be 'off' or 'on'.")
         if self.wsl == 'on' and self.wsl_distro and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', self.wsl_distro):
             raise ValueError(f"{self.module}:wsl_distro must be a simple installed distro name (1-64 letters, digits, '.', '_' or '-').")
+        self.defender_exclude = Params.get(self.module, 'defender_exclude')
+        if self.defender_exclude not in ('off', 'on'):
+            raise ValueError(f"{self.module}:defender_exclude must be 'off' or 'on'.")
+        if self.wsl == 'on' and self.defender_exclude == 'on':
+            raise ValueError(f"{self.module}:defender_exclude=on cannot be combined with wsl=on (Linux ext4 workload).")
         self.platform = Params.get('global', 'platform')
         self.loops = Params.get(self.module, 'loops')
         self.workers = Params.get(self.module, 'workers')
@@ -178,7 +196,7 @@ class FastApi(core.app_scenario.Scenario):
             for name in windows_only:
                 setattr(self, name, 'off')
         logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,
-                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'python_dll_clang', 'cpu_only', 'ppm_tune', 'python_jit', 'wsl')))
+                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'python_dll_clang', 'cpu_only', 'ppm_tune', 'python_jit', 'wsl', 'defender_exclude')))
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -194,6 +212,9 @@ class FastApi(core.app_scenario.Scenario):
 
         self.target = f"{self.dut_exec_path}\\{self.resources}"
         source = os.path.join("scenarios", "windows", self.module, self.resources)
+        if drive and drive.lower() != 'devdrive' and not re.fullmatch(r'[A-Za-z]:', drive):
+            raise ValueError(f"{self.module}:workload_drive must be 'devdrive' or a DUT drive letter such as 'E:'.")
+        self._recover_defender()
         if self.wsl == 'on':
             self._prepare_wsl(source)
             self._set_up_measurement(ppm_settings, global_ppm)
@@ -216,11 +237,9 @@ class FastApi(core.app_scenario.Scenario):
                     raise RuntimeError(f"{self.module}:workload_drive=devdrive requires exactly one fixed, lettered "
                                        f"Windows Dev Drive on the DUT; found {letters}. No drive was selected.")
                 identity = found[0]
-            elif re.fullmatch(r'[A-Za-z]:', drive):
+            else:
                 mount = self._call(["mountvol.exe", f"{drive.upper()}\\ /L"]).strip()
                 identity = f"{drive} {mount}"
-            else:
-                raise ValueError(f"{self.module}:workload_drive must be 'devdrive' or a DUT drive letter such as 'E:'.")
             match = re.fullmatch(r'([a-z]:) \\\\\?\\Volume\{([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\}\\', identity, re.I | re.ASCII)
             if not match:
                 raise RuntimeError(f"Cannot identify the FastAPI workload volume for {drive}: {identity!r}")
@@ -234,6 +253,7 @@ class FastApi(core.app_scenario.Scenario):
             volume_receipt = fr"{drive}\hobl_workloads\fast_api\{venv_name}\{receipt_name}"
             prep_arg = f" -PrepReceipt {receipt_name}"
 
+        self._defender_drive = drive
         logging.info("FastAPI prep marker: %s%s", self.module, prep_suffix)
         needs_prep = self.checkPrepStatus([self.module + prep_suffix])
         if volume_receipt and not needs_prep and self.prep_status_enable:
@@ -285,6 +305,45 @@ class FastApi(core.app_scenario.Scenario):
                 except Exception:
                     logging.exception("fast_api: PPM setup rollback failed; original settings remain saved for recovery.")
                 raise
+
+        if self.defender_exclude == 'on':
+            self._upload_defender()
+            # Journal creation or a partial Add can precede an RPC failure.
+            self._defender_pending = True
+            output = self._call(['powershell.exe', self._defender_command('Apply') +
+                                 f' -PythonVersion {self.python_version}' +
+                                 (f' -WorkloadDrive {self._defender_drive}' if self._defender_drive else '')])
+            logging.info("fast_api: Defender path/process exclusions verified: %s", output.strip())
+
+    def _defender_command(self, action):
+        script = ntpath.join(self.dut_exec_path, 'fast_api_defender.ps1')
+        return f'-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{script}" -Action {action}'
+
+    def _upload_defender(self):
+        if not self._defender_uploaded:
+            self._upload(os.path.join('scenarios', 'windows', self.module, self.resources, 'fast_api_defender.ps1'),
+                         self.dut_exec_path, check_modified=False)
+            self._defender_uploaded = True
+
+    def _recover_defender(self):
+        state = ntpath.join(self.dut_exec_path, 'defender_exclude_state', 'saved_state.json').replace("'", "''")
+        probe = (f"$ErrorActionPreference='Stop'; if (Test-Path -LiteralPath '{state}') "
+                 "{ Write-Output 'pending' }")
+        encoded = base64.b64encode(probe.encode('utf-16-le')).decode('ascii')
+        result = self._call(['powershell.exe', f'-NoProfile -NonInteractive -EncodedCommand {encoded}']).strip()
+        if result not in ('', 'pending'):
+            raise RuntimeError(f"Unexpected FastAPI Defender recovery check response: {result!r}")
+        if result:
+            logging.info("fast_api: recovering interrupted Defender path/process exclusions before preparation")
+            self._upload_defender()
+            self._defender_pending = True
+            self._restore_defender()
+
+    def _restore_defender(self):
+        if getattr(self, '_defender_pending', False):
+            output = self._call(['powershell.exe', self._defender_command('Restore')])
+            self._defender_pending = False
+            logging.info("fast_api: Defender helper-owned exclusions restored: %s", output.strip())
 
     def _prepare_wsl(self, source):
         suffix = self.prep_version + '_wsl'
@@ -416,8 +475,11 @@ class FastApi(core.app_scenario.Scenario):
             try:
                 self._cleanup_selected_trace()
             finally:
-                if getattr(self, '_ppm', None) is not None:
-                    self._ppm.restore()
+                try:
+                    self._restore_defender()
+                finally:
+                    if getattr(self, '_ppm', None) is not None:
+                        self._ppm.restore()
         finally:
             try:
                 self._shutdown_wsl()
@@ -436,6 +498,9 @@ class FastApi(core.app_scenario.Scenario):
             except:
                 pass
         finally:
-            if getattr(self, '_ppm', None) is not None:
-                self._ppm.restore()
+            try:
+                self._restore_defender()
+            finally:
+                if getattr(self, '_ppm', None) is not None:
+                    self._ppm.restore()
 

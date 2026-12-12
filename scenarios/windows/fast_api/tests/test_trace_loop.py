@@ -80,6 +80,212 @@ class TraceLoopTests(unittest.TestCase):
     def commands(self, text):
         return [call.args[0][1] for call in self.scenario._call.call_args_list if text in call.args[0][1]]
 
+    def test_defender_off_checks_only_recovery_file_without_upload_or_preference_calls(self):
+        s = self.scenario
+        self.assertEqual(self.values['fast_api', 'defender_exclude'], 'off')
+        s.setUp()
+        s.runTest()
+        s.tearDown()
+        probes = self.commands('-EncodedCommand')
+        self.assertEqual(len(probes), 1)
+        script = base64.b64decode(probes[0].split()[-1]).decode('utf-16-le')
+        self.assertIn(r"Test-Path -LiteralPath 'E:\hobl bin\defender_exclude_state\saved_state.json'", script)
+        self.assertNotIn('MpPreference', script)
+        self.assertFalse(self.commands('fast_api_defender.ps1'))
+        self.assertFalse(any('fast_api_defender' in call.args[0] for call in s._upload.call_args_list))
+        s.checkPrepStatus.assert_called_once_with(['fast_api13_py3_13_17'])
+        self.assertEqual(s.prep_version, '13')
+
+    def test_defender_invalid_and_wsl_combination_fail_before_remote_operations(self):
+        for mode, wsl in (('', 'off'), ('ON', 'off'), ('on', 'on')):
+            self.values.update({('fast_api', 'defender_exclude'): mode, ('fast_api', 'wsl'): wsl})
+            with self.assertRaisesRegex(ValueError, 'defender_exclude'):
+                self.scenario.setUp()
+            self.scenario._call.assert_not_called()
+            self.scenario._upload.assert_not_called()
+
+    def test_defender_presets_and_resolved_drives_do_not_change_timed_runner_commands(self):
+        s = self.scenario
+        volume = '11111111-2222-3333-4444-555555555555'
+        s._check_remote_file_exists = Mock(return_value=True)
+        s._call.side_effect = lambda cmd, **kw: (
+            f'\\\\?\\Volume{{{volume}}}\\' if cmd[0] == 'mountvol.exe' else
+            f'G: \\\\?\\Volume{{{volume}}}\\' if 'fast_api_dev_drive.ps1' in cmd[1] else self.rpc(cmd, **kw))
+        self.values['fast_api', 'defender_exclude'] = 'on'
+        for profile in ('custom', 'all', 'windows_only', 'stock'):
+            for drive, resolved in (('', ''), ('F:', 'F:'), ('devdrive', 'G:')):
+                with self.subTest(profile=profile, drive=drive):
+                    self.values.update({('fast_api', 'opt_profile'): profile, ('fast_api', 'workload_drive'): drive,
+                                        ('fast_api', 'cpu_only'): 'on', ('fast_api', 'trace_loop'): '2'})
+                    s._call.reset_mock()
+                    s._upload.reset_mock()
+                    with self.assertLogs(level='INFO') as logs:
+                        s.setUp()
+                    apply, = self.commands('fast_api_defender.ps1')
+                    self.assertIn('-Action Apply', apply)
+                    self.assertIn('-PythonVersion 3.13.17', apply)
+                    self.assertEqual(' -WorkloadDrive ' + resolved in apply, bool(resolved))
+                    self.assertEqual(s._defender_drive, resolved)
+                    self.assertTrue(any('defender_exclude=on' in line for line in logs.output))
+                    self.assertTrue(s._defender_pending)
+                    s.runTest()
+                    runs = self.commands('fast_api_run.ps1')
+                    self.assertEqual(len(runs), 5)
+                    self.assertTrue(all('defender' not in cmd and '-CpuOnly on' in cmd for cmd in runs))
+                    all_commands = [call.args[0][1] for call in s._call.call_args_list]
+                    self.assertLess(all_commands.index(apply), all_commands.index(runs[0]))
+                    s.tearDown()
+                    restore, = [cmd for cmd in self.commands('fast_api_defender.ps1') if '-Action Restore' in cmd]
+                    self.assertNotIn('-WorkloadDrive', restore)  # The journal, not today's selection, owns recovery.
+                    self.assertFalse(s._defender_pending)
+                    self.assertEqual(sum('fast_api_defender.ps1' in call.args[0] for call in s._upload.call_args_list), 1)
+                    s.tearDown()
+                    self.assertEqual(len(self.commands('fast_api_defender.ps1')), 2)
+
+    def test_defender_off_recovers_crash_state_before_prep_even_when_switching_to_wsl(self):
+        s = self.scenario
+        base = type(s).__mro__[1]
+        for wsl in ('off', 'on'):
+            with self.subTest(wsl=wsl):
+                events = []
+                self.values['fast_api', 'wsl'] = wsl
+                def rpc(cmd, **kw):
+                    if '-EncodedCommand' in cmd[1]:
+                        events.append('probe')
+                        return 'pending'
+                    if 'fast_api_defender.ps1' in cmd[1]:
+                        self.assertIn('-Action Restore', cmd[1])
+                        events.append('restore')
+                    return self.wsl_rpc(cmd, **kw)
+                s._call.side_effect = rpc
+                s.checkPrepStatus.side_effect = lambda *_: events.append('prep-check') or False
+                with patch.object(base, 'setUp', side_effect=lambda *_: events.append('base')):
+                    s.setUp()
+                self.assertEqual(events, ['probe', 'restore', 'prep-check', 'base'])
+                self.assertFalse(s._defender_pending)
+                self.assertFalse(any('-Action Apply' in cmd for cmd in self.commands('fast_api_defender.ps1')))
+
+    def test_defender_partial_apply_rolls_back_and_restores_ppm_on_setup_failure(self):
+        s = self.scenario
+        self.values.update({('fast_api', 'defender_exclude'): 'on', ('fast_api', 'ppm_tune'): 'on'})
+        events = []
+        # Mock the remote preference mutation at the RPC boundary; no local Defender calls.
+        exclusions = {'paths': {'existing'}, 'processes': {'existing-python'}}
+        def rpc(cmd, **kw):
+            if 'fast_api_defender.ps1' in cmd[1]:
+                if '-Action Apply' in cmd[1]:
+                    events.append('defender.apply')
+                    exclusions['paths'].add('owned')
+                    exclusions['processes'].add('owned-uv')
+                    raise RuntimeError('Defender readback denied')
+                events.append('defender.restore')
+                exclusions['paths'].discard('owned')
+                exclusions['processes'].discard('owned-uv')
+            if 'ppm_tune.ps1' in cmd[1] and '-Action Restore' in cmd[1]:
+                events.append('ppm.restore')
+            return self.rpc(cmd, **kw)
+        s._call.side_effect = rpc
+        with self.assertRaisesRegex(RuntimeError, 'Defender readback denied'):
+            s.setUp()
+        self.assertEqual(events, ['defender.apply', 'defender.restore', 'ppm.restore'])
+        self.assertEqual(exclusions, {'paths': {'existing'}, 'processes': {'existing-python'}})
+        self.assertFalse(s._defender_pending)
+        self.assertFalse(s._ppm.pending)
+        self.assertFalse(self.commands('fast_api_run.ps1'))
+
+    def test_defender_teardown_and_kill_restore_after_trace_before_ppm_and_base(self):
+        s = self.scenario
+        base = type(s).__mro__[1]
+        self.values.update({('fast_api', 'defender_exclude'): 'on', ('fast_api', 'ppm_tune'): 'on',
+                            ('fast_api', 'trace_loop'): '2'})
+        events = []
+        fail_restore = False
+        def rpc(cmd, **kw):
+            if 'fast_api_defender.ps1' in cmd[1] and '-Action Restore' in cmd[1]:
+                events.append('defender.restore')
+                if fail_restore:
+                    raise RuntimeError('Defender restore offline')
+            elif 'ppm_tune.ps1' in cmd[1] and '-Action Restore' in cmd[1]:
+                events.append('ppm.restore')
+            return self.rpc(cmd, **kw)
+        s._call.side_effect = rpc
+        s.setUp()
+        fail_restore = True
+        with patch.object(s, '_cleanup_selected_trace', side_effect=lambda: events.append('trace')), \
+                patch.object(base, 'tearDown', side_effect=lambda *_: events.append('base')):
+            with self.assertRaisesRegex(RuntimeError, 'Defender restore offline'):
+                s.tearDown()
+        self.assertEqual(events, ['trace', 'defender.restore', 'ppm.restore', 'base'])
+        self.assertTrue(s._defender_pending)
+        fail_restore = False
+        with patch.object(base, 'tearDown'):
+            s.tearDown()
+        self.assertFalse(s._defender_pending)
+        s.setUp()
+        events.clear()
+        with patch.object(s, '_cleanup_selected_trace', side_effect=lambda: events.append('trace')):
+            s.kill()
+        self.assertEqual(events, ['trace', 'defender.restore', 'ppm.restore'])
+        self.assertFalse(s._defender_pending)
+        self.values['fast_api', 'trace_loop'] = '0'
+        s.setUp()
+        events.clear()
+        s._kill.side_effect = lambda *_: events.append('kill')
+        s.kill()
+        self.assertEqual(events, ['kill', 'defender.restore', 'ppm.restore'])
+
+    def test_defender_runtime_failure_and_late_setup_failure_restore_both_preferences(self):
+        s = self.scenario
+        self.values['fast_api', 'defender_exclude'] = 'on'
+        s.setUp()
+        s._call.side_effect = lambda cmd, **kw: (
+            (_ for _ in ()).throw(RuntimeError('pytest failed')) if 'fast_api_run.ps1' in cmd[1] else self.rpc(cmd, **kw))
+        with self.assertRaisesRegex(RuntimeError, 'pytest failed'):
+            s.runTest()
+        s.tearDown()
+        self.assertFalse(s._defender_pending)
+        self.assertTrue(any('-Action Restore' in cmd for cmd in self.commands('fast_api_defender.ps1')))
+        s._call.side_effect = self.rpc
+        measurement = s._set_up_measurement
+        def setup_then_fail(*args):
+            measurement(*args)
+            raise RuntimeError('after Apply')
+        s._call.reset_mock()
+        with patch.object(s, '_set_up_measurement', side_effect=setup_then_fail), self.assertRaisesRegex(RuntimeError, 'after Apply'):
+            s.setUp()
+        self.assertEqual(len(self.commands('fast_api_defender.ps1')), 2)
+        self.assertFalse(s._defender_pending)
+
+    def test_defender_off_failed_recovery_never_runs_workload_or_discards_pending_state(self):
+        s = self.scenario
+        s._call.side_effect = lambda cmd, **kw: (
+            'pending' if '-EncodedCommand' in cmd[1] else
+            (_ for _ in ()).throw(RuntimeError('Defender restore unverified')))
+        with self.assertLogs(level='ERROR'), self.assertRaisesRegex(RuntimeError, 'unverified'):
+            s.setUp()
+        self.assertTrue(s._defender_pending)
+        s.checkPrepStatus.assert_not_called()
+        self.assertFalse(self.commands('fast_api_run.ps1'))
+
+    def test_defender_recovery_precedes_changed_workload_volume_failure(self):
+        self.values['fast_api', 'workload_drive'] = 'devdrive'
+        events = []
+        def rpc(cmd, **kw):
+            if '-EncodedCommand' in cmd[1]:
+                return 'pending'
+            if 'fast_api_defender.ps1' in cmd[1]:
+                events.append('restore')
+                return 'verified'
+            if 'fast_api_dev_drive.ps1' in cmd[1]:
+                events.append('drive-probe')
+                raise RuntimeError('new drive unavailable')
+            return self.rpc(cmd, **kw)
+        self.scenario._call.side_effect = rpc
+        with self.assertRaisesRegex(RuntimeError, 'new drive unavailable'):
+            self.scenario.setUp()
+        self.assertEqual(events, ['restore', 'drive-probe'])
+        self.assertFalse(self.scenario._defender_pending)
+
     def test_wsl_off_keeps_native_calls_uploads_markers_and_teardown(self):
         s = self.scenario
         self.assertEqual(self.values['fast_api', 'wsl'], 'off')
@@ -198,7 +404,8 @@ class TraceLoopTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'trace failed'):
                 s.tearDown()
         self.assertEqual(events, ['restore', 'shutdown', 'base'])
-        s._call.side_effect = lambda command, **kw: (_ for _ in ()).throw(RuntimeError('WSL unavailable'))
+        s._call.side_effect = lambda command, **kw: (
+            '' if '-EncodedCommand' in command[1] else (_ for _ in ()).throw(RuntimeError('WSL unavailable')))
         s.checkPrepStatus.return_value = True
         with self.assertLogs(level='ERROR'), self.assertRaisesRegex(RuntimeError, 'WSL unavailable'):
             s.setUp()
@@ -368,7 +575,7 @@ class TraceLoopTests(unittest.TestCase):
                     self.assertEqual({name: getattr(self.scenario, name) for name in all_on}, expected)
                     profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
                     logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
-                    self.assertEqual(logged, {**expected, 'python_dll_clang': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'python_jit': 'off', 'wsl': 'off'})
+                    self.assertEqual(logged, {**expected, 'python_dll_clang': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'python_jit': 'off', 'wsl': 'off', 'defender_exclude': 'off'})
                     self.assertEqual({name: self.values['fast_api', name] for name in all_on}, individual)
                     self.scenario.checkPrepStatus.assert_called_once_with(['fast_api13_py3_13_17'])
                     self.scenario.runTest()
