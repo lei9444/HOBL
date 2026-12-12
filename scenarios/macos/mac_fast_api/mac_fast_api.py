@@ -39,6 +39,9 @@ class MacFastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'xdist_no_dup_cov', 'on', desc="Avoid duplicate startup coverage in pytest-cov xdist workers.", valOptions=['off', 'on'])
     Params.setDefault(module, 'cov_sysmon', 'on', desc="Use context-aware sys.monitoring line coverage.", valOptions=['off', 'on'])
     Params.setDefault(module, 'xdist_fast_worker_exit', 'on', desc="Skip worker interpreter finalization after acknowledged shutdown and exit handlers.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'cov_bulk_combine', 'on', desc="Incrementally merge coverage shards with one bulk SQLite transaction.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'pytest_no_double_gc', 'on', desc="Avoid pytest's second full GC after unconfigure.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'pytest_fast_ctrl_exit', 'on', desc="Exit the pytest controller after exit handlers and stream flushes.", valOptions=['off', 'on'])
     Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
 
     def _ensure_askpass(self):
@@ -116,10 +119,16 @@ class MacFastApi(core.app_scenario.Scenario):
         self.xdist_fast_worker_exit = Params.get(self.module, 'xdist_fast_worker_exit')
         if self.xdist_fast_worker_exit not in ('off', 'on'):
             raise ValueError(f"{self.module}:xdist_fast_worker_exit must be 'off' or 'on'.")
+        for name in ('cov_bulk_combine', 'pytest_no_double_gc', 'pytest_fast_ctrl_exit'):
+            value = Params.get(self.module, name)
+            if value not in ('off', 'on'):
+                raise ValueError(f"{self.module}:{name} must be 'off' or 'on'.")
+            setattr(self, name, value)
         optimizations = {
             'cov_variant': 'combined', 'cov_numbits': 'on', 'cov_sqlite_keepopen': 'on',
             'xdist_parallel_start': 'on', 'xdist_early_exit': 'on', 'cov_buffered_lines': 'on',
             'xdist_no_dup_cov': 'on', 'cov_sysmon': 'on', 'xdist_fast_worker_exit': 'on',
+            'cov_bulk_combine': 'on', 'pytest_no_double_gc': 'on', 'pytest_fast_ctrl_exit': 'on',
         }
         if self.opt_profile != 'custom':
             for name, enabled_value in optimizations.items():
@@ -164,7 +173,9 @@ class MacFastApi(core.app_scenario.Scenario):
                      "coverage-numbits.patch", "coverage-sqlite-keepopen.patch", "coverage-buffered-lines.patch",
                      "xdist-parallel-start.patch", "xdist-early-exit.patch", "xdist-no-dup-cov.patch",
                      "coverage-sysmon-ctx.patch", "xdist-fast-worker-exit.patch",
-                     "pytest-cov-no-dup-worker.patch", "pytest-cov-early-exit.patch"):
+                     "pytest-cov-no-dup-worker.patch", "pytest-cov-early-exit.patch",
+                     "coverage-bulk-combine.patch", "pytest-cov-inc-combine.patch",
+                     "pytest-no-double-gc.patch", "pytest-fast-ctrl-exit.patch"):
             self._upload(os.path.join("scenarios", "shared", "fast_api_cov", name), self.target, check_modified=False)
 
         if needs_prep:
@@ -204,7 +215,9 @@ class MacFastApi(core.app_scenario.Scenario):
             args.extend(["--cov-numbits", self.cov_numbits, "--cov-sqlite-keepopen", self.cov_sqlite_keepopen,
                          "--xdist-parallel-start", self.xdist_parallel_start, "--xdist-early-exit", self.xdist_early_exit,
                          "--cov-buffered-lines", self.cov_buffered_lines, "--xdist-no-dup-cov", self.xdist_no_dup_cov,
-                         "--cov-sysmon", self.cov_sysmon, "--xdist-fast-worker-exit", self.xdist_fast_worker_exit])
+                         "--cov-sysmon", self.cov_sysmon, "--xdist-fast-worker-exit", self.xdist_fast_worker_exit,
+                         "--cov-bulk-combine", self.cov_bulk_combine, "--pytest-no-double-gc", self.pytest_no_double_gc,
+                         "--pytest-fast-ctrl-exit", self.pytest_fast_ctrl_exit])
             if i + 1 == self.trace_loop:
                 args.extend([self.trace_dir, self.trace_token])
                 self.trace_pending = True

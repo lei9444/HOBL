@@ -24,12 +24,14 @@ from unittest.mock import Mock, patch
 SCENARIO = Path(__file__).resolve().parents[1]
 RESOURCES = SCENARIO / 'mac_fast_api_resources'
 CROSS_PLATFORM_SWITCHES = ('cov_numbits', 'cov_sqlite_keepopen', 'xdist_parallel_start',
-                           'xdist_early_exit', 'cov_buffered_lines', 'xdist_no_dup_cov', 'cov_sysmon', 'xdist_fast_worker_exit')
+                           'xdist_early_exit', 'cov_buffered_lines', 'xdist_no_dup_cov', 'cov_sysmon', 'xdist_fast_worker_exit',
+                           'cov_bulk_combine', 'pytest_no_double_gc', 'pytest_fast_ctrl_exit')
 SHARED_FILES = ['hobl_cov_lab.py', 'hobl_cpu_probe.py', 'report-reuse.patch', 'coverage-bitmap.patch',
                 'coverage-numbits.patch', 'coverage-sqlite-keepopen.patch', 'coverage-buffered-lines.patch',
                 'xdist-parallel-start.patch', 'xdist-early-exit.patch', 'xdist-no-dup-cov.patch',
                 'coverage-sysmon-ctx.patch', 'xdist-fast-worker-exit.patch',
-                'pytest-cov-no-dup-worker.patch', 'pytest-cov-early-exit.patch']
+                'pytest-cov-no-dup-worker.patch', 'pytest-cov-early-exit.patch',
+                'coverage-bulk-combine.patch', 'pytest-cov-inc-combine.patch', 'pytest-no-double-gc.patch', 'pytest-fast-ctrl-exit.patch']
 
 
 def switch_args(values=None):
@@ -1215,7 +1217,7 @@ fixture_python() {
                 --metrics) metrics="$2" ;;
                 --trials) trials="$2" ;;
                 --receipt) receipt="$2" ;;
-                --cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit)
+                --cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit|--cov-bulk-combine|--pytest-no-double-gc|--pytest-fast-ctrl-exit)
                     printf '%s %s\n' "$1" "$2" >> "$action-options.log" ;;
             esac
             shift 2

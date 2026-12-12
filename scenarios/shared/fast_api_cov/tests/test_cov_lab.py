@@ -70,7 +70,7 @@ class CoverageOverlayTests(unittest.TestCase):
                 lab.prepare(overlay, cov_winabs, realpath_variant, proactor_wakeup, protobuf_cache=protobuf_cache, **options)
         return overlay
 
-    def small_trial(self, overlay, workers="2", **options):
+    def small_trial(self, overlay, workers="2", append=False, **options):
         (self.root / "subject.py").write_text("def answer(value):\n    return 40 + value\n", encoding="utf-8")
         (self.root / "test_subject.py").write_text(
             "from subject import answer\n"
@@ -84,7 +84,7 @@ class CoverageOverlayTests(unittest.TestCase):
         env.pop("PYTEST_CURRENT_TEST", None)
         result = subprocess.run([sys.executable, "-m", "pytest", "-n", workers, "--dist",
                                  "no" if workers == "0" else "loadgroup", "--cov", "--cov-context=test",
-                                 "--cov-report=term", "test_subject.py"], cwd=self.root, env=env,
+                                 "--cov-report=term", "test_subject.py", *(["--cov-append"] if append else [])], cwd=self.root, env=env,
                                 capture_output=True, text=True, timeout=90)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("2 passed", result.stdout)
@@ -99,6 +99,82 @@ class CoverageOverlayTests(unittest.TestCase):
                     for file in data.measured_files()}
         data.close(force=True)
         return json.loads(output.read_text()), snapshot
+
+    def test_bulk_and_pytest_cleanup_semantics_in_real_overlay(self):
+        options = dict(cov_bulk_combine="on", pytest_no_double_gc="on", pytest_fast_ctrl_exit="on",
+                       pytest_parallel_rmrf="on" if sys.platform == "win32" else "off")
+        for keepopen in ("off", "on"):
+            overlay = self.make_overlay("combined", "item2-fixture-" + keepopen,
+                                        cov_sqlite_keepopen=keepopen, **options)
+            result = subprocess.run([sys.executable, "-B", ROOT / "tests" / "item2_fixture.py", "-v"],
+                                    env={**os.environ, "PYTHONPATH": str(overlay)}, capture_output=True,
+                                    text=True, timeout=90)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Ran 9 tests", result.stderr)
+
+    def test_new_optimizations_keep_coverage_contexts_across_variants_serial_and_parallel(self):
+        baseline = None
+        for variant, workers in itertools.product(("stock", "reuse", "combined"), ("0", "2")):
+            options = dict(cov_bulk_combine="on", pytest_no_double_gc="on", pytest_fast_ctrl_exit="on",
+                           pytest_parallel_rmrf="on" if sys.platform == "win32" else "off",
+                           cov_sqlite_keepopen="on", cov_buffered_lines="on", xdist_no_dup_cov="on",
+                           xdist_early_exit="on", cov_sysmon="on", xdist_fast_worker_exit="on")
+            with self.subTest(variant=variant, workers=workers):
+                overlay = self.make_overlay(variant, f"item2-{variant}-{workers}", isolated_cli=True, **options)
+                receipt, snapshot = self.small_trial(overlay, workers, **options)
+                for name in ("cov_bulk_combine", "pytest_no_double_gc", "pytest_fast_ctrl_exit", "pytest_parallel_rmrf"):
+                    self.assertEqual(receipt[name], options[name])
+                self.assertIn("data_sha256", receipt)
+                self.assertIn("pytest_fast_ctrl_exit_sha256", receipt)
+                baseline = snapshot if baseline is None else baseline
+                self.assertEqual(snapshot, baseline)
+
+                self.assertFalse(list(self.root.glob(".coverage.*")))
+        stock = self.make_overlay("stock", "item2-stock")
+        _, snapshot = self.small_trial(stock)
+        self.assertEqual(snapshot, baseline)
+
+    def test_new_patch_composition_attestation_and_fast_exit_atexit_receipt(self):
+        options = dict(cov_bulk_combine="on", pytest_no_double_gc="on", pytest_fast_ctrl_exit="on",
+                       pytest_parallel_rmrf="on" if sys.platform == "win32" else "off")
+        overlay = self.make_overlay("combined", "item2-exit", isolated_cli=True, **options)
+        (self.root / "conftest.py").write_text(
+            "import atexit, os\nfrom pathlib import Path\n"
+            "atexit.register(lambda: Path('exit-' + os.environ.get('PYTEST_XDIST_WORKER', 'controller')).write_text('flushed'))\n",
+            encoding="utf-8")
+        receipt, _ = self.small_trial(overlay, **options)
+        self.assertEqual((self.root / "exit-controller").read_text(), "flushed")
+        self.assertGreater(receipt["coverage_report_time_s"], 0)
+        # Report reuse and incremental combine must work in either patch order.
+        engine = overlay / "pytest_cov" / "engine.py"
+        engine.write_bytes((self.source_packages[0] / "engine.py").read_bytes().replace(b"\r\n", b"\n"))
+        for patch_name, strip in (("pytest-cov-inc-combine.patch", 1), ("report-reuse.patch", 2)):
+            lab.apply_delta(shutil.which("git"), overlay, engine, patch_name, strip)
+        lab.check_source(engine, lab.ENGINE_SHA256["reuse+bulk"])
+        for name in ("cov_bulk_combine", "pytest_no_double_gc", "pytest_fast_ctrl_exit"):
+            wrong = dict(options, **{name: "off"})
+            with self.assertRaisesRegex(ValueError, "settings"):
+                lab.identity(overlay, **wrong)
+        target = overlay / "pytest" / "__main__.py"
+        target.write_bytes(target.read_bytes() + b"\n# tampered\n")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            lab.identity(overlay, **options)
+
+    def test_incremental_bulk_append_preserves_existing_file_contexts(self):
+        from coverage import CoverageData
+        previous_source = self.root / "previous.py"
+        previous_source.write_text("value = 1\n", encoding="utf-8")
+        previous = CoverageData(basename=str(self.root / ".coverage"))
+        previous.set_context("previous-test")
+        previous.add_lines({str(previous_source): {1}})
+        previous.write()
+        previous.close(force=True)
+        options = dict(cov_bulk_combine="on", pytest_fast_ctrl_exit="on", cov_sqlite_keepopen="off",
+                       cov_buffered_lines="on", xdist_no_dup_cov="on", xdist_early_exit="on")
+        overlay = self.make_overlay("combined", "item2-append", **options)
+        _, snapshot = self.small_trial(overlay, append=True, **options)
+        self.assertEqual(snapshot["previous.py"], ([1], {1: ["previous-test"]}))
+        self.assertIn("subject.py", snapshot)
 
     def test_numbits_union_preserves_bytes_and_parallel_context_coverage(self):
         baseline = None

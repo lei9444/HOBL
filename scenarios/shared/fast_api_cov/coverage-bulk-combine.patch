@@ -1,0 +1,276 @@
+Experimental delta against coverage.py 7.17.2 (https://github.com/coveragepy/coveragepy).
+Upstream source: Copyright 2001 Gareth Rees; Copyright 2004-2026 Ned Batchelder.
+Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+Upstream notices: https://github.com/coveragepy/coveragepy/blob/7.17.2/NOTICE.txt
+
+--- a/coverage/data.py
++++ b/coverage/data.py
+@@ -131,6 +131,257 @@
+             return "combine"
+ 
+ 
++class BulkParallelCombiner:
++    """Merge read-only shards once, publishing one transaction before deletion."""
++
++    def __init__(self, data: CoverageData, aliases: PathAliases | None = None) -> None:
++        import sqlite3
++        from coverage.numbits import numbits_union
++        from coverage.sqldata import SCHEMA_VERSION
++        from coverage.sqlitedb import read_only_uri
++
++        self._sqlite3 = sqlite3
++        self._schema_version = SCHEMA_VERSION
++        self._read_only_uri = read_only_uri
++        self._numbits_union = numbits_union
++        self.data = data
++        self.map_path = functools.cache(aliases.map) if aliases is not None else None
++        self.classifier = DataFileClassifier()
++        self.file_to_id = {}
++        self.ctx_to_id = {}
++        self.merged_bits = {}
++        self.merged_arcs = set()
++        self.tracers = {}
++        self.measured_fids = set()
++        self.new_files = []
++        self.new_ctxs = []
++        self.has_arcs = None
++        self.combined = self.skipped = self.errored = 0
++        self.combined_any = False
++        self.seen_paths = set()
++        self.pending_deletes = []
++        self._initialized = False
++
++    def _ensure_init(self) -> None:
++        if self._initialized:
++            return
++        self.data._start_using()
++        with self.data._connect() as con:
++            raw = con.con
++            assert raw is not None
++            row = raw.execute("SELECT value FROM meta WHERE key = 'has_arcs'").fetchone()
++            self.has_arcs = bool(int(row[0])) if row is not None else None
++            self.file_to_id = {path: fid for fid, path in raw.execute("SELECT id, path FROM file")}
++            self.ctx_to_id = {ctx: cid for cid, ctx in raw.execute("SELECT id, context FROM context")}
++            self.tracers = dict(raw.execute("SELECT file_id, tracer FROM tracer"))
++            if self.has_arcs:
++                self.merged_arcs.update(raw.execute("SELECT file_id, context_id, fromno, tono FROM arc"))
++                self.measured_fids.update(row[0] for row in self.merged_arcs)
++            else:
++                for fid, cid, nb in raw.execute("SELECT file_id, context_id, numbits FROM line_bits"):
++                    self.merged_bits[fid, cid] = nb
++                    if any(nb):
++                        self.measured_fids.add(fid)
++        self._initialized = True
++
++    def add_file(self, f: str, keep: bool = False) -> None:
++        af = os.path.abspath(f)
++        if af == os.path.abspath(self.data.data_filename()) or af in self.seen_paths:
++            return
++        self.seen_paths.add(af)
++        if not os.path.exists(af):
++            return
++        self._ensure_init()
++        try:
++            rel_name = os.path.relpath(af)
++        except ValueError:
++            rel_name = af
++        action = self.classifier.classify(af)
++        if action == "combine":
++            if self.data._debug.should("dataio"):
++                self.data._debug.write(f"Combining data file {af!r}")
++            try:
++                self._ingest_shard(af)
++            except CoverageException as exc:
++                self.errored += 1
++                if self.data._warn:
++                    self.data._warn(str(exc))
++                if self.data._debug.should("combine"):
++                    self.data._debug.write(f"Couldn't combine data file {rel_name}: {exc}")
++                # A duplicate of a corrupt/conflicting shard must also remain recoverable.
++                try:
++                    self.classifier.file_hashes.discard(hash_for_data_file(af))
++                except OSError:
++                    pass
++                return
++            self.combined += 1
++            self.combined_any = True
++            if self.data._debug.should("combine"):
++                self.data._debug.write(f"Combined data file {rel_name}")
++        else:
++            self.skipped += 1
++            if self.data._debug.should("combine"):
++                self.data._debug.write(f"Skipping duplicate data {rel_name}")
++        if not keep:
++            self.pending_deletes.append(af)
++
++    def _ingest_shard(self, filename: str) -> None:
++        from coverage.exceptions import DataError
++
++        try:
++            con = self._sqlite3.connect(self._read_only_uri(filename), uri=True)
++            try:
++                version = con.execute("SELECT version FROM coverage_schema").fetchone()
++                if version != (self._schema_version,):
++                    raise DataError(f"Couldn't use data file {filename!r}: wrong schema version {version}")
++                row = con.execute("SELECT value FROM meta WHERE key = 'has_arcs'").fetchone()
++                mode = bool(int(row[0])) if row is not None else None
++                files = con.execute("SELECT id, path FROM file").fetchall()
++                contexts = con.execute("SELECT id, context FROM context").fetchall()
++                lines = con.execute("SELECT file_id, context_id, numbits FROM line_bits").fetchall()
++                arcs = con.execute("SELECT file_id, context_id, fromno, tono FROM arc").fetchall()
++                tracers = con.execute("SELECT file_id, tracer FROM tracer").fetchall()
++            finally:
++                con.close()
++        except (self._sqlite3.Error, ValueError) as exc:
++            raise DataError(f"Couldn't use data file {filename!r}: {exc}") from exc
++        if (mode and lines) or (mode is False and arcs) or (mode is None and (lines or arcs)):
++            raise DataError(f"Inconsistent coverage mode in data file {filename!r}")
++        if mode is not None and self.has_arcs is not None and mode != self.has_arcs:
++            source, target = ("branch", "statement") if mode else ("statement", "branch")
++            raise DataError(
++                f"Can't combine {source} coverage data with {target} data: data file {filename!r}",
++                slug="cant-combine",
++            )
++
++        # Everything below is shard-local until validation and unions succeed.
++        new_files = {}
++        new_contexts = {}
++        next_fid = max(self.file_to_id.values(), default=0) + 1
++        next_cid = max(self.ctx_to_id.values(), default=0) + 1
++        fmap, cmap = {}, {}
++        for fid, path in files:
++            if not isinstance(path, str) or fid in fmap:
++                raise DataError(f"Invalid file table in {filename!r}")
++            if self.map_path is not None:
++                path = self.map_path(path)
++            path = path.replace("/" if os.sep == "\\" else "\\", os.sep)
++            mapped = self.file_to_id.get(path, new_files.get(path))
++            if mapped is None:
++                mapped = next_fid
++                next_fid += 1
++                new_files[path] = mapped
++            fmap[fid] = mapped
++        for cid, context in contexts:
++            if not isinstance(context, str) or cid in cmap:
++                raise DataError(f"Invalid context table in {filename!r}")
++            mapped = self.ctx_to_id.get(context, new_contexts.get(context))
++            if mapped is None:
++                mapped = next_cid
++                next_cid += 1
++                new_contexts[context] = mapped
++            cmap[cid] = mapped
++        if any(row[0] not in fmap or row[1] not in cmap for row in (*lines, *arcs)):
++            raise DataError(f"Invalid measurement references in {filename!r}")
++        if any(fid not in fmap or not isinstance(tracer, str) for fid, tracer in tracers):
++            raise DataError(f"Invalid tracer table in {filename!r}")
++        if any(not isinstance(nb, bytes) for _, _, nb in lines):
++            raise DataError(f"Invalid line bitmap in {filename!r}")
++        if any(not isinstance(start, int) or not isinstance(end, int) for _, _, start, end in arcs):
++            raise DataError(f"Invalid arc measurements in {filename!r}")
++        source_measured = {fid for fid, _, nb in lines if any(nb)} | {row[0] for row in arcs}
++        measured = {fmap[fid] for fid in source_measured}
++        shard_tracers = {}
++        source_tracers = dict(tracers)
++        mapped_measured = set()
++        for fid, mapped in fmap.items():
++            tracer = source_tracers.get(fid, "")
++            previous = shard_tracers.get(mapped, "")
++            if previous != tracer and not (not previous and mapped not in mapped_measured) and not (not tracer and fid not in source_measured):
++                raise DataError(f"Conflicting mapped file tracer name in {filename!r}")
++            if tracer or mapped not in shard_tracers:
++                shard_tracers[mapped] = tracer
++            if fid in source_measured:
++                mapped_measured.add(mapped)
++        for fid in set(fmap.values()):
++            ours, theirs = self.tracers.get(fid, ""), shard_tracers.get(fid, "")
++            if ours != theirs and not (not ours and fid not in self.measured_fids) and not (not theirs and fid not in measured):
++                path = next(path for path, key in self.file_to_id.items() if key == fid)
++                raise DataError(f"Conflicting file tracer name for {path!r}: {ours!r} vs {theirs!r}")
++        merged_bits = {}
++        for fid, cid, nb in lines:
++            key = fmap[fid], cmap[cid]
++            previous = merged_bits.get(key, self.merged_bits.get(key))
++            merged_bits[key] = nb if previous is None else self._numbits_union(previous, nb)
++        merged_arcs = {(fmap[fid], cmap[cid], start, end) for fid, cid, start, end in arcs}
++
++        self.file_to_id.update(new_files)
++        self.ctx_to_id.update(new_contexts)
++        self.new_files.extend((fid, path) for path, fid in new_files.items())
++        self.new_ctxs.extend((cid, context) for context, cid in new_contexts.items())
++        self.merged_bits.update(merged_bits)
++        self.merged_arcs.update(merged_arcs)
++        self.measured_fids.update(measured)
++        recorded_tracers = {fmap[source] for source in source_tracers}
++        for fid, tracer in shard_tracers.items():
++            if fid in recorded_tracers and (tracer or fid not in self.tracers):
++                self.tracers[fid] = tracer
++        if mode is not None:
++            self.has_arcs = mode
++
++    def finish(self, data_paths=None, strict=False, keep=False, message=None) -> None:
++        files = combinable_files(self.data.base_filename(), data_paths)
++        if strict and not files and not self.combined_any:
++            raise NoDataError("No data to combine")
++        for filename in files:
++            self.add_file(filename, keep=keep)
++        if self.combined_any:
++            with self.data._connect() as con:
++                raw = con.con
++                assert raw is not None
++                cache_size = raw.execute("PRAGMA cache_size").fetchone()[0]
++                raw.execute("PRAGMA cache_size = -32000")
++                isolation = raw.isolation_level
++                try:
++                    raw.isolation_level = "DEFERRED"
++                    raw.execute("BEGIN")
++                    if self.has_arcs is not None:
++                        raw.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('has_arcs', ?)", (str(int(self.has_arcs)),))
++                    raw.executemany("INSERT OR IGNORE INTO file(id, path) VALUES (?, ?)", self.new_files)
++                    raw.executemany("INSERT OR IGNORE INTO context(id, context) VALUES (?, ?)", self.new_ctxs)
++                    if self.has_arcs:
++                        raw.executemany("INSERT OR IGNORE INTO arc(file_id, context_id, fromno, tono) VALUES (?, ?, ?, ?)", self.merged_arcs)
++                    else:
++                        raw.executemany("INSERT OR REPLACE INTO line_bits(file_id, context_id, numbits) VALUES (?, ?, ?)",
++                                        ((fid, cid, nb) for (fid, cid), nb in self.merged_bits.items()))
++                    raw.executemany("INSERT OR REPLACE INTO tracer(file_id, tracer) VALUES (?, ?)", self.tracers.items())
++                    raw.commit()
++                except self._sqlite3.Error:
++                    raw.rollback()
++                    raise
++                finally:
++                    raw.isolation_level = isolation
++                    raw.execute(f"PRAGMA cache_size = {cache_size}")
++            self.data._file_map = self.file_to_id.copy()
++            self.data._has_arcs = self.has_arcs is True
++            self.data._has_lines = self.has_arcs is False
++            self.data._have_used = True
++            for filename in self.pending_deletes:
++                if self.data._debug.should("dataio"):
++                    self.data._debug.write(f"Deleting data file {filename!r}")
++                file_be_gone(filename)
++            self.pending_deletes.clear()
++        if strict and not self.combined_any:
++            raise NoDataError("No usable data files")
++        if message and self.combined + self.skipped + self.errored:
++            msg = f"Combined {plural(self.combined, 'file')}"
++            if self.skipped:
++                msg += f", skipped {self.skipped}"
++            if self.errored:
++                msg += f", {plural(self.errored, 'file')} errored"
++            message(msg)
++
++
+ def combine_parallel_data(
+     data: CoverageData,
+     aliases: PathAliases | None = None,
+@@ -166,6 +417,10 @@
+     `message` is a function to use for printing messages to the user.
+ 
+     """
++    if type(data) is CoverageData and not data._no_disk and not data._read_only:
++        BulkParallelCombiner(data, aliases).finish(data_paths, strict, keep, message)
++        return
++
+     files_to_combine = combinable_files(data.base_filename(), data_paths)
+ 
+     if strict and not files_to_combine:

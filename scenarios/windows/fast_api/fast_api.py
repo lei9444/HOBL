@@ -31,7 +31,7 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'python_jit', 'off', desc="Require an enabled JIT in Python 3.14.10/3.15.2; independent of optimization presets.", valOptions=['off', 'on'])
     Params.setDefault(module, 'wsl', 'off', desc="Run inside a WSL2 distro's native Linux filesystem; independent of optimization presets.", valOptions=['off', 'on'])
     Params.setDefault(module, 'wsl_distro', '', desc="Optional installed WSL2 distro name; empty uses the DUT default.")
-    Params.setDefault(module, 'defender_exclude', 'off', desc="Temporarily exclude native FastAPI paths and exact Python/uv executable paths from Defender; restore helper-owned entries after the run.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'defender_exclude', 'on', desc="Temporarily exclude native FastAPI paths and exact Python/uv executable paths from Defender; restore helper-owned entries after the run. Disabled in WSL.", valOptions=['off', 'on'])
     Params.setDefault(module, 'opt_profile', 'custom', desc="Optimization preset; custom preserves individual switches, other presets override them.", valOptions=['custom', 'all', 'windows_only', 'stock'])
     Params.setDefault(module, 'workload_drive', '', desc="Optional DUT drive letter (e.g. E:) or 'devdrive' to require the DUT's only fixed, lettered Windows Dev Drive.")
     Params.setDefault(module, 'trace_loop', '0', desc="Capture combined ETL profiles only during this 1-based loop's Build/Test; 0 keeps whole-scenario tracing.")
@@ -49,6 +49,10 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'protobuf_upb', 'on', desc="Build and stage native Windows ARM64 protobuf upb extension from approved feed.", valOptions=['off', 'on'])
     Params.setDefault(module, 'cov_sysmon', 'on', desc="Use context-aware sys.monitoring line coverage.", valOptions=['off', 'on'])
     Params.setDefault(module, 'xdist_fast_worker_exit', 'on', desc="Skip worker interpreter finalization after acknowledged shutdown and exit handlers.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'cov_bulk_combine', 'on', desc="Incrementally merge coverage shards with one bulk SQLite transaction.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'pytest_no_double_gc', 'on', desc="Avoid pytest's second full GC after unconfigure.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'pytest_fast_ctrl_exit', 'on', desc="Exit the pytest controller after exit handlers and stream flushes.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'pytest_parallel_rmrf', 'on', desc="Remove independent pytest temp subdirectories in parallel on native Windows.", valOptions=['off', 'on'])
     Params.setDefault(module, 'python_dll_clang', 'off', desc="Temporarily use the DUT-staged python313_clang23_full_lto_lse_pgo.dll or python314_clang23_tailcall_full_lto_lse_pgo.dll in the matching private workload runtime (Windows ARM64 3.13.17/3.14.10).", valOptions=['off', 'on'])
     Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
     Params.setDefault(module, 'ppm_tune', 'on', desc="Temporarily tune Windows AC PPM and restore original scheme/overlay values; defer to the global ppm_tune tool when enabled.", valOptions=['off', 'on'])
@@ -91,7 +95,8 @@ class FastApi(core.app_scenario.Scenario):
         if self.defender_exclude not in ('off', 'on'):
             raise ValueError(f"{self.module}:defender_exclude must be 'off' or 'on'.")
         if self.wsl == 'on' and self.defender_exclude == 'on':
-            raise ValueError(f"{self.module}:defender_exclude=on cannot be combined with wsl=on (Linux ext4 workload).")
+            logging.info("fast_api: defender_exclude is disabled for WSL2 Linux ext4; pending native recovery remains enabled.")
+            self.defender_exclude = 'off'
         self.platform = Params.get('global', 'platform')
         self.loops = Params.get(self.module, 'loops')
         self.workers = Params.get(self.module, 'workers')
@@ -178,14 +183,21 @@ class FastApi(core.app_scenario.Scenario):
         self.xdist_fast_worker_exit = Params.get(self.module, 'xdist_fast_worker_exit')
         if self.xdist_fast_worker_exit not in ('off', 'on'):
             raise ValueError(f"{self.module}:xdist_fast_worker_exit must be 'off' or 'on'.")
+        for name in ('cov_bulk_combine', 'pytest_no_double_gc', 'pytest_fast_ctrl_exit', 'pytest_parallel_rmrf'):
+            value = Params.get(self.module, name)
+            if value not in ('off', 'on'):
+                raise ValueError(f"{self.module}:{name} must be 'off' or 'on'.")
+            setattr(self, name, value)
         cross_platform = {
             'cov_variant': 'combined', 'cov_numbits': 'on', 'cov_sqlite_keepopen': 'on',
             'xdist_parallel_start': 'on', 'xdist_early_exit': 'on', 'cov_buffered_lines': 'on',
             'xdist_no_dup_cov': 'on', 'cov_sysmon': 'on', 'xdist_fast_worker_exit': 'on',
+            'cov_bulk_combine': 'on', 'pytest_no_double_gc': 'on', 'pytest_fast_ctrl_exit': 'on',
         }
         windows_only = {
             'cov_winabs': 'on', 'realpath_variant': 'exact', 'proactor_wakeup': 'iocp',
             'win_nt_finalpath': 'on', 'protobuf_upb': 'on',
+            'pytest_parallel_rmrf': 'on',
         }
         optimizations = {**cross_platform, **windows_only}
         if self.opt_profile != 'custom':
@@ -277,7 +289,9 @@ class FastApi(core.app_scenario.Scenario):
                      "coverage-sqlite-keepopen.patch", "xdist-parallel-start.patch", "xdist-early-exit.patch",
                      "coverage-buffered-lines.patch", "xdist-no-dup-cov.patch", "hobl_finalpath_lab.py", "hobl_protobuf_upb.py",
                      "coverage-sysmon-ctx.patch", "xdist-fast-worker-exit.patch",
-                     "pytest-cov-no-dup-worker.patch", "pytest-cov-early-exit.patch"):
+                     "pytest-cov-no-dup-worker.patch", "pytest-cov-early-exit.patch",
+                     "coverage-bulk-combine.patch", "pytest-cov-inc-combine.patch",
+                     "pytest-no-double-gc.patch", "pytest-fast-ctrl-exit.patch", "pytest-parallel-rmrf.patch"):
             self._upload(os.path.join("scenarios", "shared", "fast_api_cov", name), self.target, check_modified=False)
 
         if needs_prep:
@@ -366,7 +380,8 @@ class FastApi(core.app_scenario.Scenario):
                      'coverage-numbits.patch', 'coverage-sqlite-keepopen.patch', 'coverage-buffered-lines.patch',
                      'coverage-sysmon-ctx.patch', 'xdist-parallel-start.patch', 'xdist-early-exit.patch',
                      'xdist-no-dup-cov.patch', 'xdist-fast-worker-exit.patch', 'pytest-cov-no-dup-worker.patch',
-                     'pytest-cov-early-exit.patch'):
+                     'pytest-cov-early-exit.patch', 'coverage-bulk-combine.patch', 'pytest-cov-inc-combine.patch',
+                     'pytest-no-double-gc.patch', 'pytest-fast-ctrl-exit.patch'):
             self._upload(os.path.join('scenarios', 'shared', 'fast_api_cov', name), self.target, check_modified=False)
         needs_prep = self.checkPrepStatus([self.module + suffix])
         command = (f'-NoProfile -File "{self.target}\\fast_api_wsl_prep.ps1"'
@@ -443,6 +458,8 @@ class FastApi(core.app_scenario.Scenario):
                                 f' -XdistParallelStart {self.xdist_parallel_start} -XdistEarlyExit {self.xdist_early_exit}'
                                 f' -CovBufferedLines {self.cov_buffered_lines} -XdistNoDupCov {self.xdist_no_dup_cov}'
                                 f' -CovSysmon {self.cov_sysmon} -XdistFastWorkerExit {self.xdist_fast_worker_exit}'
+                                f' -CovBulkCombine {self.cov_bulk_combine} -PytestNoDoubleGc {self.pytest_no_double_gc}'
+                                f' -PytestFastCtrlExit {self.pytest_fast_ctrl_exit}'
                                 f'{self.wsl_arg}{trace_arg}'], timeout=3600)
                 else:
                     self._call(["pwsh", f'-File "{self.target}\\{self.module}_run.ps1" -startTime {start_time}'
@@ -457,6 +474,8 @@ class FastApi(core.app_scenario.Scenario):
                             f' -PythonVersion {self.python_version}'
                             f' -PythonJit {self.python_jit}'
                             f' -CovSysmon {self.cov_sysmon} -XdistFastWorkerExit {self.xdist_fast_worker_exit}'
+                            f' -CovBulkCombine {self.cov_bulk_combine} -PytestNoDoubleGc {self.pytest_no_double_gc}'
+                            f' -PytestFastCtrlExit {self.pytest_fast_ctrl_exit} -PytestParallelRmrf {self.pytest_parallel_rmrf}'
                             f' -PythonDllClang {self.python_dll_clang}'
                             f' -CpuOnly {self.cpu_only}'
                             f'{self.drive_arg}{trace_arg}'], timeout=3600)

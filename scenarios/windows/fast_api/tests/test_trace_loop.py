@@ -52,8 +52,10 @@ class TraceLoopTests(unittest.TestCase):
         with patch.dict(sys.modules, modules):
             spec.loader.exec_module(module)
         self.ppm_default = self.values['fast_api', 'ppm_tune']
+        self.defender_default = self.values['fast_api', 'defender_exclude']
         # Existing lifecycle fixtures exercise the explicit untuned baseline.
         self.values['fast_api', 'ppm_tune'] = 'off'
+        self.values['fast_api', 'defender_exclude'] = 'off'
         self.scenario = s = module.FastApi()
         temp = tempfile.TemporaryDirectory(prefix='hobl-trace-host-')
         self.addCleanup(temp.cleanup)
@@ -100,13 +102,63 @@ class TraceLoopTests(unittest.TestCase):
         s.checkPrepStatus.assert_called_once_with(['fast_api13_py3_13_17'])
         self.assertEqual(s.prep_version, '13')
 
-    def test_defender_invalid_and_wsl_combination_fail_before_remote_operations(self):
-        for mode, wsl in (('', 'off'), ('ON', 'off'), ('on', 'on')):
+    def test_defender_invalid_selections_fail_before_remote_operations(self):
+        for mode, wsl in (('', 'off'), ('ON', 'off')):
             self.values.update({('fast_api', 'defender_exclude'): mode, ('fast_api', 'wsl'): wsl})
             with self.assertRaisesRegex(ValueError, 'defender_exclude'):
                 self.scenario.setUp()
             self.scenario._call.assert_not_called()
             self.scenario._upload.assert_not_called()
+
+    def test_defender_default_on_is_disabled_for_wsl_without_losing_native_recovery(self):
+        self.assertEqual(self.defender_default, 'on')
+        s = self.scenario
+        self.values.update({('fast_api', 'wsl'): 'on', ('fast_api', 'defender_exclude'): self.defender_default})
+        def rpc(cmd, **kwargs):
+            if 'defender_exclude_state' in cmd[1]:
+                return 'pending'
+            return self.wsl_rpc(cmd, **kwargs)
+        s._call.side_effect = rpc
+        with self.assertLogs(level='INFO') as logs:
+            s.setUp()
+        self.assertEqual(s.defender_exclude, 'off')
+        self.assertEqual(self.values['fast_api', 'defender_exclude'], 'on')
+        self.assertTrue(any('disabled for WSL2' in line for line in logs.output))
+        self.assertTrue(any('-Action Restore' in cmd for cmd in self.commands('fast_api_defender.ps1')))
+        self.assertFalse(any('-Action Apply' in cmd for cmd in self.commands('fast_api_defender.ps1')))
+
+    def test_combine_and_pytest_switches_validate_forward_and_disable_native_only_on_wsl(self):
+        s = self.scenario
+        switches = {'cov_bulk_combine': 'CovBulkCombine', 'pytest_no_double_gc': 'PytestNoDoubleGc',
+                    'pytest_fast_ctrl_exit': 'PytestFastCtrlExit', 'pytest_parallel_rmrf': 'PytestParallelRmrf'}
+        for name, flag in switches.items():
+            self.assertEqual(self.values['fast_api', name], 'on')
+            self.values['fast_api', name] = 'invalid'
+            with self.assertRaisesRegex(ValueError, name):
+                s.setUp()
+            s._call.assert_not_called()
+            s._upload.assert_not_called()
+            self.values['fast_api', name] = 'on'
+        for wsl in ('off', 'on'):
+            for selection in ('off', 'on'):
+                self.values['fast_api', 'wsl'] = wsl
+                self.values.update({('fast_api', name): selection for name in switches})
+                s._call.side_effect = self.wsl_rpc
+                s._call.reset_mock()
+                s.setUp()
+                s.runTest()
+                runs = self.commands('fast_api_wsl_run.ps1' if wsl == 'on' else 'fast_api_run.ps1')
+                self.assertEqual(len(runs), 5)
+                for name, flag in switches.items():
+                    if wsl == 'on' and name == 'pytest_parallel_rmrf':
+                        self.assertEqual(s.pytest_parallel_rmrf, 'off')
+                        self.assertTrue(all('-' + flag not in cmd for cmd in runs))
+                    else:
+                        self.assertTrue(all(f'-{flag} {selection}' in cmd for cmd in runs))
+                files = {Path(call.args[0]).name for call in s._upload.call_args_list}
+                for patch_name in ('coverage-bulk-combine.patch', 'pytest-cov-inc-combine.patch',
+                                   'pytest-no-double-gc.patch', 'pytest-fast-ctrl-exit.patch'):
+                    self.assertIn(patch_name, files)
 
     def test_defender_recovery_probe_accepts_only_explicit_status_and_propagates_rpc_failure(self):
         s = self.scenario
@@ -622,9 +674,10 @@ class TraceLoopTests(unittest.TestCase):
             'cov_variant': 'combined', 'cov_numbits': 'on', 'cov_sqlite_keepopen': 'on',
             'xdist_parallel_start': 'on', 'xdist_early_exit': 'on', 'cov_buffered_lines': 'on',
             'xdist_no_dup_cov': 'on', 'cov_sysmon': 'on', 'xdist_fast_worker_exit': 'on',
+            'cov_bulk_combine': 'on', 'pytest_no_double_gc': 'on', 'pytest_fast_ctrl_exit': 'on',
         }
         windows_only = {'cov_winabs': 'on', 'realpath_variant': 'exact', 'proactor_wakeup': 'iocp',
-                        'win_nt_finalpath': 'on', 'protobuf_upb': 'on'}
+                        'win_nt_finalpath': 'on', 'protobuf_upb': 'on', 'pytest_parallel_rmrf': 'on'}
         all_on = {**cross_platform, **windows_only}
         stock = {name: 'stock' if name == 'cov_variant' else 'off' for name in all_on}
         self.assertEqual(self.values['fast_api', 'opt_profile'], 'custom')

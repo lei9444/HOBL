@@ -27,7 +27,11 @@ param(
     [ValidateSet('off', 'on')][string]$XdistFastWorkerExit = "on",
     [ValidateSet('off', 'on')][string]$PythonDllClang = "off",
     [ValidateSet('off', 'on')][string]$CpuOnly = "off",
-    [ValidateSet('off', 'on')][string]$PythonJit = "off"
+    [ValidateSet('off', 'on')][string]$PythonJit = "off",
+    [ValidateSet('off', 'on')][string]$CovBulkCombine = "on",
+    [ValidateSet('off', 'on')][string]$PytestNoDoubleGc = "on",
+    [ValidateSet('off', 'on')][string]$PytestFastCtrlExit = "on",
+    [ValidateSet('off', 'on')][string]$PytestParallelRmrf = "on"
 )
 if ($PythonJit -eq 'on' -and ($PythonVersion -notin '3.14.10', '3.15.2' -or $PythonDllClang -eq 'on')) {
     throw " ERROR - python_jit=on requires Python 3.14.10/3.15.2 without python_dll_clang."
@@ -638,6 +642,8 @@ try {
         --xdist-no-dup-cov $XdistNoDupCov.ToLowerInvariant() `
         --win-nt-finalpath $WinNtFinalpath.ToLowerInvariant() `
         --cov-sysmon $CovSysmon.ToLowerInvariant() --xdist-fast-worker-exit $XdistFastWorkerExit.ToLowerInvariant() `
+        --cov-bulk-combine $CovBulkCombine.ToLowerInvariant() --pytest-no-double-gc $PytestNoDoubleGc.ToLowerInvariant() `
+        --pytest-fast-ctrl-exit $PytestFastCtrlExit.ToLowerInvariant() --pytest-parallel-rmrf $PytestParallelRmrf.ToLowerInvariant() `
         --python-jit $PythonJit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb --protobuf-cache $protobufCache --protobuf-index-url $env:PIP_INDEX_URL 2>&1 | log
     if ($LASTEXITCODE -ne 0) { throw " ERROR - Could not prepare coverage variant '$CovVariant'; refusing to run." }
@@ -726,6 +732,8 @@ test_time,$testTime
         --xdist-no-dup-cov $XdistNoDupCov.ToLowerInvariant() `
         --win-nt-finalpath $WinNtFinalpath.ToLowerInvariant() `
         --cov-sysmon $CovSysmon.ToLowerInvariant() --xdist-fast-worker-exit $XdistFastWorkerExit.ToLowerInvariant() `
+        --cov-bulk-combine $CovBulkCombine.ToLowerInvariant() --pytest-no-double-gc $PytestNoDoubleGc.ToLowerInvariant() `
+        --pytest-fast-ctrl-exit $PytestFastCtrlExit.ToLowerInvariant() --pytest-parallel-rmrf $PytestParallelRmrf.ToLowerInvariant() `
         --python-jit $PythonJit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb `
         --trials (Join-Path $latestLogDir "fast_api_cov_trials.jsonl") `

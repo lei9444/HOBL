@@ -100,7 +100,8 @@ function Send-HoblWslTools {
         'coverage-numbits.patch', 'coverage-sqlite-keepopen.patch', 'coverage-buffered-lines.patch',
         'coverage-sysmon-ctx.patch', 'xdist-parallel-start.patch', 'xdist-early-exit.patch',
         'xdist-no-dup-cov.patch', 'xdist-fast-worker-exit.patch', 'pytest-cov-no-dup-worker.patch',
-        'pytest-cov-early-exit.patch', 'fast_api_wsl_run.sh')
+        'pytest-cov-early-exit.patch', 'coverage-bulk-combine.patch', 'pytest-cov-inc-combine.patch',
+        'pytest-no-double-gc.patch', 'pytest-fast-ctrl-exit.patch', 'fast_api_wsl_run.sh')
     $script = @'
 set -euo pipefail
 [[ $(id -u) != 0 ]] || { echo " ERROR - Root workload refused"; exit 1; }

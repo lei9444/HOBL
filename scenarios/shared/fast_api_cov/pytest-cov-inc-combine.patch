@@ -1,0 +1,97 @@
+Experimental delta against pytest-cov 7.1.0 (https://github.com/pytest-dev/pytest-cov).
+
+The MIT License
+
+Copyright (c) 2010 Meme Dough
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+--- a/pytest_cov/engine.py
++++ b/pytest_cov/engine.py
+@@ -310,6 +310,7 @@
+             self.cov.erase()
+         self.cov.start()
+         self.cov.config.paths['source'] = [self.topdir]
++        self._bulk_combiner = None
+ 
+     def configure_node(self, node):
+         """Workers need to know if they are collocated and what files have moved."""
+@@ -349,6 +350,22 @@
+             path = output['cov_worker_path']
+             self.cov.config.paths['source'].append(path)
+ 
++        if 'cov_worker_data_file' in output and 'cov_worker_data' not in output:
++            worker_file = output['cov_worker_data_file']
++            if worker_file and os.path.isfile(worker_file) and not self.combining_cov._no_disk:
++                if self._bulk_combiner is None:
++                    from coverage.data import BulkParallelCombiner
++                    self.combining_cov._init()
++                    self.combining_cov._init_data(suffix=None)
++                    self.combining_cov._post_init()
++                    if self.cov_append:
++                        self.combining_cov.load()
++                    self._bulk_combiner = BulkParallelCombiner(
++                        self.combining_cov.get_data(),
++                        aliases=self.combining_cov._make_aliases(),
++                    )
++                self._bulk_combiner.add_file(worker_file, keep=False)
++
+         # Record the worker types that contribute to the data file.
+         rinfo = node.gateway._rinfo()
+         node_desc = self.get_node_desc(rinfo.platform, rinfo.version_info)
+@@ -359,12 +376,25 @@
+         """Combines coverage data and sets the list of coverage objects to report on."""
+ 
+         # Combine all the suffix files into the data file.
+-        self.cov.stop()
+-        self.cov.save()
+-        self.cov = self.combining_cov
+-        self.cov.load()
+-        self.cov.combine()
+-        self.cov.save()
++        try:
++            self.cov.stop()
++            combiner = self._bulk_combiner
++            collector = getattr(self.cov, '_collector', None)
++            master_has_data = bool(
++                (collector is not None and getattr(collector, 'data', None))
++                or self.cov._data
++            )
++            if combiner is None or not combiner.combined_any or master_has_data:
++                self.cov.save()
++            self.cov = self.combining_cov
++            if combiner is None:
++                self.cov.load()
++                self.cov.combine()
++            else:
++                combiner.finish(message=self.cov._message)
++            self.cov.save()
++        finally:
++            self._bulk_combiner = None
+ 
+ 
+ class DistWorker(CovController):
+@@ -415,6 +445,7 @@
+             # If we are collocated then just inform the master of our
+             # data file to indicate that we have finished.
+             self.config.workeroutput['cov_worker_node_id'] = self.nodeid
++            self.config.workeroutput['cov_worker_data_file'] = self.cov.get_data().data_filename()
+         else:
+             self.cov.combine()
+             self.cov.save()

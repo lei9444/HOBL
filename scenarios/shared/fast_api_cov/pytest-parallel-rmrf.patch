@@ -1,0 +1,62 @@
+Experimental delta against pytest 9.1.1 (https://github.com/pytest-dev/pytest).
+
+The MIT License
+
+Copyright (c) 2004-2026 Holger Krekel and others
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+--- a/_pytest/pathlib.py
++++ b/_pytest/pathlib.py
+@@ -158,15 +158,32 @@
+     return long_path_prefix + path
+ 
+ 
+-def rm_rf(path: Path) -> None:
+-    """Remove the path contents recursively, even if some elements
+-    are read-only."""
++def _rm_rf_single(path: Path) -> None:
+     path = ensure_extended_length_path(path)
+     onerror = partial(on_rm_rf_error, start_path=path)
+     if sys.version_info >= (3, 12):
+         shutil.rmtree(str(path), onexc=onerror)
+     else:
+         shutil.rmtree(str(path), onerror=onerror)
++
++
++def rm_rf(path: Path) -> None:
++    """Remove contents, including read-only files, in bounded parallel subtrees."""
++    epath = ensure_extended_length_path(path)
++    if sys.platform == "win32":
++        try:
++            with os.scandir(epath) as entries:
++                dirs = [Path(entry.path) for entry in entries
++                        if entry.is_dir(follow_symlinks=False) and not entry.is_junction()]
++            if len(dirs) >= 4:
++                from concurrent.futures import ThreadPoolExecutor
++                with ThreadPoolExecutor(max_workers=min(6, len(dirs))) as pool:
++                    list(pool.map(_rm_rf_single, dirs))
++                _rm_rf_single(epath)
++                return
++        except OSError:
++            pass  # Retry through pytest's existing error/warning handler.
++    _rm_rf_single(epath)
+ 
+ 
+ def find_prefixed(root: Path, prefix: str) -> Iterator[os.DirEntry[str]]:

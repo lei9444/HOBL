@@ -25,8 +25,8 @@ re-prep is needed for an existing selected venv. See the Windows README's
 CPU-only section for the exact shared metric list and standalone CLI.
 
 `opt_profile` is a symmetric master dropdown: `custom` (default) preserves
-individual settings; `all` enables `cov_variant=combined` and all eight shared
-switches; `windows_only` and `stock` use `cov_variant=stock` and all eight switches
+individual settings; `all` enables `cov_variant=combined` and all eleven shared
+switches; `windows_only` and `stock` use `cov_variant=stock` and all eleven switches
 `off` on macOS. Non-`custom` presets override valid individual selections for the
 run, without changing their saved values. `hobl.log` lists the profile and every
 effective switch.
@@ -34,7 +34,7 @@ effective switch.
 To isolate Windows-only gains, select `mac_fast_api:opt_profile=windows_only`
 and `fast_api:opt_profile=windows_only`: Mac is stock, while Windows enables only
 `cov_winabs`, `realpath_variant`, `proactor_wakeup`, `win_nt_finalpath` and
-`protobuf_upb`. Keep Python, worker count and loops fixed. No re-prep is needed;
+`protobuf_upb` and `pytest_parallel_rmrf`. Keep Python, worker count and loops fixed. No re-prep is needed;
 the host resolves existing runner arguments, with no workload/script changes.
 
 The symmetric `python_version` dropdown selects **3.13.17 (default)**,
@@ -81,7 +81,7 @@ to the missing 3.15.2 build; resolved paths are logged. Prep versions stay uncha
 Prep exports its selected `PIP_INDEX_URL` into PEP 517 build isolation, including
 the locked PyYAML 6.0.3 source build on 3.15, retaining required dependency hashes.
 
-`mac_fast_api` defaults to `cov_variant=combined` and enables the same eight
+`mac_fast_api` defaults to `cov_variant=combined` and enables the same eleven
 cross-platform switches as Windows `fast_api`, each independently `on|off`:
 
 - `cov_numbits`
@@ -92,6 +92,22 @@ cross-platform switches as Windows `fast_api`, each independently `on|off`:
 - `xdist_no_dup_cov`
 - `cov_sysmon`
 - `xdist_fast_worker_exit`
+- `cov_bulk_combine`
+- `pytest_no_double_gc`
+- `pytest_fast_ctrl_exit`
+
+`cov_bulk_combine` reads coverage shards once and merges contexts/line bitmaps
+or arcs in memory, ingesting collocated worker data incrementally and publishing
+one SQLite transaction. Source shards survive until the transaction commits;
+bad shards warn and remain available. Append data, aliases and source tracers
+are preserved. The combiner is released at session finish, including failures.
+`pytest_no_double_gc` keeps the full unconfigure collection and uses generation
+0 at final cleanup; early abort still uses full GC and reports unraisable errors.
+`pytest_fast_ctrl_exit` runs exit handlers and flushes streams after coverage
+reporting, then skips interpreter finalization through native exit. Debugging,
+profiling and workers retain normal exit. Errors still fail the process.
+These packages are staged only when selected and source-attested in receipts;
+CPU-only mode skips them. `pytest_parallel_rmrf` is native-Windows-only.
 
 For an A/B comparison, keep the build/test workload, coverage, worker count,
 loops and tracing fixed and change only the selected switch, for example
@@ -99,7 +115,7 @@ loops and tracing fixed and change only the selected switch, for example
 Use the corresponding `fast_api:` parameters on Windows. Report the Windows-only
 settings separately: `cov_winabs`, `realpath_variant`, `proactor_wakeup` and
 `win_nt_finalpath` are not macOS options and their helpers are not uploaded.
-For a stock coverage/xdist baseline, use `cov_variant=stock` and all eight switches
+For a stock coverage/xdist baseline, use `cov_variant=stock` and all eleven switches
 `off`; `cov_variant=stock` alone does not disable the independent switches.
 
 The runner accepts `WORKERS LOOP_NUM COV_VARIANT [TRACE_DIR TRACE_TOKEN]` and

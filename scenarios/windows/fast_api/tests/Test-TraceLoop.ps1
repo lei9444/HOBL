@@ -188,6 +188,10 @@ if ($Case) {
                 $args[[array]::IndexOf($args, '--protobuf-upb') + 1] -ne $(if ($logSuffix -eq 'ARM64') { $ProtobufUpb } else { 'off' }) -or
                 $args[[array]::IndexOf($args, '--cov-sysmon') + 1] -ne $CovSysmon -or
                 $args[[array]::IndexOf($args, '--xdist-fast-worker-exit') + 1] -ne $XdistFastWorkerExit -or
+                $args[[array]::IndexOf($args, '--cov-bulk-combine') + 1] -ne $CovBulkCombine -or
+                $args[[array]::IndexOf($args, '--pytest-no-double-gc') + 1] -ne $PytestNoDoubleGc -or
+                $args[[array]::IndexOf($args, '--pytest-fast-ctrl-exit') + 1] -ne $PytestFastCtrlExit -or
+                $args[[array]::IndexOf($args, '--pytest-parallel-rmrf') + 1] -ne $PytestParallelRmrf -or
                 $args[[array]::IndexOf($args, '--python-jit') + 1] -ne $PythonJit) {
                 throw 'Path variant options not passed to overlay preparation/finalization.'
             }
@@ -317,6 +321,10 @@ if ($Case) {
     $WinNtFinalpath = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $CovSysmon = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $XdistFastWorkerExit = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    $CovBulkCombine = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    $PytestNoDoubleGc = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    $PytestFastCtrlExit = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    $PytestParallelRmrf = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $ProtobufUpb = if ($Case -eq 'SelectedSerial') { 'off' } else { 'on' }
     $logSuffix = if ($Case -in 'Default', 'CpuDefault') { 'x64' } else { 'ARM64' }
     $env:PIP_INDEX_URL = 'https://packagefeedproxy.microsoft.io/pypi/simple'
@@ -739,6 +747,15 @@ $bindSysmon = [scriptblock]::Create($runnerParameters + "`n`$CovSysmon")
 Assert ((& $bindSysmon) -eq 'on' -and (& $bindSysmon -CovSysmon off) -eq 'off') 'Sysmon defaults/override changed.'
 $bindFastExit = [scriptblock]::Create($runnerParameters + "`n`$XdistFastWorkerExit")
 Assert ((& $bindFastExit) -eq 'on' -and (& $bindFastExit -XdistFastWorkerExit off) -eq 'off') 'Fast worker exit defaults/override changed.'
+foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf') {
+    $binding = [scriptblock]::Create($runnerParameters + "`n`$$name")
+    $arguments = @{}; $arguments[$name] = 'off'
+    Assert ((& $binding) -eq 'on' -and (& $binding @arguments) -eq 'off') "$name runner binding/default incorrect."
+    $rejected = $false
+    $arguments[$name] = 'invalid'
+    try { & $binding @arguments | Out-Null } catch { $rejected = $true }
+    Assert $rejected "$name accepted invalid input."
+}
 $bindClang = [scriptblock]::Create($runnerParameters + "`n`$PythonDllClang")
 Assert ((& $bindClang) -eq 'off' -and (& $bindClang -PythonDllClang on) -eq 'on') 'Clang DLL defaults/override changed.'
 $invalidClang = $false

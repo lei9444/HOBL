@@ -20,22 +20,55 @@ Both `fast_api:opt_profile` and `mac_fast_api:opt_profile` offer:
 | Preset | Windows | macOS |
 | --- | --- | --- |
 | `custom` (default) | Preserve individual switch values | Preserve individual switch values |
-| `all` | All 14 optimization selections enabled | All 9 cross-platform selections enabled |
-| `windows_only` | Five Windows-only selections enabled; all cross-platform selections stock/off | All selections stock/off |
+| `all` | All 18 optimization selections enabled | All 12 cross-platform selections enabled |
+| `windows_only` | Six Windows-only selections enabled; all cross-platform selections stock/off | All selections stock/off |
 | `stock` | All selections stock/off | All selections stock/off |
 
 For the Windows-only comparison select `opt_profile=windows_only` on **both**
 machines, retaining identical Python version, workers, loops and workload.
-The five Windows-only selections are `cov_winabs=on`, `realpath_variant=exact`,
-`proactor_wakeup=iocp`, `win_nt_finalpath=on`, `protobuf_upb=on` (the existing x64
-runner still disables the ARM64 protobuf overlay). The nine shared selections
-are `cov_variant` plus the eight cross-platform on/off switches; their disabled
+The six Windows-only selections are `cov_winabs=on`, `realpath_variant=exact`,
+`proactor_wakeup=iocp`, `win_nt_finalpath=on`, `protobuf_upb=on`,
+`pytest_parallel_rmrf=on` (the existing x64
+runner still disables the ARM64 protobuf overlay). The twelve shared selections
+are `cov_variant` plus the eleven cross-platform on/off switches; their disabled
 values are `stock` and `off`, respectively.
 
 Non-`custom` presets override valid individual selections without changing their
 saved values; switch back to `custom` to resume individual A/B controls.
 `hobl.log` records the resolved profile and every effective switch. No re-prep,
 runner/workload changes or prep-version bump is required.
+Native Windows PPM and Defender exclusions are independent and default on:
+`opt_profile=stock` does not disable them. Use `ppm_tune=off` and
+`defender_exclude=off` explicitly for an untuned, unexcluded baseline.
+
+## Coverage combine and pytest cleanup
+
+These independent switches default to **on** on Windows, WSL2 and macOS:
+
+| Switch | Change |
+| --- | --- |
+| `cov_bulk_combine` | Reads each SQLite shard once, merges lines/arcs and contexts in memory, then writes one transaction. Collocated worker shards are ingested as workers finish; errored shards are retained and source files are deleted only after the merged transaction commits. |
+| `pytest_no_double_gc` | Keeps pytest's final full collection at unconfigure, then uses generation 0 at cleanup instead of a second full collection. Early-abort cleanup retains full GC and unraisable-error handling. |
+| `pytest_fast_ctrl_exit` | Runs controller exit handlers and flushes streams after pytest finishes, then uses native process exit. Debugger/profiler/worker runs retain normal exit. |
+
+Native Windows additionally defaults `pytest_parallel_rmrf=on`: pytest removes
+four or more direct non-link temp subdirectories with at most six threads,
+retaining its read-only-file handling and serial fallback. It is off in WSL
+and absent on macOS. CPU-only mode skips these pytest/coverage overlays.
+
+Use the corresponding `fast_api:` / `mac_fast_api:` flags for A/B comparisons.
+`opt_profile=all` enables them; `stock` disables them; `windows_only` enables
+only parallel removal on native Windows. `custom` honors individual values.
+`hobl.log` and coverage receipts record selections, staged module paths and
+exact source hashes. Pytest 9.1.1, pytest-cov 7.1.0 and coverage 7.17.2 stay
+pinned, with private, precompiled per-loop packages rather than venv edits.
+The bulk combiner preserves existing/append data, aliases and context bitmaps,
+with the original path retained for non-disk/unsupported data objects.
+Fast controller exit skips interpreter module finalization, not test teardown,
+coverage reporting or exit handlers; cleanup errors retain a failing status.
+No workload, coverage, timed phase or prep-version changes are required.
+Measure full FastAPI runs on each DUT; fixture parity does not establish a
+Windows, WSL or macOS wall-clock speedup.
 
 ## Optional Python JIT
 
@@ -93,7 +126,7 @@ The four Python selections remain available; default is 3.13.17. Separate
 `fast_api13_wsl[_<distro>][_py<version>]` markers and per-version venv receipts
 avoid invalidating native prep; `prep_version` stays 13.
 
-WSL accepts the nine portable optimization switches, with `opt_profile`
+WSL accepts the twelve portable optimization selections, with `opt_profile`
 resolved like macOS (`windows_only` becomes portable stock/off). Windows-only
 path, IOCP and protobuf overlays are disabled. `python_dll_clang=on` and
 `python_jit=on` are rejected. `cpu_only=on` and Windows-host PPM tuning still
@@ -122,8 +155,10 @@ keep workers/loops fixed and distinguish cold preparation from repeated runs.
 ## Optional temporary Defender path/process exclusions
 
 `fast_api:defender_exclude=on` temporarily adds native Windows FastAPI path and
-exact executable-path exclusions. Default is **off**, independent of
-`opt_profile`; it cannot be combined with `wsl=on`. With a resolved
+exact executable-path exclusions. Default is **on**, independent of
+`opt_profile`; set `fast_api:defender_exclude=off` for the unexcluded baseline.
+WSL logs that this selection is ignored and disables it for Linux ext4,
+but still recovers any pending native journal before prep. With a resolved
 `workload_drive`, the sole directory target is
 `<drive>\hobl_workloads\fast_api`. Without one, targets are `<dut_drive>\fastapi`
 and `<dut_drive>\hobl_bin\fast_api_resources`. Broad directories and reparse-point
@@ -569,6 +604,9 @@ Also disable `cov_numbits`, `cov_sqlite_keepopen`, `xdist_parallel_start`, and
 `xdist_early_exit` using the comparison block below, and set `cov_buffered_lines=off`
 and `xdist_no_dup_cov=off`, `win_nt_finalpath=off`, `protobuf_upb=off`,
 `cov_sysmon=off`, `xdist_fast_worker_exit=off`.
+Also set `cov_bulk_combine=off`, `pytest_no_double_gc=off`,
+`pytest_fast_ctrl_exit=off`, and `pytest_parallel_rmrf=off`, or use
+`opt_profile=stock` to resolve all optimization selections together.
 `realpath_variant=stock` loads verified original
 code rather than disabling the activation mechanism; use stock versus exact
 to isolate the code change from its receipt overhead.

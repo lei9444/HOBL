@@ -4,7 +4,7 @@
 set -euo pipefail
 root= version= receipt= results= workers=auto loop=1 cpu_only=off variant=combined
 start_time= distro=
-options=()
+options=(--cov-bulk-combine on --pytest-no-double-gc on --pytest-fast-ctrl-exit on)
 while (($#)); do
     [[ $# -ge 2 ]] || { echo " ERROR - Missing option value"; exit 1; }
     case "$1" in
@@ -18,7 +18,7 @@ while (($#)); do
         --cov-variant) variant=$2 ;;
         --start-time) start_time=$2 ;;
         --distro) distro=$2 ;;
-        --cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit)
+        --cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit|--cov-bulk-combine|--pytest-no-double-gc|--pytest-fast-ctrl-exit)
             [[ $2 == on || $2 == off ]] || { echo " ERROR - Invalid optimization selection"; exit 1; }
             options+=("$1" "$2") ;;
         *) echo " ERROR - Unknown WSL option: $1"; exit 1 ;;
