@@ -4,7 +4,7 @@
 set -euo pipefail
 root= version= receipt= results= workers=auto loop=1 cpu_only=off variant=combined
 start_time= distro=
-options=(--cov-bulk-combine on --pytest-no-double-gc on --pytest-fast-ctrl-exit on --python-mimalloc on)
+options=(--cov-bulk-combine on --pytest-no-double-gc on --pytest-fast-ctrl-exit on --python-mimalloc off)
 while (($#)); do
     [[ $# -ge 2 ]] || { echo " ERROR - Missing option value"; exit 1; }
     case "$1" in

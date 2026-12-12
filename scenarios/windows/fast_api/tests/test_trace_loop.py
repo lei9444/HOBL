@@ -134,7 +134,7 @@ class TraceLoopTests(unittest.TestCase):
                     'win_fast_platform': 'WinFastPlatform', 'win_lazy_mimetypes': 'WinLazyMimetypes',
                     'python_mimalloc': 'PythonMimalloc'}
         for name, flag in switches.items():
-            self.assertEqual(self.values['fast_api', name], 'on')
+            self.assertEqual(self.values['fast_api', name], 'off' if name == 'python_mimalloc' else 'on')
             self.values['fast_api', name] = 'invalid'
             with self.assertRaisesRegex(ValueError, name):
                 s.setUp()
@@ -163,6 +163,31 @@ class TraceLoopTests(unittest.TestCase):
                 for patch_name in ('coverage-bulk-combine.patch', 'pytest-cov-inc-combine.patch',
                                    'pytest-no-double-gc.patch', 'pytest-fast-ctrl-exit.patch'):
                     self.assertIn(patch_name, files)
+
+    def test_mimalloc_is_explicit_optin_independent_of_presets_native_and_wsl(self):
+        s = self.scenario
+        self.assertEqual(self.values['fast_api', 'python_mimalloc'], 'off')
+        s._call.side_effect = self.wsl_rpc
+        for wsl in ('off', 'on'):
+            for profile in ('custom', 'all', 'windows_only', 'stock'):
+                for selection in ('off', 'on'):
+                    with self.subTest(wsl=wsl, profile=profile, selection=selection):
+                        self.values.update({('fast_api', 'wsl'): wsl, ('fast_api', 'opt_profile'): profile,
+                                            ('fast_api', 'python_mimalloc'): selection})
+                        s._call.reset_mock()
+                        with self.assertLogs(level='INFO') as logs:
+                            s.setUp()
+                        self.assertEqual(s.python_mimalloc, selection)
+                        self.assertEqual(self.values['fast_api', 'python_mimalloc'], selection)
+                        self.assertTrue(any('effective switches:' in row and f'python_mimalloc={selection}' in row
+                                            for row in logs.output))
+                        expected_p1 = 'on' if wsl == 'off' and profile != 'stock' else 'off'
+                        self.assertEqual(s.win_fast_platform, expected_p1)
+                        self.assertEqual(s.win_lazy_mimetypes, expected_p1)
+                        s.runTest()
+                        runs = self.commands('fast_api_wsl_run.ps1' if wsl == 'on' else 'fast_api_run.ps1')
+                        self.assertEqual(len(runs), 5)
+                        self.assertTrue(all(f'-PythonMimalloc {selection}' in cmd for cmd in runs))
 
     def test_defender_recovery_probe_accepts_only_explicit_status_and_propagates_rpc_failure(self):
         s = self.scenario
@@ -578,6 +603,21 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
                 self.assertEqual(result.stdout, '7|malloc')
                 self.assertEqual((Path(temp) / 'allocator.txt').read_text(), choice)
 
+    @unittest.skipUnless(shutil.which('bash'), 'bash required for WSL parser test')
+    def test_wsl_shell_mimalloc_defaults_off_but_accepts_explicit_on(self):
+        source = (Path(__file__).parents[1] / 'fast_api_resources' / 'fast_api_wsl_run.sh').read_text(encoding='utf-8')
+        parser = source[:source.index('[[ $(id -u)')]
+        for selection in ('', 'on', 'off'):
+            with self.subTest(selection=selection):
+                args = f'--python-mimalloc {selection}' if selection else ''
+                result = subprocess.run([shutil.which('bash'), '-c', f'set -- {args}\n' + parser +
+                                         '\nprintf "%s\\n" "${options[@]}"'], capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                options = result.stdout.splitlines()
+                parsed = dict(zip(options[::2], options[1::2]))
+                self.assertEqual(parsed['--python-mimalloc'], selection or 'off')
+                self.assertEqual(parsed['--cov-bulk-combine'], 'on')
+
     def test_ppm_default_on_orders_apply_after_base_and_restore_before_collection(self):
         self.assertEqual(self.ppm_default, 'on')
         s = self.scenario
@@ -701,7 +741,6 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
             'xdist_parallel_start': 'on', 'xdist_early_exit': 'on', 'cov_buffered_lines': 'on',
             'xdist_no_dup_cov': 'on', 'cov_sysmon': 'on', 'xdist_fast_worker_exit': 'on',
             'cov_bulk_combine': 'on', 'pytest_no_double_gc': 'on', 'pytest_fast_ctrl_exit': 'on',
-            'python_mimalloc': 'on',
         }
         windows_only = {'cov_winabs': 'on', 'realpath_variant': 'exact', 'proactor_wakeup': 'iocp',
                         'win_nt_finalpath': 'on', 'protobuf_upb': 'on', 'pytest_parallel_rmrf': 'on',
@@ -725,7 +764,7 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
                     self.assertEqual({name: getattr(self.scenario, name) for name in all_on}, expected)
                     profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
                     logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
-                    self.assertEqual(logged, {**expected, 'python_dll_clang': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'python_jit': 'off', 'wsl': 'off', 'defender_exclude': 'off'})
+                    self.assertEqual(logged, {**expected, 'python_dll_clang': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'python_jit': 'off', 'python_mimalloc': 'off', 'wsl': 'off', 'defender_exclude': 'off'})
                     self.assertEqual({name: self.values['fast_api', name] for name in all_on}, individual)
                     self.scenario.checkPrepStatus.assert_called_once_with(['fast_api13_py3_13_17'])
                     self.scenario.runTest()

@@ -21,7 +21,7 @@ param(
     [ValidateSet('off', 'on')][string]$CovBulkCombine = 'on',
     [ValidateSet('off', 'on')][string]$PytestNoDoubleGc = 'on',
     [ValidateSet('off', 'on')][string]$PytestFastCtrlExit = 'on',
-    [ValidateSet('off', 'on')][string]$PythonMimalloc = 'on',
+    [ValidateSet('off', 'on')][string]$PythonMimalloc = 'off',
     [string]$TraceConfig = ''
 )
 $ErrorActionPreference = 'Stop'

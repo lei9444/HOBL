@@ -20,7 +20,7 @@ Both `fast_api:opt_profile` and `mac_fast_api:opt_profile` offer:
 | Preset | Windows | macOS |
 | --- | --- | --- |
 | `custom` (default) | Preserve individual switch values | Preserve individual switch values |
-| `all` | All 21 optimization selections enabled | All 13 cross-platform selections enabled |
+| `all` | All 20 preset-controlled optimization selections enabled | All 12 preset-controlled cross-platform selections enabled |
 | `windows_only` | Eight Windows-only selections enabled; all cross-platform selections stock/off | All selections stock/off |
 | `stock` | All selections stock/off | All selections stock/off |
 
@@ -29,8 +29,8 @@ machines, retaining identical Python version, workers, loops and workload.
 The eight Windows-only selections are `cov_winabs=on`, `realpath_variant=exact`,
 `proactor_wakeup=iocp`, `win_nt_finalpath=on`, `protobuf_upb=on`,
 `pytest_parallel_rmrf=on`, `win_fast_platform=on`, `win_lazy_mimetypes=on` (the existing x64
-runner still disables the ARM64 protobuf overlay). The thirteen shared selections
-are `cov_variant` plus the twelve cross-platform on/off switches; their disabled
+runner still disables the ARM64 protobuf overlay). The twelve shared preset selections
+are `cov_variant` plus the eleven cross-platform on/off switches; their disabled
 values are `stock` and `off`, respectively.
 
 Non-`custom` presets override valid individual selections without changing their
@@ -40,6 +40,9 @@ runner/workload changes or prep-version bump is required.
 Native Windows PPM and Defender exclusions are independent and default on:
 `opt_profile=stock` does not disable them. Use `ppm_tune=off` and
 `defender_exclude=off` explicitly for an untuned, unexcluded baseline.
+`python_mimalloc` is a separate default-off opt-in: no preset changes it, including
+`all` and `stock`. P1 (`win_fast_platform` and `win_lazy_mimetypes`) remains
+default-on for native Windows and enabled by `windows_only`/`all`.
 
 ## Coverage combine and pytest cleanup
 
@@ -47,7 +50,7 @@ These independent switches default to **on** on Windows, WSL2 and macOS:
 
 | Switch | Change |
 | --- | --- |
-| `cov_bulk_combine` | Reads each SQLite shard once, merges lines/arcs and contexts in memory, then writes one transaction. Collocated worker shards are ingested as workers finish; errored shards are retained and source files are deleted only after the merged transaction commits. |
+| `cov_bulk_combine` | Reads each SQLite shard once, merges lines/arcs and contexts in memory, then writes one transaction. Line-bit rows are inserted in `(file_id, context_id)` index order to improve subsequent report-read locality. Collocated worker shards are ingested as workers finish; errored shards are retained and source files are deleted only after the merged transaction commits. |
 | `pytest_no_double_gc` | Keeps pytest's final full collection at unconfigure, then uses generation 0 at cleanup instead of a second full collection. Early-abort cleanup retains full GC and unraisable-error handling. |
 | `pytest_fast_ctrl_exit` | Runs controller exit handlers and flushes streams after pytest finishes, then uses native process exit. Debugger/profiler/worker runs retain normal exit. |
 
@@ -90,8 +93,12 @@ registry in stock order, then replay known-file and user `add_type` overrides.
 Explicit file initialization and explicit registry reads retain stock behavior.
 Registry queries are read-only and synchronized per instance.
 
-`python_mimalloc=on` defaults on for Windows, WSL and macOS, is enabled by `all`
-and disabled by `stock`/`windows_only`. It affects **only timed pytest**, not
+`python_mimalloc` defaults **off** for Windows, WSL and macOS and is independent
+of every `opt_profile`, like `python_jit`/`cpu_only`. Explicitly set
+`fast_api:python_mimalloc=on` (macOS: `mac_fast_api:python_mimalloc=on`) to opt in;
+`all` does not enable it and `stock`/`windows_only` do not override an explicit
+selection. A Windows Lab regression prompted this default change on all platforms.
+It affects **only timed pytest**, not
 Build, overlay prepare/finalize or CPU-only mode. Preparation probes the actual
 selected interpreter without `-I`/`-E` (which ignore `PYTHONMALLOC`).
 Python 3.12 or a build without mimalloc logs a fallback to effective `off`;
@@ -162,7 +169,7 @@ The four Python selections remain available; default is 3.13.17. Separate
 `fast_api13_wsl[_<distro>][_py<version>]` markers and per-version venv receipts
 avoid invalidating native prep; `prep_version` stays 13.
 
-WSL accepts the thirteen portable optimization selections, with `opt_profile`
+WSL accepts the twelve portable preset selections plus standalone mimalloc, with `opt_profile`
 resolved like macOS (`windows_only` becomes portable stock/off). Windows-only
 path, IOCP and protobuf overlays are disabled. `python_dll_clang=on` and
 `python_jit=on` are rejected. `cpu_only=on` and Windows-host PPM tuning still

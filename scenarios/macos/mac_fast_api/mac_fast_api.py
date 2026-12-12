@@ -42,7 +42,7 @@ class MacFastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'cov_bulk_combine', 'on', desc="Incrementally merge coverage shards with one bulk SQLite transaction.", valOptions=['off', 'on'])
     Params.setDefault(module, 'pytest_no_double_gc', 'on', desc="Avoid pytest's second full GC after unconfigure.", valOptions=['off', 'on'])
     Params.setDefault(module, 'pytest_fast_ctrl_exit', 'on', desc="Exit the pytest controller after exit handlers and stream flushes.", valOptions=['off', 'on'])
-    Params.setDefault(module, 'python_mimalloc', 'on', desc="Use mimalloc only during pytest when supported; otherwise log effective off.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'python_mimalloc', 'off', desc="Opt into mimalloc only during pytest when supported; independent of optimization presets, otherwise log effective off.", valOptions=['off', 'on'])
     Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
 
     def _ensure_askpass(self):
@@ -130,13 +130,12 @@ class MacFastApi(core.app_scenario.Scenario):
             'xdist_parallel_start': 'on', 'xdist_early_exit': 'on', 'cov_buffered_lines': 'on',
             'xdist_no_dup_cov': 'on', 'cov_sysmon': 'on', 'xdist_fast_worker_exit': 'on',
             'cov_bulk_combine': 'on', 'pytest_no_double_gc': 'on', 'pytest_fast_ctrl_exit': 'on',
-            'python_mimalloc': 'on',
         }
         if self.opt_profile != 'custom':
             for name, enabled_value in optimizations.items():
                 setattr(self, name, enabled_value if self.opt_profile == 'all' else ('stock' if name == 'cov_variant' else 'off'))
         logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,
-                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'cpu_only', 'python_jit')))
+                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'cpu_only', 'python_jit', 'python_mimalloc')))
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 

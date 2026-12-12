@@ -55,7 +55,7 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'pytest_parallel_rmrf', 'on', desc="Remove independent pytest temp subdirectories in parallel on native Windows.", valOptions=['off', 'on'])
     Params.setDefault(module, 'win_fast_platform', 'on', desc="Avoid Windows WMI for platform information with verified OS/environment fallbacks.", valOptions=['off', 'on'])
     Params.setDefault(module, 'win_lazy_mimetypes', 'on', desc="Read Windows MIME registry entries on demand; preserve reverse lookups and overrides.", valOptions=['off', 'on'])
-    Params.setDefault(module, 'python_mimalloc', 'on', desc="Use mimalloc only during pytest when the selected runtime supports it; otherwise log effective off.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'python_mimalloc', 'off', desc="Opt into mimalloc only during pytest when supported; independent of optimization presets, otherwise log effective off.", valOptions=['off', 'on'])
     Params.setDefault(module, 'python_dll_clang', 'off', desc="Temporarily use the DUT-staged python313_clang23_full_lto_lse_pgo.dll or python314_clang23_tailcall_full_lto_lse_pgo.dll in the matching private workload runtime (Windows ARM64 3.13.17/3.14.10).", valOptions=['off', 'on'])
     Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
     Params.setDefault(module, 'ppm_tune', 'on', desc="Temporarily tune Windows AC PPM and restore original scheme/overlay values; defer to the global ppm_tune tool when enabled.", valOptions=['off', 'on'])
@@ -197,7 +197,6 @@ class FastApi(core.app_scenario.Scenario):
             'xdist_parallel_start': 'on', 'xdist_early_exit': 'on', 'cov_buffered_lines': 'on',
             'xdist_no_dup_cov': 'on', 'cov_sysmon': 'on', 'xdist_fast_worker_exit': 'on',
             'cov_bulk_combine': 'on', 'pytest_no_double_gc': 'on', 'pytest_fast_ctrl_exit': 'on',
-            'python_mimalloc': 'on',
         }
         windows_only = {
             'cov_winabs': 'on', 'realpath_variant': 'exact', 'proactor_wakeup': 'iocp',
@@ -214,7 +213,7 @@ class FastApi(core.app_scenario.Scenario):
             for name in windows_only:
                 setattr(self, name, 'off')
         logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,
-                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'python_dll_clang', 'cpu_only', 'ppm_tune', 'python_jit', 'wsl', 'defender_exclude')))
+                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'python_dll_clang', 'cpu_only', 'ppm_tune', 'python_jit', 'python_mimalloc', 'wsl', 'defender_exclude')))
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 

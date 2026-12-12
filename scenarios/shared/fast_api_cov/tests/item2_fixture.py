@@ -124,6 +124,30 @@ class Item2Tests(unittest.TestCase):
         self.assertTrue(invalid.exists() and Path(wrong.data_filename()).exists())
         self.assertNotIn("schema.py", result.measured_files())
 
+    def test_bulk_line_bits_are_inserted_in_file_context_index_order(self):
+        for append in (False, True):
+            with self.subTest(append=append):
+                name = f"ordered-{append}"
+                result = self.data(name, rows={"existing.py": {7}} if append else {}, context="append")
+                shards = [
+                    self.data(name + ".worker1", rows={"one.py": {1}, "two.py": {2}, "three.py": {3}}, context="test_b"),
+                    self.data(name + ".worker2", rows={"three.py": {4}, "one.py": {5}, "two.py": {6}}, context="test_a"),
+                ]
+                combiner = BulkParallelCombiner(result)
+                for shard in shards:
+                    combiner.add_file(shard.data_filename(), keep=True)
+                # Exercise genuinely interleaved keys before the final batched insert.
+                keys = list(combiner.merged_bits)
+                self.assertNotEqual(keys, sorted(keys))
+                combiner.finish()
+                with result._connect() as db:
+                    rows = db.con.execute("SELECT file_id, context_id, numbits FROM line_bits ORDER BY rowid").fetchall()
+                self.assertEqual([row[:2] for row in rows], sorted(combiner.merged_bits))
+                self.assertEqual({row[:2]: row[2] for row in rows}, combiner.merged_bits)
+                self.assertEqual(set(result.lines("one.py")), {1, 5})
+                result.set_query_context("test_a")
+                self.assertEqual(result.lines("one.py"), [5])
+
     def test_mode_mismatch_slug_and_invalid_tables_preserve_accumulator(self):
         result = self.data("main", rows={"one.py": {1}})
         branch = self.data("branch", arcs=True, rows={"branch.py": {(1, 2)}})

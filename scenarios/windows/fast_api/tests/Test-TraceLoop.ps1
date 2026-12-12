@@ -765,13 +765,20 @@ $bindFastExit = [scriptblock]::Create($runnerParameters + "`n`$XdistFastWorkerEx
 Assert ((& $bindFastExit) -eq 'on' -and (& $bindFastExit -XdistFastWorkerExit off) -eq 'off') 'Fast worker exit defaults/override changed.'
 foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf', 'WinFastPlatform', 'WinLazyMimetypes', 'PythonMimalloc') {
     $binding = [scriptblock]::Create($runnerParameters + "`n`$$name")
-    $arguments = @{}; $arguments[$name] = 'off'
-    Assert ((& $binding) -eq 'on' -and (& $binding @arguments) -eq 'off') "$name runner binding/default incorrect."
+    $default = if ($name -eq 'PythonMimalloc') { 'off' } else { 'on' }
+    $override = if ($default -eq 'off') { 'on' } else { 'off' }
+    $arguments = @{}; $arguments[$name] = $override
+    Assert ((& $binding) -eq $default -and (& $binding @arguments) -eq $override) "$name runner binding/default incorrect."
     $rejected = $false
     $arguments[$name] = 'invalid'
     try { & $binding @arguments | Out-Null } catch { $rejected = $true }
     Assert $rejected "$name accepted invalid input."
 }
+$wslParameters = (Get-Command (Join-Path $resources 'fast_api_wsl_run.ps1')).ScriptBlock.Ast.ParamBlock.Extent.Text
+$bindWslAllocator = [scriptblock]::Create($wslParameters + "`n`$PythonMimalloc")
+$wslOptions = @{ startTime = '2026-12-13T00:00:00+00:00'; PrepReceipt = 'fast_api13_wsl_py3_13_17.ready' }
+Assert ((& $bindWslAllocator @wslOptions) -eq 'off' -and
+    (& $bindWslAllocator @wslOptions -PythonMimalloc on) -eq 'on') 'WSL mimalloc must be an explicit opt-in.'
 $bindClang = [scriptblock]::Create($runnerParameters + "`n`$PythonDllClang")
 Assert ((& $bindClang) -eq 'off' -and (& $bindClang -PythonDllClang on) -eq 'on') 'Clang DLL defaults/override changed.'
 $invalidClang = $false

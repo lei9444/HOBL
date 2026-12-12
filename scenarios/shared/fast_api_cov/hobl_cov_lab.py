@@ -28,7 +28,7 @@ ENGINE_SHA256 = {
 }
 DATA_SHA256 = {
     "off": "6038af3f8b7b4c2d685715117564baff3d36e12ea6cccc3173d51f3964342a98",
-    "on": "b5d697b2fcce42f9195d8098652e5f9291a3d2901510de4a88f40b445bfdee56",
+    "on": "93dec6ea16d5ab5f4645855b2d00eaa1574bb1346521b40219ba650fac21e36c",
 }
 PYTEST_PATCHES = {
     "pytest_no_double_gc": ("_pytest/unraisableexception.py", "pytest-no-double-gc.patch", {

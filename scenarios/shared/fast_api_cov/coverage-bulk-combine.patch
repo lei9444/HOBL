@@ -231,7 +231,7 @@ Upstream notices: https://github.com/coveragepy/coveragepy/blob/7.17.2/NOTICE.tx
 +                        raw.executemany("INSERT OR IGNORE INTO arc(file_id, context_id, fromno, tono) VALUES (?, ?, ?, ?)", self.merged_arcs)
 +                    else:
 +                        raw.executemany("INSERT OR REPLACE INTO line_bits(file_id, context_id, numbits) VALUES (?, ?, ?)",
-+                                        ((fid, cid, nb) for (fid, cid), nb in self.merged_bits.items()))
++                                        ((fid, cid, nb) for (fid, cid), nb in sorted(self.merged_bits.items())))
 +                    raw.executemany("INSERT OR REPLACE INTO tracer(file_id, tracer) VALUES (?, ?)", self.tracers.items())
 +                    raw.commit()
 +                except self._sqlite3.Error:

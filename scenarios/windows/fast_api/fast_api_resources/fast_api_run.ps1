@@ -34,7 +34,7 @@ param(
     [ValidateSet('off', 'on')][string]$PytestParallelRmrf = "on",
     [ValidateSet('off', 'on')][string]$WinFastPlatform = "on",
     [ValidateSet('off', 'on')][string]$WinLazyMimetypes = "on",
-    [ValidateSet('off', 'on')][string]$PythonMimalloc = "on"
+    [ValidateSet('off', 'on')][string]$PythonMimalloc = "off"
 )
 if ($PythonJit -eq 'on' -and ($PythonVersion -notin '3.14.10', '3.15.2' -or $PythonDllClang -eq 'on')) {
     throw " ERROR - python_jit=on requires Python 3.14.10/3.15.2 without python_dll_clang."

@@ -178,7 +178,7 @@ class CoverageOverlayTests(unittest.TestCase):
                                     env={**os.environ, "PYTHONPATH": str(overlay)}, capture_output=True,
                                     text=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("Ran 9 tests", result.stderr)
+            self.assertIn("Ran 10 tests", result.stderr)
 
     def test_new_optimizations_keep_coverage_contexts_across_variants_serial_and_parallel(self):
         baseline = None

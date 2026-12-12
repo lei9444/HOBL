@@ -22,7 +22,7 @@ XDIST_FAST_WORKER_EXIT="on"
 COV_BULK_COMBINE="on"
 PYTEST_NO_DOUBLE_GC="on"
 PYTEST_FAST_CTRL_EXIT="on"
-PYTHON_MIMALLOC="on"
+PYTHON_MIMALLOC="off"
 if [ "$#" -gt 0 ]; then shift; fi
 if [ "$#" -gt 0 ]; then shift; fi
 POSITION=0

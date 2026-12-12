@@ -36,7 +36,8 @@ SHARED_FILES = ['hobl_cov_lab.py', 'hobl_cpu_probe.py', 'report-reuse.patch', 'c
 
 def switch_args(values=None):
     values = values or {}
-    return [token for name in CROSS_PLATFORM_SWITCHES for token in ('--' + name.replace('_', '-'), values.get(name, 'on'))]
+    return [token for name in CROSS_PLATFORM_SWITCHES
+            for token in ('--' + name.replace('_', '-'), values.get(name, 'off' if name == 'python_mimalloc' else 'on'))]
 
 
 def load(name, path):
@@ -72,8 +73,9 @@ class HostTests(unittest.TestCase):
         s._check_remote_file_exists = Mock(return_value=True)
 
     def test_optimization_profiles_resolve_exact_values_and_log_forwarded_switches(self):
-        all_on = dict(cov_variant='combined', **dict.fromkeys(CROSS_PLATFORM_SWITCHES, 'on'))
-        stock = dict(cov_variant='stock', **dict.fromkeys(CROSS_PLATFORM_SWITCHES, 'off'))
+        presets = tuple(name for name in CROSS_PLATFORM_SWITCHES if name != 'python_mimalloc')
+        all_on = dict(cov_variant='combined', **dict.fromkeys(presets, 'on'))
+        stock = dict(cov_variant='stock', **dict.fromkeys(presets, 'off'))
         self.assertEqual(self.values['mac_fast_api', 'opt_profile'], 'custom')
         self.assertEqual({name: self.values['mac_fast_api', name] for name in all_on}, all_on)
         overrides = dict(stock, cov_variant='reuse')
@@ -93,7 +95,7 @@ class HostTests(unittest.TestCase):
                     self.assertEqual({name: getattr(s, name) for name in all_on}, expected)
                     profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
                     logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
-                    self.assertEqual(logged, {**expected, 'cpu_only': 'off', 'python_jit': 'off'})
+                    self.assertEqual(logged, {**expected, 'cpu_only': 'off', 'python_jit': 'off', 'python_mimalloc': 'off'})
                     self.assertEqual({name: self.values['mac_fast_api', name] for name in all_on}, individual)
                     s.checkPrepStatus.assert_called_once_with(['mac_fast_api11_py3_13_17'])
                     s.runTest()
@@ -126,6 +128,26 @@ class HostTests(unittest.TestCase):
                 self.scenario.setUp()
             self.scenario._call.assert_not_called()
             self.scenario._upload.assert_not_called()
+
+    def test_mimalloc_is_explicit_optin_independent_of_every_preset(self):
+        s = self.scenario
+        self.assertEqual(self.values['mac_fast_api', 'python_mimalloc'], 'off')
+        for profile in ('custom', 'all', 'windows_only', 'stock'):
+            for selection in ('off', 'on'):
+                with self.subTest(profile=profile, selection=selection):
+                    self.values.update({('mac_fast_api', 'opt_profile'): profile,
+                                        ('mac_fast_api', 'python_mimalloc'): selection})
+                    s._call.reset_mock()
+                    with self.assertLogs(level='INFO') as logs:
+                        s.setUp()
+                    self.assertEqual(s.python_mimalloc, selection)
+                    self.assertEqual(self.values['mac_fast_api', 'python_mimalloc'], selection)
+                    self.assertTrue(any('effective switches:' in row and f'python_mimalloc={selection}' in row
+                                        for row in logs.output))
+                    s.runTest()
+                    self.assertEqual(s._call.call_count, 5)
+                    self.assertTrue(all(f'--python-mimalloc {selection}' in call.args[0][1]
+                                        for call in s._call.call_args_list))
 
     def test_invalid_optimization_profile_precedes_rpc_or_prep(self):
         for profile in ('', 'Custom', 'ALL', 'windows-only', 'stock --other'):
@@ -306,7 +328,7 @@ class HostTests(unittest.TestCase):
 
     def test_cross_platform_switches_validate_before_remote_operations(self):
         for name in CROSS_PLATFORM_SWITCHES:
-            self.assertEqual(self.values['mac_fast_api', name], 'on')
+            self.assertEqual(self.values['mac_fast_api', name], 'off' if name == 'python_mimalloc' else 'on')
             for value in ('', 'ON', 'invalid', 'off --other'):
                 with self.subTest(name=name, value=value):
                     self.values['mac_fast_api', name] = value
@@ -1022,11 +1044,13 @@ exit 7
             ['auto', '2', '/trace/dir', 'token', 'stock', 'unexpected'],
             ['auto', '2', '--unknown', 'on'],
         ]
-        accepted = [(args, expected + ['on'] * len(CROSS_PLATFORM_SWITCHES)) for args, expected in accepted]
+        defaults = ['off' if name == 'python_mimalloc' else 'on' for name in CROSS_PLATFORM_SWITCHES]
+        accepted = [(args, expected + defaults) for args, expected in accepted]
         for name in CROSS_PLATFORM_SWITCHES:
-            options = switch_args({name: 'off'})
+            value = 'on' if name == 'python_mimalloc' else 'off'
+            options = switch_args({name: value})
             expected = ['2', '3', 'combined', '/trace/dir', 'token']
-            expected += ['off' if key == name else 'on' for key in CROSS_PLATFORM_SWITCHES]
+            expected += [value if key == name else default for key, default in zip(CROSS_PLATFORM_SWITCHES, defaults)]
             accepted.extend([
                 (['2', '3', 'combined'] + options + ['/trace/dir', 'token'], expected),
                 (['2', '3', '/trace/dir', 'token'] + options + ['combined'], expected),
@@ -1055,9 +1079,9 @@ exit 7
         accepted = [(args, expected + ['off']) for args, expected in accepted]
         accepted.extend([
             (['2', '1', 'stock', '--cpu-only', 'on'], ['2', '1', 'stock', '', ''] +
-             ['on'] * len(CROSS_PLATFORM_SWITCHES) + ['3.13.17', '.venv-3.13.17', 'on']),
+             defaults + ['3.13.17', '.venv-3.13.17', 'on']),
             (['2', '1', '/trace/dir', 'token', '--cpu-only', 'on'], ['2', '1', 'combined', '/trace/dir', 'token'] +
-             ['on'] * len(CROSS_PLATFORM_SWITCHES) + ['3.13.17', '.venv-3.13.17', 'on']),
+             defaults + ['3.13.17', '.venv-3.13.17', 'on']),
         ])
         rejected.extend([['2', '1', '--cpu-only'], ['2', '1', '--cpu-only', 'ON'], ['2', '1', '--cpu-only', 'invalid']])
         rejected.append(['auto', '1', '--python-version'])
