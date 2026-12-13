@@ -40,6 +40,18 @@ def verify(runtime, venv=None):
         raise ValueError(f"expected prefix {prefix} and base {base}, got {sys.prefix} and {sys.base_prefix}")
     print(f"FastAPI base prefix: {base}")
     for label, (location, expected) in locations.items():
+        if label == "executable" and venv is not None and Path(location).is_symlink():
+            exe = Path(location)
+            parent = exe.parent.resolve(strict=True)
+            if (not parent.is_relative_to(prefix) or parent.stat().st_dev != volume
+                    or exe.lstat().st_dev != volume or exe.name.lower() != "python.exe"):
+                raise ValueError(f"{label} symlink at {exe} is not under {prefix} on the selected volume")
+            target = exe.resolve(strict=True)
+            base_exe = (base / "python.exe").resolve(strict=True)
+            if target != base_exe or not target.is_relative_to(base) or target.stat().st_dev != volume:
+                raise ValueError(f"{label} symlink target {target} is not {base_exe} on the selected volume")
+            print(f"FastAPI {label}: {parent / exe.name} -> {target}")
+            continue
         path = Path(location).resolve(strict=True)
         if not path.is_relative_to(expected) or path.stat().st_dev != volume:
             raise ValueError(f"{label} at {path} is not under {expected} on the selected volume")

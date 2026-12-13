@@ -1455,5 +1455,89 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
                 self.assertEqual(result.returncode == 0, (available and enabled) if selection == 'on' else not enabled)
 
 
+@unittest.skipUnless(sys.platform == 'win32', 'Windows runtime verification')
+class RuntimeVerifyTests(unittest.TestCase):
+    def test_verify_venv_normal_launcher_and_symlinks(self):
+        import sysconfig
+        helper = Path(__file__).parents[1] / 'fast_api_resources' / 'fast_api_runtime.py'
+        version = sys.version.split()[0] + ('-arm' if sysconfig.get_platform() == 'win-arm64' else '')
+        with tempfile.TemporaryDirectory(prefix='hobl-runtime-verify-') as tmp:
+            root = Path(tmp)
+            runtime = root / ('python-' + version)
+            venv = root / '.venv'
+            subprocess.run([sys._base_executable, '-I', '-B', str(helper), 'stage', str(runtime), version],
+                           check=True, capture_output=True, text=True, timeout=120)
+            subprocess.run([str(runtime / 'python.exe'), '-I', '-m', 'venv', '--without-pip', str(venv)],
+                           check=True, capture_output=True, text=True, timeout=60)
+            launcher = venv / 'Scripts' / 'python.exe'
+            env = {**os.environ, 'PATH': str(runtime) + os.pathsep + os.environ.get('PATH', '')}
+
+            # Normal non-symlink venv launcher passes.
+            normal = subprocess.run([str(launcher), '-I', '-B', str(helper), 'verify',
+                                     str(runtime), version, '--venv', str(venv)],
+                                    env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(normal.returncode, 0, normal.stdout + normal.stderr)
+            self.assertIn('FastAPI executable:', normal.stdout)
+
+            # Real symlink to the private base runtime passes.
+            launcher.unlink()
+            launcher.symlink_to(runtime / 'python.exe')
+            linked = subprocess.run([str(launcher), '-I', '-B', str(helper), 'verify',
+                                     str(runtime), version, '--venv', str(venv)],
+                                    env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(linked.returncode, 0, linked.stdout + linked.stderr)
+            self.assertIn('->', linked.stdout)
+
+            # Rogue symlink pointing outside the private runtime is rejected.
+            launcher.unlink()
+            launcher.symlink_to(Path(sys._base_executable).resolve(strict=True))
+            rogue = subprocess.run([str(launcher), '-I', '-B', str(helper), 'verify',
+                                    str(runtime), version, '--venv', str(venv)],
+                                   env=env, capture_output=True, text=True, timeout=30)
+            self.assertNotEqual(rogue.returncode, 0, rogue.stdout + rogue.stderr)
+            self.assertIn('ERROR - FastAPI Python runtime:', rogue.stderr)
+
+            # Direct verify() checks for symlink target, location, and name enforcement.
+            spec = importlib.util.spec_from_file_location('fast_api_runtime', helper)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            outside = root / 'outside'
+            outside.mkdir()
+            outside_exe = outside / 'python.exe'
+            outside_exe.write_bytes(b'outside')
+            wrong_name_link = venv / 'Scripts' / 'other.exe'
+            wrong_name_link.symlink_to(runtime / 'python.exe')
+            escape_dir = root / 'escape'
+            escape_dir.mkdir()
+            escape_link = escape_dir / 'python.exe'
+            escape_link.symlink_to(runtime / 'python.exe')
+            fake_dll = str(runtime / 'python3.dll')
+            (runtime / 'python3.dll').touch()
+            fake_stdlib = str(runtime / 'Lib')
+            fake_encodings = str(runtime / 'Lib' / 'encodings' / '__init__.py')
+            with patch.object(sys, 'prefix', str(venv)), \
+                    patch.object(sys, 'base_prefix', str(runtime)), \
+                    patch.object(sys, '_base_executable', str(runtime / 'python.exe')), \
+                    patch.object(module._winapi, 'GetModuleFileName', return_value=fake_dll), \
+                    patch.object(module.sysconfig, 'get_path', return_value=fake_stdlib), \
+                    patch.object(module.encodings, '__file__', fake_encodings):
+                launcher.unlink()
+                launcher.symlink_to(outside_exe)
+                with patch.object(sys, 'executable', str(launcher)), \
+                        self.assertRaisesRegex(ValueError, 'symlink target'):
+                    module.verify(runtime, venv)
+                with patch.object(sys, 'executable', str(escape_link)), \
+                        self.assertRaisesRegex(ValueError, 'symlink at'):
+                    module.verify(runtime, venv)
+                with patch.object(sys, 'executable', str(wrong_name_link)), \
+                        self.assertRaisesRegex(ValueError, 'symlink at'):
+                    module.verify(runtime, venv)
+                # Non-venv verification keeps the existing strict non-symlink check.
+                with patch.object(sys, 'prefix', str(runtime)), \
+                        patch.object(sys, 'executable', str(launcher)), \
+                        self.assertRaisesRegex(ValueError, 'executable at'):
+                    module.verify(runtime)
+
+
 if __name__ == '__main__':
     unittest.main()
