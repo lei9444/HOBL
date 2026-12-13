@@ -46,7 +46,7 @@ unset PIP_EXTRA_INDEX_URL PIP_FIND_LINKS
 export PYTHON_JIT=0 PYTHONIOENCODING=utf-8 PIP_CONFIG_FILE=/dev/null
 export PIP_INDEX_URL=https://packagefeedproxy.microsoft.io/pypi/simple
 export PIP_CACHE_DIR="$root/cache/pip" UV_CACHE_DIR="$root/cache/uv"
-"$python" -c "import sys; assert sys.version.split()[0]=='$version'; assert not (hasattr(sys,'_jit') and sys._jit.is_enabled()); print(sys.version)"
+"$python" -c "import sys,sysconfig; cfg=sysconfig.get_config_var('CONFIG_ARGS') or ''; assert sys.version.split()[0]=='$version'; assert not (hasattr(sys,'_jit') and sys._jit.is_enabled()); pgo='on' if '--enable-optimizations' in cfg else 'off'; lto='on' if '--with-lto' in cfg else 'off'; shared='on' if '--enable-shared' in cfg else 'off'; print(f'{sys.version} | pgo={pgo} lto={lto} shared={shared} | CONFIG_ARGS={cfg}')"
 lab=
 cleanup() {
     code=$?

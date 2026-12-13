@@ -62,7 +62,7 @@ trap cleanup EXIT
 mkdir -p "$root/toolchain"
 prefix="$root/python-$version"
 python="$prefix/bin/python3"
-if ! [[ -x $python ]] || ! "$python" -c "import ssl,sqlite3,zlib,sys; assert sys.version.split()[0] == '$version'"; then
+if ! [[ -x $python ]] || ! "$python" -c "import ssl,sqlite3,zlib,sys,sysconfig; cfg = sysconfig.get_config_var('CONFIG_ARGS') or ''; assert sys.version.split()[0] == '$version' and '--enable-optimizations' in cfg and '--with-lto' in cfg and '--enable-shared' not in cfg"; then
     build=$(mktemp -d "$root/build-python-XXXXXXXX")
     ssl_options=()
     ssl_major=$(openssl version | awk '{split($2,v,"."); print v[1]}')
@@ -86,12 +86,18 @@ if ! [[ -x $python ]] || ! "$python" -c "import ssl,sqlite3,zlib,sys; assert sys
     tar -xf "$build/python.tar.xz" -C "$build"
     (
         cd "$build/Python-$version"
-        ./configure --prefix="$prefix" --enable-shared LDFLAGS="-Wl,-rpath,$prefix/lib" "${ssl_options[@]}"
+        ./configure --prefix="$prefix" --enable-optimizations --with-lto "${ssl_options[@]}"
         make -j"$(nproc)"
+        if [[ -e $prefix || -L $prefix ]]; then
+            case "$prefix" in
+                "$root/python-$version") rm -rf -- "$prefix" ;;
+                *) echo " ERROR - Refusing unexpected Python prefix cleanup: $prefix" >&2; exit 1 ;;
+            esac
+        fi
         make install
     )
 fi
-"$python" -c "import ssl,sqlite3,zlib,sys; assert sys.version.split()[0] == '$version'; print(sys.version,ssl.OPENSSL_VERSION)"
+"$python" -c "import ssl,sqlite3,zlib,sys,sysconfig; cfg = sysconfig.get_config_var('CONFIG_ARGS') or ''; assert sys.version.split()[0] == '$version' and '--enable-optimizations' in cfg and '--with-lto' in cfg and '--enable-shared' not in cfg; print(sys.version, ssl.OPENSSL_VERSION, 'pgo=on lto=on shared=off')"
 checkout="$root/fastapi"
 if [[ ! -d $checkout ]]; then
     git clone --depth 1 --branch 0.162.5 https://github.com/fastapi/fastapi.git "$checkout"
@@ -99,7 +105,7 @@ fi
 cd "$checkout"
 [[ $(git rev-parse HEAD) == 5add7a458d629b07311d48261f696b5ac2bb9a5f ]] || { echo " ERROR - Unexpected FastAPI revision; preserving checkout"; exit 1; }
 venv="$root/.venv-$version"
-"$python" -m venv "$venv"
+"$python" -m venv --clear "$venv"
 "$venv/bin/python" -m pip install --index-url "$PIP_INDEX_URL" uv==0.12.23
 "$venv/bin/uv" export --frozen --offline --no-python-downloads --python "$venv/bin/python" \
     --no-dev --group tests --extra all --no-emit-project --format requirements.txt \

@@ -227,13 +227,16 @@ The distro's non-root default user runs the workload; a root-default distro
 gets a non-root `hobl` user. Root is used only for unattended bootstrap.
 
 Prep installs missing Ubuntu/Debian build dependencies, builds the selected
-official CPython with the normal release optimization level (no PGO/LTO/JIT),
-and preserves a verified existing runtime. On OpenSSL 4 systems, Python
+official CPython as a static PGO+LTO binary (`--enable-optimizations --with-lto`,
+without `--enable-shared`) to match official Windows CPython release builds, and
+rebuilds any older non-PGO or shared WSL prefix automatically (recreating the
+venv cleanly with `--clear`). On OpenSSL 4 systems, Python
 3.12/3.13 gets a private cached OpenSSL 3.5.9. FastAPI stays at 0.162.5 with
 its hash-locked test dependencies and the configured package-feed proxy.
 The four Python selections remain available; default is 3.13.17. Separate
-`fast_api13_wsl[_<distro>][_py<version>]` markers and per-version venv receipts
-avoid invalidating native prep; `prep_version` stays 13.
+`fast_api13_wsl_pgo[_<distro>][_py<version>]` markers and per-version venv receipts
+avoid invalidating native prep; `prep_version` stays 13. The WSL runner also logs
+`pgo`/`lto`/`shared` and `CONFIG_ARGS` in `fast_api_run.log`.
 
 WSL accepts the fifteen portable preset selections plus standalone mimalloc, with `opt_profile`
 resolved like macOS (`windows_only` becomes portable stock/off). Windows-only

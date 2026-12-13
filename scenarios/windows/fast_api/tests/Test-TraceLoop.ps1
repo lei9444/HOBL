@@ -807,7 +807,7 @@ foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'P
 }
 $wslParameters = (Get-Command (Join-Path $resources 'fast_api_wsl_run.ps1')).ScriptBlock.Ast.ParamBlock.Extent.Text
 $bindWslAllocator = [scriptblock]::Create($wslParameters + "`n`$PythonMimalloc")
-$wslOptions = @{ startTime = '2026-12-13T00:00:00+00:00'; PrepReceipt = 'fast_api13_wsl_py3_13_17.ready' }
+$wslOptions = @{ startTime = '2026-12-13T00:00:00+00:00'; PrepReceipt = 'fast_api13_wsl_pgo_py3_13_17.ready' }
 Assert ((& $bindWslAllocator @wslOptions) -eq 'off' -and
     (& $bindWslAllocator @wslOptions -PythonMimalloc on) -eq 'on') 'WSL mimalloc must be an explicit opt-in.'
 $bindWslLoadgroup = [scriptblock]::Create($wslParameters + "`n`$XdistFastLoadgroup")

@@ -497,7 +497,7 @@ class TraceLoopTests(unittest.TestCase):
                     s.createPrepStatusControlFile.reset_mock()
                     with self.assertLogs(level='INFO') as logs:
                         s.setUp()
-                    suffix = '13_wsl' + ('_' + distro if distro else '') + ('_py' + version.replace('.', '_') if version != '3.12.10' else '')
+                    suffix = '13_wsl_pgo' + ('_' + distro if distro else '') + ('_py' + version.replace('.', '_') if version != '3.12.10' else '')
                     s.checkPrepStatus.assert_called_with(['fast_api' + suffix])
                     self.assertTrue(any('ignoring workload_drive=devdrive' in line for line in logs.output))
                     self.assertFalse(self.commands('mountvol'))
@@ -511,7 +511,7 @@ class TraceLoopTests(unittest.TestCase):
         s._call.side_effect = lambda command, **kw: 'missing' if '-CheckReady' in command[1] else self.wsl_rpc(command, **kw)
         s.setUp()
         self.assertEqual(len([c for c in self.commands('fast_api_wsl_prep.ps1') if '-CheckReady' not in c]), 1)
-        s.createPrepStatusControlFile.assert_called_once_with('13_wsl_Ubuntu-26.10_py3_15_2')
+        s.createPrepStatusControlFile.assert_called_once_with('13_wsl_pgo_Ubuntu-26.10_py3_15_2')
 
     def test_wsl_profiles_forward_only_portable_options_cpu_and_selected_trace(self):
         s = self.scenario
@@ -580,7 +580,14 @@ class TraceLoopTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(' ERROR - ', result.stdout)
         prep = resources / 'fast_api_wsl_prep.sh'
-        result = subprocess.run([shutil.which('bash'), str(prep), 'root', '3.13.17', 'fast_api13_wsl.ready'],
+        prep_text = prep.read_text(encoding='utf-8')
+        self.assertIn('./configure --prefix="$prefix" --enable-optimizations --with-lto "${ssl_options[@]}"', prep_text)
+        self.assertNotIn('./configure --prefix="$prefix" --enable-shared', prep_text)
+        self.assertIn("'--enable-optimizations' in cfg and '--with-lto' in cfg and '--enable-shared' not in cfg", prep_text)
+        self.assertIn('"$python" -m venv --clear "$venv"', prep_text)
+        run_text = run.read_text(encoding='utf-8')
+        self.assertIn("pgo={pgo} lto={lto} shared={shared} | CONFIG_ARGS={cfg}", run_text)
+        result = subprocess.run([shutil.which('bash'), str(prep), 'root', '3.13.17', 'fast_api13_wsl_pgo_py3_13_17.ready'],
                                 capture_output=True, text=True, timeout=15)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Non-root runner required', result.stdout)

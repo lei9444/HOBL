@@ -381,7 +381,7 @@ class FastApi(core.app_scenario.Scenario):
             logging.info("fast_api: Defender helper-owned exclusions restored: %s", output.strip())
 
     def _prepare_wsl(self, source):
-        suffix = self.prep_version + '_wsl'
+        suffix = self.prep_version + '_wsl_pgo'
         if self.wsl_distro:
             suffix += '_' + self.wsl_distro
         if self.python_version != '3.12.10':
