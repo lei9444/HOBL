@@ -134,6 +134,7 @@ class TraceLoopTests(unittest.TestCase):
                     'win_fast_platform': 'WinFastPlatform', 'win_lazy_mimetypes': 'WinLazyMimetypes',
                     'win_timeout_watchdog': 'WinTimeoutWatchdog', 'win_venv_symlink': 'WinVenvSymlink',
                     'anyio_thread_cache': 'AnyioThreadCache', 'collect_stat_cache': 'CollectStatCache',
+                    'xdist_fast_loadgroup': 'XdistFastLoadgroup', 'win_direct_git': 'WinDirectGit',
                     'python_mimalloc': 'PythonMimalloc'}
         for name, flag in switches.items():
             self.assertEqual(self.values['fast_api', name], 'off' if name == 'python_mimalloc' else 'on')
@@ -155,7 +156,7 @@ class TraceLoopTests(unittest.TestCase):
                 runs = self.commands('fast_api_wsl_run.ps1' if wsl == 'on' else 'fast_api_run.ps1')
                 self.assertEqual(len(runs), 5)
                 for name, flag in switches.items():
-                    if wsl == 'on' and name in ('pytest_parallel_rmrf', 'win_fast_platform', 'win_lazy_mimetypes', 'win_timeout_watchdog', 'win_venv_symlink'):
+                    if wsl == 'on' and name in ('pytest_parallel_rmrf', 'win_fast_platform', 'win_lazy_mimetypes', 'win_timeout_watchdog', 'win_venv_symlink', 'win_direct_git'):
                         self.assertEqual(getattr(s, name), 'off')
                         self.assertTrue(all('-' + flag not in cmd for cmd in runs))
                     else:
@@ -163,7 +164,8 @@ class TraceLoopTests(unittest.TestCase):
                 files = {Path(call.args[0]).name for call in s._upload.call_args_list}
                 self.assertEqual('hobl_win_stdlib_lab.py' in files, wsl == 'off')
                 for patch_name in ('coverage-bulk-combine.patch', 'pytest-cov-inc-combine.patch',
-                                   'pytest-no-double-gc.patch', 'pytest-fast-ctrl-exit.patch'):
+                                   'pytest-no-double-gc.patch', 'pytest-fast-ctrl-exit.patch',
+                                   'xdist-fast-loadgroup.patch'):
                     self.assertIn(patch_name, files)
 
     def test_mimalloc_is_explicit_optin_independent_of_presets_native_and_wsl(self):
@@ -743,11 +745,12 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
             'xdist_parallel_start': 'on', 'xdist_early_exit': 'on', 'cov_buffered_lines': 'on',
             'xdist_no_dup_cov': 'on', 'cov_sysmon': 'on', 'xdist_fast_worker_exit': 'on',
             'cov_bulk_combine': 'on', 'pytest_no_double_gc': 'on', 'pytest_fast_ctrl_exit': 'on',
-            'anyio_thread_cache': 'on', 'collect_stat_cache': 'on',
+            'anyio_thread_cache': 'on', 'collect_stat_cache': 'on', 'xdist_fast_loadgroup': 'on',
         }
         windows_only = {'cov_winabs': 'on', 'realpath_variant': 'exact', 'proactor_wakeup': 'iocp',
                         'win_nt_finalpath': 'on', 'protobuf_upb': 'on', 'pytest_parallel_rmrf': 'on',
-                        'win_fast_platform': 'on', 'win_lazy_mimetypes': 'on', 'win_timeout_watchdog': 'on', 'win_venv_symlink': 'on'}
+                        'win_fast_platform': 'on', 'win_lazy_mimetypes': 'on', 'win_timeout_watchdog': 'on',
+                        'win_venv_symlink': 'on', 'win_direct_git': 'on'}
         all_on = {**cross_platform, **windows_only}
         stock = {name: 'stock' if name == 'cov_variant' else 'off' for name in all_on}
         self.assertEqual(self.values['fast_api', 'opt_profile'], 'custom')

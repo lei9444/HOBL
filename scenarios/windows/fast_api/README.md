@@ -20,18 +20,18 @@ Both `fast_api:opt_profile` and `mac_fast_api:opt_profile` offer:
 | Preset | Windows | macOS |
 | --- | --- | --- |
 | `custom` (default) | Preserve individual switch values | Preserve individual switch values |
-| `all` | All 24 preset-controlled optimization selections enabled | All 14 preset-controlled cross-platform selections enabled |
-| `windows_only` | Ten Windows-only selections enabled; all cross-platform selections stock/off | All selections stock/off |
+| `all` | All 26 preset-controlled optimization selections enabled | All 15 preset-controlled cross-platform selections enabled |
+| `windows_only` | Eleven Windows-only selections enabled; all cross-platform selections stock/off | All selections stock/off |
 | `stock` | All selections stock/off | All selections stock/off |
 
 For the Windows-only comparison select `opt_profile=windows_only` on **both**
 machines, retaining identical Python version, workers, loops and workload.
-The ten Windows-only selections are `cov_winabs=on`, `realpath_variant=exact`,
+The eleven Windows-only selections are `cov_winabs=on`, `realpath_variant=exact`,
 `proactor_wakeup=iocp`, `win_nt_finalpath=on`, `protobuf_upb=on`,
 `pytest_parallel_rmrf=on`, `win_fast_platform=on`, `win_lazy_mimetypes=on`,
-`win_timeout_watchdog=on`, `win_venv_symlink=on` (the existing x64
-runner still disables the ARM64 protobuf overlay). The fourteen shared preset selections
-are `cov_variant` plus the thirteen cross-platform on/off switches; their disabled
+`win_timeout_watchdog=on`, `win_venv_symlink=on`, `win_direct_git=on` (the existing x64
+runner still disables the ARM64 protobuf overlay). The fifteen shared preset selections
+are `cov_variant` plus the fourteen cross-platform on/off switches; their disabled
 values are `stock` and `off`, respectively.
 
 Non-`custom` presets override valid individual selections without changing their
@@ -119,6 +119,27 @@ checks. No shared Python installation or prep marker is replaced.
 These are source-attested per-loop overlays; CPU-only skips pytest optimizations
 but retains the launcher transaction. Compare full cold/repeated FastAPI runs
 with identical workers and coverage. No platform speedup is implied by unit tests.
+
+## Fast xdist loadgroup and direct Windows Git
+
+`xdist_fast_loadgroup=on` defaults on for Windows, WSL2 and macOS (`all` enables
+it; `stock` and `windows_only` disable it). It patches `xdist/scheduler/loadscope.py`
+in the per-loop overlay with O(1) `nodeid -> index` maps, O(1) per-worker pending
+counts, and adaptive prefetch batching: during bulk work (`len(workqueue) > 4 * n`)
+it buffers up to `min(8, max(2, len(workqueue) // (2 * n)))` pending items per
+worker in a single `send_runtest_some` IPC call, while falling back to stock
+1-by-1 scheduling (`low_water = 2`) near the tail for core balance. `@xdist_group`
+atomicity, `extra_nodes` shutdown, and `remove_node()` crash recovery are preserved.
+
+`win_direct_git=on` is native-Windows-only (default on, enabled by `all` and
+`windows_only`, disabled by `stock` and forced off under WSL; absent on macOS).
+Scoped only to the timed `pytest` process (and restored in `finally`), when the
+first `git.exe` on `PATH` is a `<GitRoot>\cmd\git.exe` wrapper, the runner inserts
+the verified non-reparse native `<GitRoot>\clangarm64\bin` (ARM64, falling back to
+`mingw64\bin`) or `<GitRoot>\mingw64\bin` (x64) immediately before `<GitRoot>\cmd`
+on process `PATH` — preserving higher precedence for `System32` and the venv
+`Scripts` directory. Receipts attest controller/worker resolved Git paths and
+direct-vs-wrapper status in `fast_api_cov_trials.jsonl`.
 
 ## Windows stdlib startup and pytest allocator
 
@@ -216,7 +237,7 @@ The four Python selections remain available; default is 3.13.17. Separate
 `fast_api13_wsl[_<distro>][_py<version>]` markers and per-version venv receipts
 avoid invalidating native prep; `prep_version` stays 13.
 
-WSL accepts the fourteen portable preset selections plus standalone mimalloc, with `opt_profile`
+WSL accepts the fifteen portable preset selections plus standalone mimalloc, with `opt_profile`
 resolved like macOS (`windows_only` becomes portable stock/off). Windows-only
 path, IOCP and protobuf overlays are disabled. `python_dll_clang=on` and
 `python_jit=on` are rejected. `cpu_only=on` and Windows-host PPM tuning still
@@ -703,7 +724,7 @@ Also set `cov_bulk_combine=off`, `pytest_no_double_gc=off`,
 `opt_profile=stock` to resolve all optimization selections together.
 For individual controls also disable `win_fast_platform`, `win_lazy_mimetypes`
 and `python_mimalloc`, plus `win_timeout_watchdog`, `win_venv_symlink`,
-`anyio_thread_cache` and `collect_stat_cache`.
+`anyio_thread_cache`, `collect_stat_cache`, `xdist_fast_loadgroup` and `win_direct_git`.
 `realpath_variant=stock` loads verified original
 code rather than disabling the activation mechanism; use stock versus exact
 to isolate the code change from its receipt overhead.

@@ -25,6 +25,7 @@ PYTEST_FAST_CTRL_EXIT="on"
 PYTHON_MIMALLOC="off"
 ANYIO_THREAD_CACHE="on"
 COLLECT_STAT_CACHE="on"
+XDIST_FAST_LOADGROUP="on"
 if [ "$#" -gt 0 ]; then shift; fi
 if [ "$#" -gt 0 ]; then shift; fi
 POSITION=0
@@ -38,7 +39,7 @@ while [ "$#" -gt 0 ]; do
             esac
             shift 2
             ;;
-        --python-jit|--cpu-only|--cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit|--cov-bulk-combine|--pytest-no-double-gc|--pytest-fast-ctrl-exit|--python-mimalloc|--anyio-thread-cache|--collect-stat-cache)
+        --python-jit|--cpu-only|--cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit|--cov-bulk-combine|--pytest-no-double-gc|--pytest-fast-ctrl-exit|--python-mimalloc|--anyio-thread-cache|--collect-stat-cache|--xdist-fast-loadgroup)
             case "${2:-}" in
                 on|off) ;;
                 *) echo " ERROR - $1 requires on or off."; exit 1 ;;
@@ -60,6 +61,7 @@ while [ "$#" -gt 0 ]; do
                 --python-mimalloc) PYTHON_MIMALLOC="$2" ;;
                 --anyio-thread-cache) ANYIO_THREAD_CACHE="$2" ;;
                 --collect-stat-cache) COLLECT_STAT_CACHE="$2" ;;
+                --xdist-fast-loadgroup) XDIST_FAST_LOADGROUP="$2" ;;
             esac
             shift 2
             ;;
@@ -382,7 +384,7 @@ COVERAGE_HELPER="$SCRIPT_DIR/hobl_cov_lab.py"
     --cov-buffered-lines "$COV_BUFFERED_LINES" --xdist-no-dup-cov "$XDIST_NO_DUP_COV" \
     --cov-sysmon "$COV_SYSMON" --xdist-fast-worker-exit "$XDIST_FAST_WORKER_EXIT" --python-jit "$PYTHON_JIT_SELECTION" \
     --cov-bulk-combine "$COV_BULK_COMBINE" --pytest-no-double-gc "$PYTEST_NO_DOUBLE_GC" --pytest-fast-ctrl-exit "$PYTEST_FAST_CTRL_EXIT" --python-mimalloc "$PYTHON_MIMALLOC" \
-    --anyio-thread-cache "$ANYIO_THREAD_CACHE" --collect-stat-cache "$COLLECT_STAT_CACHE"
+    --anyio-thread-cache "$ANYIO_THREAD_CACHE" --collect-stat-cache "$COLLECT_STAT_CACHE" --xdist-fast-loadgroup "$XDIST_FAST_LOADGROUP"
 if [ $? -ne 0 ]; then
     log " ERROR - Could not prepare coverage variant $COV_VARIANT; refusing to run."
     exit 1
@@ -498,7 +500,7 @@ EOF
     --cov-sysmon "$COV_SYSMON" --xdist-fast-worker-exit "$XDIST_FAST_WORKER_EXIT" \
     --cov-bulk-combine "$COV_BULK_COMBINE" --pytest-no-double-gc "$PYTEST_NO_DOUBLE_GC" --pytest-fast-ctrl-exit "$PYTEST_FAST_CTRL_EXIT" \
     --python-mimalloc "$PYTHON_MIMALLOC" \
-    --anyio-thread-cache "$ANYIO_THREAD_CACHE" --collect-stat-cache "$COLLECT_STAT_CACHE" \
+    --anyio-thread-cache "$ANYIO_THREAD_CACHE" --collect-stat-cache "$COLLECT_STAT_CACHE" --xdist-fast-loadgroup "$XDIST_FAST_LOADGROUP" \
     --python-jit "$PYTHON_JIT_SELECTION" \
     --trials "$ROOT_LOG_DIR/mac_fast_api_cov_trials.jsonl" --receipt "$LOG_DIR/mac_fast_api_cov_receipt.json" \
     --workers "$WORKERS" --loop "$LOOP_NUM" --exit-code "$test_status"

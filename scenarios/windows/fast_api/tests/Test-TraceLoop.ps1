@@ -8,7 +8,7 @@ $resources = (Resolve-Path (Join-Path $PSScriptRoot '..\fast_api_resources')).Pa
 $runnerAst = (Get-Command (Join-Path $resources 'fast_api_run.ps1')).ScriptBlock.Ast
 foreach ($definition in $runnerAst.EndBlock.Statements | Where-Object {
     $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
-    ($_.Name -like '*HoblPythonDll*' -or $_.Name -eq 'Remove-HoblPytestTemps')
+    ($_.Name -like '*HoblPythonDll*' -or $_.Name -like '*HoblDirectGit*' -or $_.Name -eq 'Remove-HoblPytestTemps')
 }) {
     . ([scriptblock]::Create($definition.Extent.Text))
 }
@@ -202,6 +202,8 @@ if ($Case) {
                 $args[[array]::IndexOf($args, '--win-venv-symlink') + 1] -ne $WinVenvSymlink -or
                 $args[[array]::IndexOf($args, '--anyio-thread-cache') + 1] -ne $AnyioThreadCache -or
                 $args[[array]::IndexOf($args, '--collect-stat-cache') + 1] -ne $CollectStatCache -or
+                $args[[array]::IndexOf($args, '--xdist-fast-loadgroup') + 1] -ne $XdistFastLoadgroup -or
+                $args[[array]::IndexOf($args, '--win-direct-git') + 1] -ne $WinDirectGit -or
                 $args[[array]::IndexOf($args, '--python-jit') + 1] -ne $PythonJit) {
                 throw 'Path variant options not passed to overlay preparation/finalization.'
             }
@@ -347,6 +349,8 @@ if ($Case) {
     $WinVenvSymlink = 'off' # Real transactional symlink behavior is exercised in Test-VenvLink.
     $AnyioThreadCache = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $CollectStatCache = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    $XdistFastLoadgroup = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    $WinDirectGit = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $ProtobufUpb = if ($Case -eq 'SelectedSerial') { 'off' } else { 'on' }
     $logSuffix = if ($Case -in 'Default', 'CpuDefault') { 'x64' } else { 'ARM64' }
     $env:PIP_INDEX_URL = 'https://packagefeedproxy.microsoft.io/pypi/simple'
@@ -790,7 +794,7 @@ $bindSysmon = [scriptblock]::Create($runnerParameters + "`n`$CovSysmon")
 Assert ((& $bindSysmon) -eq 'on' -and (& $bindSysmon -CovSysmon off) -eq 'off') 'Sysmon defaults/override changed.'
 $bindFastExit = [scriptblock]::Create($runnerParameters + "`n`$XdistFastWorkerExit")
 Assert ((& $bindFastExit) -eq 'on' -and (& $bindFastExit -XdistFastWorkerExit off) -eq 'off') 'Fast worker exit defaults/override changed.'
-foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf', 'WinFastPlatform', 'WinLazyMimetypes', 'PythonMimalloc', 'WinTimeoutWatchdog', 'WinVenvSymlink', 'AnyioThreadCache', 'CollectStatCache') {
+foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf', 'WinFastPlatform', 'WinLazyMimetypes', 'PythonMimalloc', 'WinTimeoutWatchdog', 'WinVenvSymlink', 'AnyioThreadCache', 'CollectStatCache', 'XdistFastLoadgroup', 'WinDirectGit') {
     $binding = [scriptblock]::Create($runnerParameters + "`n`$$name")
     $default = if ($name -eq 'PythonMimalloc') { 'off' } else { 'on' }
     $override = if ($default -eq 'off') { 'on' } else { 'off' }
@@ -806,6 +810,101 @@ $bindWslAllocator = [scriptblock]::Create($wslParameters + "`n`$PythonMimalloc")
 $wslOptions = @{ startTime = '2026-12-13T00:00:00+00:00'; PrepReceipt = 'fast_api13_wsl_py3_13_17.ready' }
 Assert ((& $bindWslAllocator @wslOptions) -eq 'off' -and
     (& $bindWslAllocator @wslOptions -PythonMimalloc on) -eq 'on') 'WSL mimalloc must be an explicit opt-in.'
+$bindWslLoadgroup = [scriptblock]::Create($wslParameters + "`n`$XdistFastLoadgroup")
+Assert ((& $bindWslLoadgroup @wslOptions) -eq 'on' -and
+    (& $bindWslLoadgroup @wslOptions -XdistFastLoadgroup off) -eq 'off') 'WSL xdist_fast_loadgroup default/override incorrect.'
+
+# Unit tests for Initialize-HoblDirectGit / Restore-HoblDirectGit (isolated temporary tree, no permanent PATH edits).
+& {
+    $root = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('hobl-direct-git-' + [guid]::NewGuid()))).FullName
+    $savedPath = $env:PATH
+    $messages = [System.Collections.Generic.List[string]]::new()
+    function log { param([Parameter(ValueFromPipeline)]$Message) process { $messages.Add([string]$Message) } }
+    try {
+        $sysDir = (New-Item -ItemType Directory -Path (Join-Path $root 'System32') -Force).FullName
+        $venvScripts = (New-Item -ItemType Directory -Path (Join-Path $root 'venv\Scripts') -Force).FullName
+        $gitRoot = (New-Item -ItemType Directory -Path (Join-Path $root 'Git') -Force).FullName
+        $gitCmd = (New-Item -ItemType Directory -Path (Join-Path $gitRoot 'cmd') -Force).FullName
+        $gitArm = (New-Item -ItemType Directory -Path (Join-Path $gitRoot 'clangarm64\bin') -Force).FullName
+        $gitMingw = (New-Item -ItemType Directory -Path (Join-Path $gitRoot 'mingw64\bin') -Force).FullName
+        $tailDir = (New-Item -ItemType Directory -Path (Join-Path $root 'Tail') -Force).FullName
+        foreach ($dir in $gitCmd, $gitArm, $gitMingw) {
+            [IO.File]::WriteAllText((Join-Path $dir 'git.exe'), 'fixture')
+        }
+        $basePath = "$venvScripts;$sysDir;$gitCmd\;$tailDir"
+
+        # 1. ARM64 prefers clangarm64\bin, inserts strictly BEFORE Git\cmd, preserves System32 & venv precedence, restores in finally.
+        $env:PATH = $basePath
+        $state = @{}
+        try {
+            Initialize-HoblDirectGit -State $state -Selection 'on' -Architecture 'ARM64'
+            Assert ($state.Effective -eq 'on' -and $state.Mode -eq 'direct') 'ARM64 direct Git did not activate.'
+            Assert ($state.ResolvedGit -ieq (Join-Path $gitArm 'git.exe')) 'ARM64 did not prefer clangarm64\bin\git.exe.'
+            $parts = $env:PATH -split ';'
+            Assert ($parts[0] -eq $venvScripts -and $parts[1] -eq $sysDir) 'System32 or venv Scripts precedence was violated.'
+            Assert ($parts[2] -ieq $gitArm -and $parts[3] -eq "$gitCmd\" -and $parts[4] -eq $tailDir) 'Direct Git was not inserted immediately before Git\cmd.'
+            throw 'simulated pytest failure'
+        } catch {
+            if ($_.Exception.Message -ne 'simulated pytest failure') { throw }
+        } finally {
+            Restore-HoblDirectGit -State $state
+        }
+        Assert ($env:PATH -eq $basePath -and -not $state.RestoreRequired) 'PATH was not restored after failure.'
+
+        # 2. x64 prefers mingw64\bin (ignores clangarm64\bin).
+        $env:PATH = $basePath
+        $state = @{}
+        try {
+            Initialize-HoblDirectGit -State $state -Selection 'on' -Architecture 'x64'
+            Assert ($state.Effective -eq 'on' -and $state.ResolvedGit -ieq (Join-Path $gitMingw 'git.exe')) 'x64 did not select mingw64\bin\git.exe.'
+            $parts = $env:PATH -split ';'
+            Assert ($parts[2] -ieq $gitMingw -and $parts[3] -eq "$gitCmd\") 'x64 direct Git position incorrect.'
+        } finally { Restore-HoblDirectGit -State $state }
+        Assert ($env:PATH -eq $basePath) 'x64 PATH restore failed.'
+
+        # 3. Selection='off' leaves PATH untouched.
+        $env:PATH = $basePath
+        $state = @{}
+        Initialize-HoblDirectGit -State $state -Selection 'off' -Architecture 'ARM64'
+        Assert ($env:PATH -eq $basePath -and $state.Effective -eq 'off' -and $state.Mode -eq 'disabled') 'Off selection modified PATH.'
+
+        # 4. Reparse point on clangarm64\bin\git.exe is rejected (falls back to mingw64\bin on ARM64, or no-ops if no clean candidate).
+        $outsideExe = Join-Path $root 'outside-git.exe'
+        [IO.File]::WriteAllText($outsideExe, 'outside')
+        Remove-Item -LiteralPath (Join-Path $gitArm 'git.exe') -Force
+        New-Item -ItemType SymbolicLink -Path (Join-Path $gitArm 'git.exe') -Target $outsideExe -ErrorAction Stop | Out-Null
+        $env:PATH = $basePath
+        $state = @{}
+        try {
+            Initialize-HoblDirectGit -State $state -Selection 'on' -Architecture 'ARM64'
+            Assert ($state.Effective -eq 'on' -and $state.ResolvedGit -ieq (Join-Path $gitMingw 'git.exe')) 'Reparse clangarm64 did not fall back to clean mingw64.'
+        } finally { Restore-HoblDirectGit -State $state }
+        Remove-Item -LiteralPath (Join-Path $gitMingw 'git.exe') -Force
+        $env:PATH = $basePath
+        $state = @{}
+        Initialize-HoblDirectGit -State $state -Selection 'on' -Architecture 'ARM64'
+        Assert ($env:PATH -eq $basePath -and $state.Effective -eq 'off' -and $state.Mode -eq 'reparse_rejected') 'Reparse-only candidate was not rejected.'
+
+        # 5. Already-direct git.exe is a graceful no-op.
+        $directOnly = (New-Item -ItemType Directory -Path (Join-Path $root 'DirectGit\bin') -Force).FullName
+        [IO.File]::WriteAllText((Join-Path $directOnly 'git.exe'), 'direct')
+        $env:PATH = "$venvScripts;$directOnly"
+        $state = @{}
+        Initialize-HoblDirectGit -State $state -Selection 'on' -Architecture 'ARM64'
+        Assert ($env:PATH -eq "$venvScripts;$directOnly" -and $state.Effective -eq 'off' -and $state.Mode -eq 'already_direct') 'Already-direct git modified PATH.'
+
+        # 6. Missing git.exe is a graceful no-op.
+        $env:PATH = "$venvScripts;$sysDir"
+        $state = @{}
+        Initialize-HoblDirectGit -State $state -Selection 'on' -Architecture 'ARM64'
+        Assert ($env:PATH -eq "$venvScripts;$sysDir" -and $state.Effective -eq 'off' -and $state.Mode -eq 'missing') 'Missing git did not gracefully no-op.'
+
+        Write-Host 'PASS: Direct Git PATH placement, System32/venv precedence, failure restore, reparse rejection and no-op cases.'
+    } finally {
+        $env:PATH = $savedPath
+        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop
+    }
+}
 $bindClang = [scriptblock]::Create($runnerParameters + "`n`$PythonDllClang")
 Assert ((& $bindClang) -eq 'off' -and (& $bindClang -PythonDllClang on) -eq 'on') 'Clang DLL defaults/override changed.'
 $invalidClang = $false

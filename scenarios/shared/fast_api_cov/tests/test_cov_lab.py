@@ -201,6 +201,35 @@ class CoverageOverlayTests(unittest.TestCase):
                     baseline = snapshot if baseline is None else baseline
                     self.assertEqual(snapshot, baseline)
 
+    def test_fast_loadgroup_scheduler_and_direct_git_attestation(self):
+        overlay = self.make_overlay("combined", "xdist-fast-lg", xdist_fast_loadgroup="on")
+        result = subprocess.run([sys.executable, "-B", ROOT / "tests" / "xdist_fixture.py", "FastLoadGroupTests", "-v"],
+                                env={**os.environ, "PYTHONPATH": str(overlay)}, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Ran 3 tests", result.stderr)
+
+        baseline = None
+        for enabled in ("off", "on"):
+            options = dict(xdist_fast_loadgroup=enabled,
+                           win_direct_git=enabled if sys.platform == "win32" else "off",
+                           cov_bulk_combine="on", cov_sysmon="on")
+            trial_overlay = self.make_overlay("combined", "lg-parity-" + enabled, **options)
+            receipt, snapshot = self.small_trial(trial_overlay, "2", **options)
+            self.assertEqual(receipt["xdist_fast_loadgroup"], enabled)
+            baseline = snapshot if baseline is None else baseline
+            self.assertEqual(snapshot, baseline)
+            if enabled == "on":
+                self.assertEqual(receipt["xdist_loadscope_variant"], "fast_loadgroup")
+                self.assertEqual(receipt["xdist_loadscope_sha256"],
+                                 lab.check_source(trial_overlay / "xdist" / "scheduler" / "loadscope.py",
+                                                  lab.LOADSCOPE_SHA256["fast_loadgroup"]))
+                self.assertIn("win_direct_git_status", receipt)
+                self.assertIn("win_direct_git_effective", receipt)
+                self.assertIn("win_direct_git_path", receipt)
+                (trial_overlay / "xdist" / "scheduler" / "loadscope.py").write_text("tampered")
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    lab.identity(trial_overlay, **options)
+
     def test_stdlib_allocator_receipts_and_stock_context_parity(self):
         baseline = None
         modes = [(False, "off"), (True, "on")]

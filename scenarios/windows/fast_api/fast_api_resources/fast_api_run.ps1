@@ -38,7 +38,9 @@ param(
     [ValidateSet('off', 'on')][string]$WinTimeoutWatchdog = "on",
     [ValidateSet('off', 'on')][string]$WinVenvSymlink = "on",
     [ValidateSet('off', 'on')][string]$AnyioThreadCache = "on",
-    [ValidateSet('off', 'on')][string]$CollectStatCache = "on"
+    [ValidateSet('off', 'on')][string]$CollectStatCache = "on",
+    [ValidateSet('off', 'on')][string]$XdistFastLoadgroup = "on",
+    [ValidateSet('off', 'on')][string]$WinDirectGit = "on"
 )
 if ($PythonJit -eq 'on' -and ($PythonVersion -notin '3.14.10', '3.15.2' -or $PythonDllClang -eq 'on')) {
     throw " ERROR - python_jit=on requires Python 3.14.10/3.15.2 without python_dll_clang."
@@ -309,6 +311,119 @@ function Initialize-HoblPythonDll {
     } else {
         Copy-HoblPythonDllVerified -Source $overrideDll -Destination $runtimeDll -ExpectedHash $overrideHash -Overwrite
         "Activated Clang-CL $dllName from $overrideDll (SHA-256: $overrideHash); stock backup: $backupDll" | log
+    }
+}
+
+function Test-HoblDirectGitNoReparse {
+    param([string]$Path)
+    $full = [IO.Path]::GetFullPath($Path)
+    for ($current = $full; $current; $current = Split-Path -Parent $current) {
+        $entry = Get-Item -LiteralPath $current -Force -ErrorAction SilentlyContinue
+        if ($entry -and ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            return $false
+        }
+    }
+    return $true
+}
+
+function Initialize-HoblDirectGit {
+    param([hashtable]$State, [ValidateSet('off', 'on')][string]$Selection, [string]$Architecture)
+    $State.RestoreRequired = $false
+    $State.SavedPath = $null
+    $State.Effective = 'off'
+    $State.ResolvedGit = ''
+    $State.Mode = 'disabled'
+    if ($Selection -ne 'on') { return }
+    $command = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $command -or -not $command.Source) {
+        $State.Mode = 'missing'
+        "win_direct_git=on: git.exe not found on PATH; leaving PATH unchanged." | log
+        return
+    }
+    $gitPath = [IO.Path]::GetFullPath($command.Source)
+    $gitDir = Split-Path -Parent $gitPath
+    if ((Split-Path -Leaf $gitDir) -ine 'cmd') {
+        $State.Mode = 'already_direct'
+        $State.ResolvedGit = $gitPath
+        "win_direct_git=on: git.exe already resolves outside cmd wrapper ($gitPath); leaving PATH unchanged." | log
+        return
+    }
+    $gitRoot = Split-Path -Parent $gitDir
+    $subdirs = if ($Architecture -eq 'ARM64') { @('clangarm64\bin', 'mingw64\bin') }
+               elseif ($Architecture -eq 'x64') { @('mingw64\bin') }
+               else { @() }
+    $selectedDir = $null
+    $selectedExe = $null
+    $sawReparse = $false
+    foreach ($subdir in $subdirs) {
+        $candidateDir = [IO.Path]::GetFullPath((Join-Path $gitRoot $subdir))
+        $candidateExe = [IO.Path]::GetFullPath((Join-Path $candidateDir 'git.exe'))
+        if ((Test-Path -LiteralPath $candidateDir -PathType Container) -and (Test-Path -LiteralPath $candidateExe -PathType Leaf)) {
+            if (-not (Test-HoblDirectGitNoReparse $candidateExe)) {
+                $sawReparse = $true
+                "win_direct_git=on: rejecting reparse-point Git candidate: $candidateExe" | log
+                continue
+            }
+            $selectedDir = $candidateDir
+            $selectedExe = $candidateExe
+            break
+        }
+    }
+    if (-not $selectedDir) {
+        $State.Mode = if ($sawReparse) { 'reparse_rejected' } else { 'no_direct_binary' }
+        "win_direct_git=on: no verified non-reparse native Git binary under $gitRoot; leaving PATH unchanged." | log
+        return
+    }
+    $normalizedCmd = $gitDir.TrimEnd('\')
+    $normalizedDirect = $selectedDir.TrimEnd('\')
+    $entries = @($env:PATH -split [IO.Path]::PathSeparator)
+    $cmdIndex = -1
+    $directIndex = -1
+    for ($i = 0; $i -lt $entries.Count; $i++) {
+        $raw = $entries[$i].Trim().Trim('"')
+        if (-not $raw) { continue }
+        try { $norm = [IO.Path]::GetFullPath($raw).TrimEnd('\') } catch { continue }
+        if ($directIndex -lt 0 -and $norm -ieq $normalizedDirect) { $directIndex = $i }
+        if ($cmdIndex -lt 0 -and $norm -ieq $normalizedCmd) { $cmdIndex = $i }
+    }
+    if ($cmdIndex -lt 0) {
+        $State.Mode = 'cmd_not_in_path'
+        "win_direct_git=on: $gitDir not matched cleanly in PATH; leaving PATH unchanged." | log
+        return
+    }
+    if ($directIndex -ge 0 -and $directIndex -lt $cmdIndex) {
+        $State.Mode = 'already_before_cmd'
+        "win_direct_git=on: $selectedDir already precedes $gitDir on PATH; leaving PATH unchanged." | log
+        return
+    }
+    $newEntries = [System.Collections.Generic.List[string]]::new()
+    for ($i = 0; $i -lt $entries.Count; $i++) {
+        if ($i -eq $cmdIndex) { $newEntries.Add($selectedDir) }
+        $newEntries.Add($entries[$i])
+    }
+    $State.SavedPath = $env:PATH
+    $env:PATH = $newEntries -join [IO.Path]::PathSeparator
+    $State.RestoreRequired = $true
+    $verify = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $verify -or [IO.Path]::GetFullPath($verify.Source) -ine $selectedExe) {
+        $env:PATH = $State.SavedPath
+        $State.RestoreRequired = $false
+        $State.Mode = 'verify_failed'
+        "win_direct_git=on: PATH verification did not resolve $selectedExe; restored original PATH." | log
+        return
+    }
+    $State.Effective = 'on'
+    $State.ResolvedGit = $selectedExe
+    $State.Mode = 'direct'
+    "Activated direct Git for pytest: $selectedExe (inserted before $gitDir)" | log
+}
+
+function Restore-HoblDirectGit {
+    param([hashtable]$State)
+    if ($State -and $State.RestoreRequired) {
+        $env:PATH = $State.SavedPath
+        $State.RestoreRequired = $false
+        "Restored process PATH after direct Git pytest scope." | log
     }
 }
 
@@ -658,6 +773,7 @@ try {
         --python-mimalloc $PythonMimalloc.ToLowerInvariant() `
         --win-timeout-watchdog $WinTimeoutWatchdog.ToLowerInvariant() --win-venv-symlink $WinVenvSymlink.ToLowerInvariant() `
         --anyio-thread-cache $AnyioThreadCache.ToLowerInvariant() --collect-stat-cache $CollectStatCache.ToLowerInvariant() `
+        --xdist-fast-loadgroup $XdistFastLoadgroup.ToLowerInvariant() --win-direct-git $WinDirectGit.ToLowerInvariant() `
         --python-jit $PythonJit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb --protobuf-cache $protobufCache --protobuf-index-url $env:PIP_INDEX_URL 2>&1 | log
     if ($LASTEXITCODE -ne 0) { throw " ERROR - Could not prepare coverage variant '$CovVariant'; refusing to run." }
@@ -693,20 +809,29 @@ try {
         $env:PYTHONIOENCODING = "utf-8"
 
         "Running tests with coverage..." | log
-        Write-RunPhaseMarker "phase.run_test.start"
         $testLog = "$LOG_DIR\fast_api_test.log"
         "Test output: $testLog" | log
         # pytest-cov needs --dist no to record per-test contexts when there are no workers.
         $distribution = if ($Workers -match '^0+$') { "no" } else { "loadgroup" }
         $savedPythonMalloc = [Environment]::GetEnvironmentVariable('PYTHONMALLOC', 'Process')
+        $directGitState = @{ RestoreRequired = $false; SavedPath = $null; Effective = 'off'; ResolvedGit = ''; Mode = 'disabled' }
+        $testPhaseStarted = $false
         try {
             $env:PYTHONMALLOC = if ($effectiveMimalloc -eq 'on') { 'mimalloc' } else { 'default' }
+            Initialize-HoblDirectGit -State $directGitState -Selection $WinDirectGit -Architecture $logSuffix
+            Write-RunPhaseMarker "phase.run_test.start"
+            $testPhaseStarted = $true
             $testTime = (Measure-Command {
                 & $venvPython -m pytest -n $Workers --dist $distribution --cov --cov-context=test --cov-report=term tests "scripts\tests" *> $testLog
             }).TotalSeconds
             $testExitCode = $LASTEXITCODE
-        } finally { [Environment]::SetEnvironmentVariable('PYTHONMALLOC', $savedPythonMalloc, 'Process') }
-        Write-RunPhaseMarker "phase.run_test.end"
+        } finally {
+            try { if ($testPhaseStarted) { Write-RunPhaseMarker "phase.run_test.end" } }
+            finally {
+                try { Restore-HoblDirectGit -State $directGitState }
+                finally { [Environment]::SetEnvironmentVariable('PYTHONMALLOC', $savedPythonMalloc, 'Process') }
+            }
+        }
     } finally {
         if ($selectedTrace) { Invoke-HoblTrace -Config $selectedTrace -Action Stop }
     }
@@ -759,6 +884,7 @@ test_time,$testTime
         --python-mimalloc $PythonMimalloc.ToLowerInvariant() `
         --win-timeout-watchdog $WinTimeoutWatchdog.ToLowerInvariant() --win-venv-symlink $WinVenvSymlink.ToLowerInvariant() `
         --anyio-thread-cache $AnyioThreadCache.ToLowerInvariant() --collect-stat-cache $CollectStatCache.ToLowerInvariant() `
+        --xdist-fast-loadgroup $XdistFastLoadgroup.ToLowerInvariant() --win-direct-git $WinDirectGit.ToLowerInvariant() `
         --python-jit $PythonJit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb `
         --trials (Join-Path $latestLogDir "fast_api_cov_trials.jsonl") `

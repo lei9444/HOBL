@@ -223,5 +223,170 @@ class EarlyExitTests(unittest.TestCase):
         self.assertIsNone(session._session)
 
 
+class _FakeWorker:
+    def __init__(self, worker_id):
+        self.gateway = SimpleNamespace(id=worker_id)
+        self.shutting_down = False
+        self.batches = []
+        self.shutdown_calls = 0
+
+    def send_runtest_some(self, indexes):
+        self.batches.append(list(indexes))
+
+    def shutdown(self):
+        self.shutting_down = True
+        self.shutdown_calls += 1
+
+
+@unittest.skipUnless(hasattr(__import__("xdist.scheduler.loadscope", fromlist=["LoadScopeScheduling"]).LoadScopeScheduling, "_pop_work_unit_indexes"),
+                     "Fast loadgroup overlay not enabled")
+class FastLoadGroupTests(unittest.TestCase):
+    def make_scheduler(self, cls, num_nodes, reorder=True):
+        tx = ["popen"] * num_nodes
+        config = SimpleNamespace(
+            option=SimpleNamespace(tx=tx, loadscopereorder=reorder),
+            getvalue=lambda name: tx if name == "tx" else None,
+            hook=SimpleNamespace(pytest_collectreport=Mock()),
+        )
+        return cls(config)
+
+    def assert_pending_parity(self, sched):
+        for node, workload in sched.assigned_work.items():
+            self.assertEqual(sched._pending_counts[node], sched._pending_of(workload))
+        expected_has_pending = bool(sched.workqueue) or any(sched._pending_of(w) > 0 for w in sched.assigned_work.values())
+        expected_finished = (sched.collection_is_completed and not sched.workqueue
+                             and all(sched._pending_of(w) < 2 for w in sched.assigned_work.values()))
+        self.assertEqual(sched.has_pending, expected_has_pending)
+        self.assertEqual(sched.tests_finished, expected_finished)
+
+    def test_adaptive_batching_tail_fallback_and_xdist_group_atomicity(self):
+        from xdist.scheduler.loadgroup import LoadGroupScheduling
+        # 400 standalone items + 3 multi-item @xdist_group units across 4 workers.
+        collection = [f"tests/test_mod.py::test_item_{i}" for i in range(400)]
+        for group in ("db", "cache", "auth"):
+            for i in range(5):
+                collection.append(f"tests/test_grp.py::test_{group}_{i}@{group}")
+        sched = self.make_scheduler(LoadGroupScheduling, 4)
+        workers = [_FakeWorker(f"gw{i}") for i in range(4)]
+        for w in workers:
+            sched.add_node(w)
+            sched.add_node_collection(w, collection)
+        sched.schedule()
+        self.assert_pending_parity(sched)
+
+        # Simulate executing all tests to completion.
+        queues = {w: [idx for batch in w.batches for idx in batch] for w in workers}
+        executed = []
+        group_owners = {}
+        while any(queues.values()):
+            for w in workers:
+                if not queues[w]:
+                    continue
+                idx = queues[w].pop(0)
+                nodeid = collection[idx]
+                executed.append(nodeid)
+                if "@" in nodeid:
+                    gname = nodeid.split("@")[-1]
+                    group_owners.setdefault(gname, set()).add(w.gateway.id)
+                before_batches = len(w.batches)
+                sched.mark_test_complete(w, idx)
+                self.assert_pending_parity(sched)
+                for new_batch in w.batches[before_batches:]:
+                    queues[w].extend(new_batch)
+
+        # Every test ran exactly once; every @xdist_group stayed on a single worker.
+        self.assertEqual(sorted(executed), sorted(collection))
+        self.assertEqual(len(executed), len(collection))
+        for gname, owners in group_owners.items():
+            self.assertEqual(len(owners), 1, f"Group {gname} split across {owners}")
+
+        # Adaptive batching dramatically reduced IPC calls vs 1-by-1 (403 calls).
+        total_batches = sum(len(w.batches) for w in workers)
+        self.assertLess(total_batches, 160, f"Expected batched IPCs, got {total_batches}")
+        # Near the tail, batches must be 1-by-1 (length 1 for standalone units).
+        tail_batches = [b for w in workers for b in w.batches[-2:]]
+        self.assertTrue(all(len(b) == 1 for b in tail_batches), f"Expected 1-by-1 tail batches, got {tail_batches}")
+        self.assertTrue(all(w.shutting_down for w in workers))
+        self.assertFalse(sched.has_pending)
+        self.assertTrue(sched.tests_finished)
+
+    def test_duplicate_nodeid_first_index_extra_nodes_and_single_worker(self):
+        from xdist.scheduler.loadscope import LoadScopeScheduling
+        # Duplicate nodeid preserves list.index() first-occurrence semantics.
+        dup_collection = ["t.py::a", "t.py::b", "t.py::a"]
+        sched = self.make_scheduler(LoadScopeScheduling, 1)
+        w = _FakeWorker("gw0")
+        sched.add_node(w)
+        sched.add_node_collection(w, dup_collection)
+        self.assertEqual(sched._node_index_maps[w]["t.py::a"], 0)
+        self.assertEqual(sched._node_index_maps[w]["t.py::b"], 1)
+        sched.schedule()
+        self.assertEqual(w.batches, [[0, 1]])
+        self.assert_pending_parity(sched)
+        # Double mark_test_complete does not underflow pending count.
+        sched.mark_test_complete(w, 0)
+        sched.mark_test_complete(w, 0)
+        self.assertEqual(sched._pending_counts[w], 1)
+        self.assert_pending_parity(sched)
+        sched.mark_test_complete(w, 1)
+        self.assertFalse(sched.has_pending)
+        self.assertTrue(sched.tests_finished)
+
+        # Fewer work units than workers shuts down extra nodes cleanly.
+        from xdist.scheduler.loadgroup import LoadGroupScheduling
+        few = self.make_scheduler(LoadGroupScheduling, 4)
+        workers = [_FakeWorker(f"gw{i}") for i in range(4)]
+        for worker in workers:
+            few.add_node(worker)
+            few.add_node_collection(worker, ["a.py::t1", "b.py::t2"])
+        few.schedule()
+        self.assertEqual(len(few.nodes), 2)
+        self.assertEqual(set(few._pending_counts.keys()), set(few.nodes))
+        self.assertEqual(set(few._node_index_maps.keys()), set(few.nodes))
+        self.assertTrue(workers[2].shutting_down and workers[3].shutting_down)
+        self.assert_pending_parity(few)
+
+    def test_remove_node_crash_recovery_mid_batch(self):
+        from xdist.scheduler.loadgroup import LoadGroupScheduling
+        # 20 items: 1 group of 3 + 17 standalone across 2 workers.
+        collection = [f"m.py::g_{i}@grp" for i in range(3)] + [f"m.py::t_{i}" for i in range(17)]
+        sched = self.make_scheduler(LoadGroupScheduling, 2)
+        w0, w1 = _FakeWorker("gw0"), _FakeWorker("gw1")
+        for w in (w0, w1):
+            sched.add_node(w)
+            sched.add_node_collection(w, collection)
+        sched.schedule()
+        self.assert_pending_parity(sched)
+
+        # Complete first item on w0, then crash w0 mid-batch.
+        w0_items = [idx for b in w0.batches for idx in b]
+        self.assertGreaterEqual(len(w0_items), 3)
+        sched.mark_test_complete(w0, w0_items[0])
+        self.assert_pending_parity(sched)
+        expected_crash = collection[w0_items[1]]
+        crashitem = sched.remove_node(w0)
+        self.assertEqual(crashitem, expected_crash)
+        self.assertNotIn(w0, sched._pending_counts)
+        self.assertNotIn(w0, sched._node_index_maps)
+        self.assert_pending_parity(sched)
+
+        # Drain all remaining items on w1 (including rescheduled uncompleted items from w0).
+        w1_queue = [idx for b in w1.batches for idx in b]
+        ran = [collection[w0_items[0]]]
+        while w1_queue:
+            idx = w1_queue.pop(0)
+            ran.append(collection[idx])
+            before = len(w1.batches)
+            sched.mark_test_complete(w1, idx)
+            self.assert_pending_parity(sched)
+            for new_batch in w1.batches[before:]:
+                w1_queue.extend(new_batch)
+        # Every single test (including the crashed/uncompleted ones) was scheduled on w1, and none duplicated.
+        self.assertEqual(sorted(ran), sorted(collection))
+        self.assertEqual(len(ran), len(collection))
+        self.assertFalse(sched.has_pending)
+        self.assertTrue(sched.tests_finished)
+
+
 if __name__ == "__main__":
     unittest.main()

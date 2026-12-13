@@ -1,0 +1,214 @@
+Experimental delta against pytest-xdist 3.8.0 (https://github.com/pytest-dev/pytest-xdist).
+
+The MIT License
+
+Copyright (c) 2010 Holger Krekel and others
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+--- a/xdist/scheduler/loadscope.py
++++ b/xdist/scheduler/loadscope.py
+@@ -97,6 +97,8 @@ class LoadScopeScheduling:
+         self.workqueue: OrderedDict[str, dict[str, bool]] = OrderedDict()
+         self.assigned_work: dict[WorkerController, dict[str, dict[str, bool]]] = {}
+         self.registered_collections: dict[WorkerController, list[str]] = {}
++        self._node_index_maps: dict[WorkerController, dict[str, int]] = {}
++        self._pending_counts: dict[WorkerController, int] = {}
+ 
+         if log is None:
+             self.log = Producer("loadscopesched")
+@@ -129,8 +131,8 @@ class LoadScopeScheduling:
+         if self.workqueue:
+             return False
+ 
+-        for assigned_unit in self.assigned_work.values():
+-            if self._pending_of(assigned_unit) >= 2:
++        for node in self.assigned_work:
++            if self._pending_counts.get(node, 0) >= 2:
+                 return False
+ 
+         return True
+@@ -146,8 +148,8 @@ class LoadScopeScheduling:
+         if self.workqueue:
+             return True
+ 
+-        for assigned_unit in self.assigned_work.values():
+-            if self._pending_of(assigned_unit) > 0:
++        for node in self.assigned_work:
++            if self._pending_counts.get(node, 0) > 0:
+                 return True
+ 
+         return False
+@@ -162,6 +164,7 @@ class LoadScopeScheduling:
+         """
+         assert node not in self.assigned_work
+         self.assigned_work[node] = {}
++        self._pending_counts[node] = 0
+ 
+     def remove_node(self, node: WorkerController) -> str | None:
+         """Remove a node from the scheduler.
+@@ -179,7 +182,11 @@ class LoadScopeScheduling:
+         node has no more pending items.
+         """
+         workload = self.assigned_work.pop(node)
+-        if not self._pending_of(workload):
++        pending = self._pending_counts.pop(node, None)
++        self._node_index_maps.pop(node, None)
++        if pending is None:
++            pending = self._pending_of(workload)
++        if not pending:
+             return None
+ 
+         # The node crashed, identify test that crashed
+@@ -197,7 +204,9 @@ class LoadScopeScheduling:
+             )
+ 
+         # Made uncompleted work unit available again
+-        self.workqueue.update(workload)
++        for scope, work_unit in workload.items():
++            if not all(work_unit.values()):
++                self.workqueue[scope] = work_unit
+ 
+         for node in self.assigned_work:
+             self._reschedule(node)
+@@ -233,7 +242,13 @@ class LoadScopeScheduling:
+                 self.log(msg)
+                 return
+ 
+-        self.registered_collections[node] = list(collection)
++        node_collection = list(collection)
++        self.registered_collections[node] = node_collection
++        index_map: dict[str, int] = {}
++        for idx, nodeid in enumerate(node_collection):
++            if nodeid not in index_map:
++                index_map[nodeid] = idx
++        self._node_index_maps[node] = index_map
+ 
+     def mark_test_complete(
+         self, node: WorkerController, item_index: int, duration: float = 0
+@@ -247,7 +262,10 @@ class LoadScopeScheduling:
+         nodeid = self.registered_collections[node][item_index]
+         scope = self._split_scope(nodeid)
+ 
+-        self.assigned_work[node][scope][nodeid] = True
++        work_unit = self.assigned_work[node][scope]
++        if not work_unit[nodeid]:
++            work_unit[nodeid] = True
++            self._pending_counts[node] = self._pending_counts.get(node, 1) - 1
+         self._reschedule(node)
+ 
+     def mark_test_pending(self, item: str) -> NoReturn:
+@@ -260,10 +278,7 @@ class LoadScopeScheduling:
+     ) -> None:
+         raise NotImplementedError()
+ 
+-    def _assign_work_unit(self, node: WorkerController) -> None:
+-        """Assign a work unit to a node."""
+-        assert self.workqueue
+-
++    def _pop_work_unit_indexes(self, node: WorkerController) -> list[int]:
+         # Grab a unit of work
+         scope, work_unit = self.workqueue.popitem(last=False)
+ 
+@@ -271,14 +286,27 @@ class LoadScopeScheduling:
+         assigned_to_node = self.assigned_work.setdefault(node, {})
+         assigned_to_node[scope] = work_unit
+ 
+-        # Ask the node to execute the workload
+-        worker_collection = self.registered_collections[node]
++        index_map = self._node_index_maps.get(node)
++        if index_map is None:
++            worker_collection = self.registered_collections[node]
++            index_map = {}
++            for idx, nodeid in enumerate(worker_collection):
++                if nodeid not in index_map:
++                    index_map[nodeid] = idx
++            self._node_index_maps[node] = index_map
++
+         nodeids_indexes = [
+-            worker_collection.index(nodeid)
++            index_map[nodeid]
+             for nodeid, completed in work_unit.items()
+             if not completed
+         ]
++        self._pending_counts[node] = self._pending_counts.get(node, 0) + len(nodeids_indexes)
++        return nodeids_indexes
+ 
++    def _assign_work_unit(self, node: WorkerController) -> None:
++        """Assign a work unit to a node."""
++        assert self.workqueue
++        nodeids_indexes = self._pop_work_unit_indexes(node)
+         node.send_runtest_some(nodeids_indexes)
+ 
+     def _split_scope(self, nodeid: str) -> str:
+@@ -327,13 +355,40 @@ class LoadScopeScheduling:
+ 
+         self.log("Number of units waiting for node:", len(self.workqueue))
+ 
+-        # Check that the node is almost depleted of work
+-        # 2: Heuristic of minimum tests to enqueue more work
+-        if self._pending_of(self.assigned_work[node]) > 2:
++        # Adaptive prefetch batching: buffer multiple units during bulk work,
++        # falling back to stock 1-by-1 scheduling near the tail for core balance.
++        num_nodes = max(1, len(self.assigned_work))
++        pending = self._pending_counts.get(node, 0)
++        if len(self.workqueue) > num_nodes * 4:
++            low_water = 4
++            target = min(8, max(2, len(self.workqueue) // (num_nodes * 2)))
++            max_units: int | None = None
++        else:
++            low_water = 2
++            target = 3
++            max_units = 1
++
++        if pending > low_water:
+             return
+ 
+-        # Pop one unit of work and assign it
+-        self._assign_work_unit(node)
++        batched_indexes: list[int] = []
++        assigned_units = 0
++        while self.workqueue:
++            unit_indexes = self._pop_work_unit_indexes(node)
++            if unit_indexes:
++                batched_indexes.extend(unit_indexes)
++                assigned_units += 1
++            pending = self._pending_counts.get(node, 0)
++            if max_units is not None:
++                if assigned_units >= max_units:
++                    break
++            elif pending >= target:
++                break
++
++        if batched_indexes:
++            node.send_runtest_some(batched_indexes)
++        elif not self.workqueue:
++            node.shutdown()
+ 
+     def schedule(self) -> None:
+         """Initiate distribution of the test collection.
+@@ -389,6 +444,8 @@ class LoadScopeScheduling:
+ 
+             for _ in range(extra_nodes):
+                 unused_node, assigned = self.assigned_work.popitem()
++                self._pending_counts.pop(unused_node, None)
++                self._node_index_maps.pop(unused_node, None)
+ 
+                 self.log(f"Shutting down unused node {unused_node}")
+                 unused_node.shutdown()
