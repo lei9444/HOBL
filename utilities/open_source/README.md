@@ -29,7 +29,10 @@ Keep the same DUT profile, Python, compiler/DLL, loops and power mode for the
 baseline and tuned run; omit `+ppm_tune` and set `fast_api:ppm_tune=off` for the
 untuned FastAPI baseline. This is AC-only tuning:
 `cp_min_cores` accepts 0-100 (default 100), `epp` 0-100 (default 0), and
-`sched_policy` 0-5 (default 2). Values are read at `initCallback`, after CLI
+`sched_policy` 0-5 (default 2). Optional overrides default to empty:
+`cp_min_cores1` (0-100, overrides `CPMINCORES1`), `epp1` (0-100, overrides
+`PERFEPP1`), `boost_policy` (0-100, sets `PERFBOOSTPOL`), and
+`hetero_containment` (0=Disabled, 1=Enabled, sets `HETEROCONTAINMENTPOLICY`). Values are read at `initCallback`, after CLI
 overrides, and applied at `testBeginCallback`, after power-mode initialization.
 No default global tools, measured commands or prep versions change. FastAPI's
 scenario-owned Apply runs after base scenario setup and power-mode initialization;

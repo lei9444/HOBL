@@ -7,7 +7,11 @@ param(
     [ValidateRange(0, 100)][int]$Epp = 0,
     [ValidateRange(0, 5)][int]$SchedPolicy = 2,
     [ValidateSet('0', '1')][string]$Verify = '1',
-    [string]$DataDir = ''
+    [string]$DataDir = '',
+    [string]$CpMinCores1 = '',
+    [string]$Epp1 = '',
+    [string]$BoostPolicy = '',
+    [string]$HeteroContainment = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,14 +23,37 @@ $stateFile = Join-Path $stateDir 'saved_state.json'
 $diagnosticStateFile = Join-Path $dataDir 'saved_state.json'
 $subProc = '54533251-82be-4824-96c1-47b60b740d00'
 $bestPerfOverlay = 'ded574b5-45a0-4f42-8737-46345c09c238'
-$targets = @(
-    @{ Name = 'CPMINCORES';       Guid = '0cc5b647-c1df-4637-891a-dec35c318583'; Value = $CpMinCores;  Max = 100 },
-    @{ Name = 'CPMINCORES1';      Guid = '0cc5b647-c1df-4637-891a-dec35c318584'; Value = $CpMinCores;  Max = 100 },
-    @{ Name = 'PERFEPP';          Guid = '36687f9e-e3a5-4dbf-b1dc-15eb381c6863'; Value = $Epp;         Max = 100 },
-    @{ Name = 'PERFEPP1';         Guid = '36687f9e-e3a5-4dbf-b1dc-15eb381c6864'; Value = $Epp;         Max = 100 },
-    @{ Name = 'SCHEDPOLICY';      Guid = '93b8b6dc-0698-4d1c-9ee4-0644e900c85d'; Value = $SchedPolicy; Max = 5 },
-    @{ Name = 'SHORTSCHEDPOLICY'; Guid = 'bae08b81-2d5e-4688-ad6a-132433566544'; Value = $SchedPolicy; Max = 5 }
-)
+
+function ConvertTo-OptionalPpmInt([string]$Name, [string]$Raw, [int]$Max) {
+    if ($Raw -eq '') { return $null }
+    if ($Raw -notmatch '\A[0-9]+\z') {
+        throw " ERROR - $Name must be empty or an integer in [0, $Max], got '$Raw'."
+    }
+    $parsed = 0
+    if (-not [int]::TryParse($Raw, [ref]$parsed) -or $parsed -lt 0 -or $parsed -gt $Max) {
+        throw " ERROR - $Name must be empty or an integer in [0, $Max], got '$Raw'."
+    }
+    return $parsed
+}
+
+function Get-PpmTargets {
+    $cp1 = ConvertTo-OptionalPpmInt 'CpMinCores1' $CpMinCores1 100
+    $epp1Value = ConvertTo-OptionalPpmInt 'Epp1' $Epp1 100
+    $boost = ConvertTo-OptionalPpmInt 'BoostPolicy' $BoostPolicy 100
+    $hetero = ConvertTo-OptionalPpmInt 'HeteroContainment' $HeteroContainment 1
+    return @(
+        @{ Name = 'CPMINCORES';              Guid = '0cc5b647-c1df-4637-891a-dec35c318583'; Value = $CpMinCores;  Max = 100; Core = $true;  Active = $true },
+        @{ Name = 'CPMINCORES1';             Guid = '0cc5b647-c1df-4637-891a-dec35c318584'; Value = $(if ($null -ne $cp1) { $cp1 } else { $CpMinCores }); Max = 100; Core = $true; Active = $true },
+        @{ Name = 'PERFEPP';                 Guid = '36687f9e-e3a5-4dbf-b1dc-15eb381c6863'; Value = $Epp;         Max = 100; Core = $true;  Active = $true },
+        @{ Name = 'PERFEPP1';                Guid = '36687f9e-e3a5-4dbf-b1dc-15eb381c6864'; Value = $(if ($null -ne $epp1Value) { $epp1Value } else { $Epp }); Max = 100; Core = $true; Active = $true },
+        @{ Name = 'SCHEDPOLICY';             Guid = '93b8b6dc-0698-4d1c-9ee4-0644e900c85d'; Value = $SchedPolicy; Max = 5;   Core = $true;  Active = $true },
+        @{ Name = 'SHORTSCHEDPOLICY';        Guid = 'bae08b81-2d5e-4688-ad6a-132433566544'; Value = $SchedPolicy; Max = 5;   Core = $true;  Active = $true },
+        @{ Name = 'PERFBOOSTPOL';            Guid = '45bcc044-d885-43e2-8605-ee0ec6e96b59'; Value = $boost;       Max = 100; Core = $false; Active = ($null -ne $boost) },
+        @{ Name = 'HETEROCONTAINMENTPOLICY'; Guid = '60fbe21b-efd9-49f2-b066-8674d8e9f423'; Value = $hetero;      Max = 1;   Core = $false; Active = ($null -ne $hetero) }
+    )
+}
+
+$targets = Get-PpmTargets
 
 if (-not ('HoblCpuSetProbe' -as [type])) {
     Add-Type -TypeDefinition @"
@@ -92,10 +119,10 @@ function Invoke-PowerCfg([string[]]$PowerCfgArgs) {
     return ($output | Out-String)
 }
 
-function Get-PpmValues([string]$Dump) {
+function Get-PpmValues([string]$Dump, [array]$TargetList = $targets) {
     $values = @{}
     $guidPattern = '[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}'
-    foreach ($target in $targets) {
+    foreach ($target in $TargetList) {
         $block = [regex]::Match($Dump, "(?is)$($target.Guid).*?(?=$guidPattern|\z)")
         if (-not $block.Success) {
             Write-Host "Skipping unsupported PPM setting $($target.Name) ($($target.Guid))"
@@ -179,7 +206,8 @@ function Assert-PpmValues([string]$Scheme, [hashtable]$Expected) {
             Add-Content -Encoding utf8 -LiteralPath (Join-Path $dataDir 'ppm_verification.txt')
         return
     }
-    $actual = Get-PpmValues (Invoke-PowerCfg @('/qh', $Scheme, $subProc))
+    $expectedTargets = @($targets | Where-Object { $Expected.ContainsKey($_.Guid) })
+    $actual = Get-PpmValues (Invoke-PowerCfg @('/qh', $Scheme, $subProc)) $expectedTargets
     foreach ($key in $Expected.Keys) {
         if (-not $actual.ContainsKey($key) -or $actual[$key] -ne $Expected[$key]) {
             throw " ERROR - PPM verification failed for $key on $Scheme; original backup retained."
@@ -211,6 +239,7 @@ function Invoke-PpmTune {
             Write-Host "Preserved legacy PPM backup outside the result-cleanup directory: $stateFile"
         }
         if ($Action -eq 'Apply') {
+            $activeTargets = @($targets | Where-Object { $_.Active })
             $active = Invoke-PowerCfg @('/getactivescheme')
             if ($active -notmatch '[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}') {
                 throw " ERROR - Cannot determine active power scheme GUID."
@@ -221,6 +250,21 @@ function Invoke-PpmTune {
                 if ($saved.schemeGuid -ne $schemeGuid) {
                     throw " ERROR - Active scheme changed since interrupted Apply; Restore the saved state before tuning again."
                 }
+                # Refuse to mutate an optional setting that is supported on the DUT if the interrupted backup never captured it.
+                $missingSchemeOptional = @($activeTargets | Where-Object { -not $_.Core -and -not $saved.schemeOrig.ContainsKey($_.Guid) })
+                $missingOverlayOptional = @($activeTargets | Where-Object { -not $_.Core -and -not $saved.overlayOrig.ContainsKey($_.Guid) })
+                if ($missingSchemeOptional.Count -gt 0) {
+                    $supported = Get-PpmValues (Invoke-PowerCfg @('/qh', $saved.schemeGuid, $subProc)) $missingSchemeOptional
+                    if ($supported.Count -gt 0) {
+                        throw " ERROR - Existing interrupted PPM backup does not cover requested optional setting(s) on active scheme; Restore before tuning with new settings."
+                    }
+                }
+                if ($missingOverlayOptional.Count -gt 0) {
+                    $supported = Get-PpmValues (Invoke-PowerCfg @('/qh', $saved.overlayGuid, $subProc)) $missingOverlayOptional
+                    if ($supported.Count -gt 0) {
+                        throw " ERROR - Existing interrupted PPM backup does not cover requested optional setting(s) on overlay; Restore before tuning with new settings."
+                    }
+                }
                 Write-Host "Preserving original PPM backup from interrupted run: $stateFile"
                 if (-not (Test-Path -LiteralPath (Join-Path $dataDir 'ppm_before.txt')) -or
                     -not (Test-Path -LiteralPath (Join-Path $dataDir 'ppm_overlay_before.txt'))) {
@@ -230,7 +274,7 @@ function Invoke-PpmTune {
                 $schemeDump = Invoke-PowerCfg @('/qh', $schemeGuid, $subProc)
                 $overlayDump = Invoke-PowerCfg @('/qh', $bestPerfOverlay, $subProc)
                 $saved = @{ version = 2; schemeGuid = $schemeGuid; overlayGuid = $bestPerfOverlay
-                            schemeOrig = (Get-PpmValues $schemeDump); overlayOrig = (Get-PpmValues $overlayDump) }
+                            schemeOrig = (Get-PpmValues $schemeDump $activeTargets); overlayOrig = (Get-PpmValues $overlayDump $activeTargets) }
                 if ($saved.schemeOrig.Count + $saved.overlayOrig.Count -eq 0) {
                     throw " ERROR - No supported PPM settings were found."
                 }
@@ -250,7 +294,7 @@ function Invoke-PpmTune {
             Copy-Item -LiteralPath $stateFile -Destination $diagnosticStateFile -Force -ErrorAction Stop
             $schemeValues = @{}
             $overlayValues = @{}
-            foreach ($target in $targets) {
+            foreach ($target in $activeTargets) {
                 if ($saved.schemeOrig.ContainsKey($target.Guid)) { $schemeValues[$target.Guid] = $target.Value }
                 if ($saved.overlayOrig.ContainsKey($target.Guid)) { $overlayValues[$target.Guid] = $target.Value }
             }

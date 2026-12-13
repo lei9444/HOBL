@@ -69,6 +69,10 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'ppm_epp', '0', desc="AC energy performance preference for both classes (0-100).")
     Params.setDefault(module, 'ppm_sched_policy', '2', desc="Normal and short heterogeneous scheduling policy (0-5).")
     Params.setDefault(module, 'ppm_verify', '1', desc="Read back applied AC values (0=skip, 1=verify); Restore is always verified.", valOptions=['0', '1'])
+    Params.setDefault(module, 'ppm_cp_min_cores1', '', desc="Optional AC core parking min cores for Class 1 (0-100; empty inherits ppm_cp_min_cores).")
+    Params.setDefault(module, 'ppm_epp1', '', desc="Optional AC energy performance preference for Class 1 (0-100; empty inherits ppm_epp).")
+    Params.setDefault(module, 'ppm_boost_policy', '', desc="Optional AC PERFBOOSTPOL setting (0-100; empty leaves unchanged).")
+    Params.setDefault(module, 'ppm_hetero_containment', '', desc="Optional AC HETEROCONTAINMENTPOLICY setting (0=Disabled, 1=Enabled; empty leaves unchanged).")
 
 
     def setUp(self):
@@ -115,9 +119,18 @@ class FastApi(core.app_scenario.Scenario):
         self.ppm_tune = Params.get(self.module, 'ppm_tune')
         if self.ppm_tune not in ('off', 'on'):
             raise ValueError(f"{self.module}:ppm_tune must be 'off' or 'on'.")
-        ppm_settings = parse_ppm_settings(self.module, Params.get(self.module, 'ppm_cp_min_cores'),
-                                          Params.get(self.module, 'ppm_epp'), Params.get(self.module, 'ppm_sched_policy'),
-                                          Params.get(self.module, 'ppm_verify'), prefix='ppm_')
+        ppm_settings = parse_ppm_settings(
+            self.module,
+            Params.get(self.module, 'ppm_cp_min_cores'),
+            Params.get(self.module, 'ppm_epp'),
+            Params.get(self.module, 'ppm_sched_policy'),
+            Params.get(self.module, 'ppm_verify'),
+            prefix='ppm_',
+            cp_min_cores1=Params.get(self.module, 'ppm_cp_min_cores1'),
+            epp1=Params.get(self.module, 'ppm_epp1'),
+            boost_policy=Params.get(self.module, 'ppm_boost_policy'),
+            hetero_containment=Params.get(self.module, 'ppm_hetero_containment'),
+        )
         global_ppm = 'ppm_tune' in (Params.get('global', 'tools') or '').lower().split()
         if self.ppm_tune == 'on' and global_ppm:
             logging.info("fast_api: ppm_tune is owned by global:tools; skipping scenario Apply/Restore and using ppm_tune:* tool settings.")

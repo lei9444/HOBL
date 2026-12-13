@@ -50,7 +50,8 @@ class PpmTuneTests(unittest.TestCase):
 
     def test_defaults_and_late_cli_overrides_are_read_in_init(self):
         self.assertEqual(self.params.defaults["ppm_tune"],
-                         {"cp_min_cores": "100", "epp": "0", "sched_policy": "2"})
+                         {"cp_min_cores": "100", "epp": "0", "sched_policy": "2",
+                          "cp_min_cores1": "", "epp1": "", "boost_policy": "", "hetero_containment": ""})
         self.assertNotIn("global", self.params.defaults)
         self.params.setOverrides(["ppm_tune:cp_min_cores=75", "ppm_tune:epp=23", "ppm_tune:sched_policy=5"])
         self.tool.initCallback(object())
@@ -62,11 +63,31 @@ class PpmTuneTests(unittest.TestCase):
         self.assertEqual(command[0], "powershell.exe")
         self.assertIn('-File "R:\\hobl bin\\ppm_tune.ps1"', command[1])
         self.assertIn('-Action Apply -DataDir "R:\\hobl data\\ppm_tune"', command[1])
-        self.assertIn("-CpMinCores 75 -Epp 23 -SchedPolicy 5 -Verify 1", command[1])
+        self.assertTrue(command[1].endswith("-CpMinCores 75 -Epp 23 -SchedPolicy 5 -Verify 1"), command[1])
         self.params.setOverrides(["ppm_tune:epp=12"])
         other = self.make_tool()
         other.initCallback(object())
         self.assertEqual(other._ppm.settings["Epp"], 12)
+
+    def test_optional_fine_grained_parameters_forward_on_apply_and_omit_on_restore(self):
+        self.params.setOverrides([
+            "ppm_tune:cp_min_cores=0", "ppm_tune:cp_min_cores1=100",
+            "ppm_tune:epp=50", "ppm_tune:epp1=0",
+            "ppm_tune:sched_policy=2", "ppm_tune:boost_policy=100", "ppm_tune:hetero_containment=0",
+        ])
+        tool = self.make_tool()
+        tool.initCallback(object())
+        tool.testBeginCallback()
+        apply_cmd = tool._call.call_args.args[0][1]
+        self.assertIn(
+            "-CpMinCores 0 -Epp 50 -SchedPolicy 2 -Verify 1 -CpMinCores1 100 -Epp1 0 -BoostPolicy 100 -HeteroContainment 0",
+            apply_cmd,
+        )
+        tool.testEndCallback()
+        restore_cmd = tool._call.call_args.args[0][1]
+        self.assertIn("-Action Restore", restore_cmd)
+        for flag in ("-CpMinCores1", "-Epp1", "-BoostPolicy", "-HeteroContainment"):
+            self.assertNotIn(flag, restore_cmd)
 
     def test_validation_precedes_upload_or_remote_mutations(self):
         for name, maximum in (("cp_min_cores", 100), ("epp", 100), ("sched_policy", 5)):
@@ -83,6 +104,20 @@ class PpmTuneTests(unittest.TestCase):
                     tool._upload.assert_not_called()
                     tool._call.assert_not_called()
             self.params.setOverrides([f"ppm_tune:{name}=0"])
+        for name, maximum in (("cp_min_cores1", 100), ("epp1", 100), ("boost_policy", 100), ("hetero_containment", 1)):
+            for value in ("", "0", str(maximum)):
+                self.params.setOverrides([f"ppm_tune:{name}={value}"])
+                tool = self.make_tool()
+                tool.initCallback(object())
+            for value in ("-1", str(maximum + 1), "1.5", "bad", "1 -Other", "True"):
+                with self.subTest(name=name, value=value):
+                    self.params.setOverrides([f"ppm_tune:{name}={value}"])
+                    tool = self.make_tool()
+                    with self.assertRaisesRegex(ValueError, "ppm_tune:" + name):
+                        tool.initCallback(object())
+                    tool._upload.assert_not_called()
+                    tool._call.assert_not_called()
+            self.params.setOverrides([f"ppm_tune:{name}="])
 
     def test_successful_lifecycle_restores_once_and_cleanup_is_idempotent(self):
         self.tool.initCallback(object())

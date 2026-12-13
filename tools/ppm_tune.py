@@ -14,6 +14,10 @@ class Tool(Scenario):
     Params.setDefault(module, 'cp_min_cores', '100', desc="Core parking min cores % for Class 0 and Class 1 (0-100).")
     Params.setDefault(module, 'epp', '0', desc="Energy Performance Preference for Class 0 and Class 1 (0-100; 0=max performance).")
     Params.setDefault(module, 'sched_policy', '2', desc="Heterogeneous thread scheduling policy for normal and short threads (0-5; 2=prefer performant).")
+    Params.setDefault(module, 'cp_min_cores1', '', desc="Optional Class 1 core parking min cores % override (0-100; empty inherits cp_min_cores).")
+    Params.setDefault(module, 'epp1', '', desc="Optional Class 1 Energy Performance Preference override (0-100; empty inherits epp).")
+    Params.setDefault(module, 'boost_policy', '', desc="Optional PERFBOOSTPOL AC setting (0-100; empty leaves unchanged).")
+    Params.setDefault(module, 'hetero_containment', '', desc="Optional HETEROCONTAINMENTPOLICY AC setting (0=Disabled, 1=Enabled; empty leaves unchanged).")
 
     _is_windows = False
     _ppm = None
@@ -28,8 +32,16 @@ class Tool(Scenario):
             logging.info("ppm_tune: skipping non-Windows platform (%s)", self.platform)
             return
         # Tool modules can be imported before CLI overrides are installed.
-        settings = parse_ppm_settings(self.module, Params.get(self.module, 'cp_min_cores'),
-                                      Params.get(self.module, 'epp'), Params.get(self.module, 'sched_policy'))
+        settings = parse_ppm_settings(
+            self.module,
+            Params.get(self.module, 'cp_min_cores'),
+            Params.get(self.module, 'epp'),
+            Params.get(self.module, 'sched_policy'),
+            cp_min_cores1=Params.get(self.module, 'cp_min_cores1'),
+            epp1=Params.get(self.module, 'epp1'),
+            boost_policy=Params.get(self.module, 'boost_policy'),
+            hetero_containment=Params.get(self.module, 'hetero_containment'),
+        )
         self._ppm = PpmTuning(self, settings)
         self._ppm.upload()
 

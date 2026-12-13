@@ -7,7 +7,8 @@ import logging
 import ntpath
 
 
-def parse_ppm_settings(module, cp_min_cores, epp, sched_policy, verify="1", prefix=""):
+def parse_ppm_settings(module, cp_min_cores, epp, sched_policy, verify="1", prefix="",
+                       cp_min_cores1="", epp1="", boost_policy="", hetero_containment=""):
     values = {}
     for name, argument, raw, maximum in (
         ("cp_min_cores", "CpMinCores", cp_min_cores, 100),
@@ -21,6 +22,18 @@ def parse_ppm_settings(module, cp_min_cores, epp, sched_policy, verify="1", pref
     if verify not in ("0", "1"):
         raise ValueError(f"{module}:{prefix}verify must be '0' or '1'")
     values["Verify"] = verify
+    for name, argument, raw, maximum in (
+        ("cp_min_cores1", "CpMinCores1", cp_min_cores1, 100),
+        ("epp1", "Epp1", epp1, 100),
+        ("boost_policy", "BoostPolicy", boost_policy, 100),
+        ("hetero_containment", "HeteroContainment", hetero_containment, 1),
+    ):
+        text = "" if raw is None else str(raw).strip()
+        if text == "":
+            continue
+        if not text.isascii() or not text.isdecimal() or not 0 <= int(text) <= maximum:
+            raise ValueError(f"{module}:{prefix}{name} must be empty or an integer in [0, {maximum}], got {raw!r}")
+        values[argument] = int(text)
     return values
 
 

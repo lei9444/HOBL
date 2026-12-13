@@ -336,6 +336,10 @@ or PPM RPC occurs. `opt_profile=stock` alone does not disable PPM. If
 `ppm_tune:*` parameters; it never applies a second configuration. Both entry
 points share validation and the same PowerShell engine. `ppm_cp_min_cores` and
 `ppm_epp` accept 0-100, `ppm_sched_policy` 0-5, and `ppm_verify` only 0/1.
+Optional overrides default to empty (preserving prior behavior):
+`ppm_cp_min_cores1` (0-100, overrides `CPMINCORES1`), `ppm_epp1` (0-100,
+overrides `PERFEPP1`), `ppm_boost_policy` (0-100, sets `PERFBOOSTPOL`), and
+`ppm_hetero_containment` (0=Disabled, 1=Enabled, sets `HETEROCONTAINMENTPOLICY`).
 `ppm_verify=0` skips post-Apply readback, not Restore verification.
 
 For the existing N1X DUT profile, use these overrides (including for CPU-only):

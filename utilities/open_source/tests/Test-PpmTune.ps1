@@ -11,8 +11,8 @@ if ($errors.Count) { throw " ERROR - PPM script syntax: $errors" }
 function Assert([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw " ERROR - $Message" }
 }
-$binding = [scriptblock]::Create($ast.ParamBlock.Extent.Text + "`n@(`$CpMinCores, `$Epp, `$SchedPolicy)")
-Assert ((& $binding -Action Apply) -join ',' -eq '100,0,2') 'Parameter defaults changed.'
+$binding = [scriptblock]::Create($ast.ParamBlock.Extent.Text + "`n@(`$CpMinCores, `$Epp, `$SchedPolicy, `$CpMinCores1, `$Epp1, `$BoostPolicy, `$HeteroContainment)")
+Assert ((& $binding -Action Apply) -join ',' -eq '100,0,2,,,,') 'Parameter defaults changed.'
 foreach ($options in @(@{CpMinCores=-1}, @{CpMinCores=101}, @{Epp=-1}, @{Epp=101}, @{SchedPolicy=-1}, @{SchedPolicy=6})) {
     $rejected = $false
     try { & $binding -Action Apply @options | Out-Null } catch { $rejected = $true }
@@ -26,6 +26,15 @@ foreach ($statement in $ast.EndBlock.Statements) {
         . ([scriptblock]::Create($statement.Extent.Text))
     }
 }
+Assert ($null -eq (ConvertTo-OptionalPpmInt 'BoostPolicy' '' 100)) 'Empty optional int did not return null.'
+Assert ((ConvertTo-OptionalPpmInt 'BoostPolicy' '100' 100) -eq 100) 'Valid optional int failed.'
+Assert ((ConvertTo-OptionalPpmInt 'HeteroContainment' '0' 1) -eq 0) 'Valid zero optional int failed.'
+foreach ($bad in @(@('CpMinCores1', '-1', 100), @('CpMinCores1', '101', 100), @('Epp1', 'bad', 100),
+                   @('BoostPolicy', ' ', 100), @('HeteroContainment', '2', 1))) {
+    $rejected = $false
+    try { ConvertTo-OptionalPpmInt $bad[0] $bad[1] $bad[2] | Out-Null } catch { $rejected = $_.Exception.Message -like '*ERROR -*' }
+    Assert $rejected "Invalid optional parameter $($bad[0])=$($bad[1]) was accepted."
+}
 $parked = [HoblCpuSetProbe]::DumpParked()
 Assert ($parked -match 'SUMMARY: total=(\d+) parked=(\d+) awake=(\d+)') 'Live read-only CPU set probe returned no summary.'
 Assert ([int]$Matches[1] -gt 0 -and ([int]$Matches[2] + [int]$Matches[3]) -eq [int]$Matches[1]) 'Live CPU set counts are inconsistent.'
@@ -38,6 +47,10 @@ $CpMinCores = 100
 $Epp = 0
 $SchedPolicy = 2
 $Verify = '1'
+$CpMinCores1 = ''
+$Epp1 = ''
+$BoostPolicy = ''
+$HeteroContainment = ''
 $targetStatement = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith('$targets =') }
 . ([scriptblock]::Create($targetStatement.Extent.Text))
 $liveValues = Get-PpmValues (Invoke-PowerCfg @('/qh', 'SCHEME_CURRENT', $subProc))
@@ -62,12 +75,13 @@ function Reset-Case([string]$Name) {
     $model.Schemes[$bestPerfOverlay] = @{}
     for ($i = 0; $i -lt $targets.Count; $i++) {
         $target = $targets[$i]
-        $model.Schemes[$schemeGuid][$target.Guid] = if ($i -lt 4) { 10 + $i } else { 1 }
-        $model.Schemes[$bestPerfOverlay][$target.Guid] = if ($i -lt 4) { 40 + $i } else { 4 }
+        $model.Schemes[$schemeGuid][$target.Guid] = if ($target.Max -eq 1) { 1 } elseif ($i -lt 4) { 10 + $i } elseif ($target.Name -eq 'PERFBOOSTPOL') { 60 } else { 1 }
+        $model.Schemes[$bestPerfOverlay][$target.Guid] = if ($target.Max -eq 1) { 1 } elseif ($i -lt 4) { 40 + $i } elseif ($target.Name -eq 'PERFBOOSTPOL') { 60 } else { 4 }
     }
-    # One scheme-only setting and one overlay-only setting.
+    # One scheme-only setting (CPMINCORES1), one overlay-only setting (PERFEPP1), and scheme-only PERFBOOSTPOL (mirrors N1X).
     $model.Schemes[$bestPerfOverlay].Remove($targets[1].Guid)
     $model.Schemes[$schemeGuid].Remove($targets[3].Guid)
+    $model.Schemes[$bestPerfOverlay].Remove($targets[6].Guid)
 }
 function Start-Sleep { param($Seconds) }
 function powercfg.exe {
@@ -127,17 +141,23 @@ try {
     Invoke-PpmTune
     $originalBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($stateFile))
     $saved = Read-PpmState
-    foreach ($key in $schemeBefore.Keys) { Assert ($saved.schemeOrig[$key] -eq $schemeBefore[$key]) 'Wrong scheme backup.' }
-    foreach ($key in $overlayBefore.Keys) { Assert ($saved.overlayOrig[$key] -eq $overlayBefore[$key]) 'Overlay inherited scheme values.' }
-    Assert ($saved.schemeOrig.Count -eq 5 -and $saved.overlayOrig.Count -eq 5) 'Unsupported settings not preserved independently.'
+    foreach ($key in $schemeBefore.Keys) {
+        if ($saved.schemeOrig.ContainsKey($key)) { Assert ($saved.schemeOrig[$key] -eq $schemeBefore[$key]) 'Wrong scheme backup.' }
+    }
+    foreach ($key in $overlayBefore.Keys) {
+        if ($saved.overlayOrig.ContainsKey($key)) { Assert ($saved.overlayOrig[$key] -eq $overlayBefore[$key]) 'Overlay inherited scheme values.' }
+    }
+    Assert ($saved.schemeOrig.Count -eq 5 -and $saved.overlayOrig.Count -eq 5) 'Default Apply should back up only the 6 core targets (5+5 supported).'
+    Assert (-not $saved.schemeOrig.ContainsKey($targets[6].Guid) -and -not $saved.schemeOrig.ContainsKey($targets[7].Guid)) 'Optional settings should not be mutated/backed up when omitted.'
     $beforeDump = Get-Content -Raw -LiteralPath (Join-Path $dataDir 'ppm_overlay_before.txt')
-    foreach ($target in $targets) {
+    foreach ($target in ($targets | Where-Object { $_.Active })) {
         foreach ($scheme in $schemeGuid, $bestPerfOverlay) {
             if ($model.Schemes[$scheme].ContainsKey($target.Guid)) {
                 Assert ($model.Schemes[$scheme][$target.Guid] -eq $target.Value) 'Requested tuning was not applied.'
             }
         }
     }
+    Assert ($model.Schemes[$schemeGuid][$targets[6].Guid] -eq 60 -and $model.Schemes[$schemeGuid][$targets[7].Guid] -eq 1) 'Inactive optional settings were unexpectedly modified.'
     $targets[2].Value = $targets[3].Value = 22
     Invoke-PpmTune
     Assert ([Convert]::ToBase64String([IO.File]::ReadAllBytes($stateFile)) -eq $originalBytes) 'Re-Apply overwrote original saved_state.json.'
@@ -266,7 +286,52 @@ try {
     $failed = $false
     try { Invoke-PpmTune } catch { $failed = $_.Exception.Message -like '*missing overlayOrig*' }
     Assert ($failed -and $model.Writes.Count -eq 0 -and (Test-Path $stateFile)) 'Incomplete new state used scheme values for overlay.'
-    Write-Host 'PASS: mocked powercfg independent scheme/overlay snapshots, localized parsing, idempotent restore, partial failure and interrupted re-Apply preservation.'
+
+    Reset-Case 'fine-grained'
+    $CpMinCores = 0; $CpMinCores1 = '100'; $Epp = 50; $Epp1 = '0'; $SchedPolicy = 2; $BoostPolicy = '100'; $HeteroContainment = '0'
+    $targets = Get-PpmTargets
+    $schemeBefore = $model.Schemes[$schemeGuid].Clone()
+    $overlayBefore = $model.Schemes[$bestPerfOverlay].Clone()
+    $Action = 'Apply'
+    Invoke-PpmTune
+    $saved = Read-PpmState
+    Assert ($saved.schemeOrig.Count -eq 7 -and $saved.overlayOrig.Count -eq 6) 'Fine-grained Apply did not back up active optional targets independently.'
+    Assert ($model.Schemes[$schemeGuid][$targets[0].Guid] -eq 0 -and $model.Schemes[$schemeGuid][$targets[1].Guid] -eq 100) 'Class 0 and Class 1 CPMINCORES were not set independently.'
+    Assert ($model.Schemes[$bestPerfOverlay][$targets[2].Guid] -eq 50 -and $model.Schemes[$bestPerfOverlay][$targets[3].Guid] -eq 0) 'Class 0 and Class 1 PERFEPP were not set independently.'
+    Assert ($model.Schemes[$schemeGuid][$targets[6].Guid] -eq 100 -and -not $model.Schemes[$bestPerfOverlay].ContainsKey($targets[6].Guid)) 'PERFBOOSTPOL was not applied to scheme and skipped on overlay.'
+    Assert ($model.Schemes[$schemeGuid][$targets[7].Guid] -eq 0 -and $model.Schemes[$bestPerfOverlay][$targets[7].Guid] -eq 0) 'HETEROCONTAINMENTPOLICY was not applied to both scheme and overlay.'
+    # Re-Apply with changed BoostPolicy preserves original saved_state.json byte-for-byte even though overlay lacks PERFBOOSTPOL.
+    $originalBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($stateFile))
+    $BoostPolicy = '80'; $targets = Get-PpmTargets
+    Invoke-PpmTune
+    Assert ([Convert]::ToBase64String([IO.File]::ReadAllBytes($stateFile)) -eq $originalBytes) 'Fine-grained re-Apply overwrote original backup.'
+    Assert ($model.Schemes[$schemeGuid][$targets[6].Guid] -eq 80) 'Fine-grained re-Apply did not update PERFBOOSTPOL.'
+    # Restore called WITHOUT optional parameters still restores every backed-up optional setting!
+    $CpMinCores = 100; $Epp = 0; $CpMinCores1 = ''; $Epp1 = ''; $BoostPolicy = ''; $HeteroContainment = ''
+    $targets = Get-PpmTargets
+    $Action = 'Restore'
+    Invoke-PpmTune
+    Assert (-not (Test-Path -LiteralPath $stateFile)) 'Fine-grained Restore retained state.'
+    foreach ($key in $schemeBefore.Keys) { Assert ($model.Schemes[$schemeGuid][$key] -eq $schemeBefore[$key]) "Scheme $key not restored after fine-grained tuning." }
+    foreach ($key in $overlayBefore.Keys) { Assert ($model.Schemes[$bestPerfOverlay][$key] -eq $overlayBefore[$key]) "Overlay $key not restored after fine-grained tuning." }
+
+    Reset-Case 'interrupted-new-optional'
+    $CpMinCores = 100; $Epp = 0; $SchedPolicy = 2; $CpMinCores1 = ''; $Epp1 = ''; $BoostPolicy = ''; $HeteroContainment = ''
+    $targets = Get-PpmTargets
+    $Action = 'Apply'
+    Invoke-PpmTune
+    $originalBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($stateFile))
+    $writeCount = $model.Writes.Count
+    $BoostPolicy = '100'; $targets = Get-PpmTargets
+    $failed = $false
+    try { Invoke-PpmTune } catch { $failed = $_.Exception.Message -like '*does not cover requested optional setting*' }
+    Assert ($failed -and $model.Writes.Count -eq $writeCount) 'Interrupted backup without PERFBOOSTPOL allowed mutating PERFBOOSTPOL.'
+    Assert ([Convert]::ToBase64String([IO.File]::ReadAllBytes($stateFile)) -eq $originalBytes) 'Refused re-Apply altered interrupted backup.'
+    $BoostPolicy = ''; $targets = Get-PpmTargets
+    $Action = 'Restore'
+    Invoke-PpmTune
+    Assert (-not (Test-Path -LiteralPath $stateFile)) 'Cleanup Restore after refused re-Apply failed.'
+    Write-Host 'PASS: mocked powercfg independent scheme/overlay snapshots, fine-grained optional Apply/Restore, localized parsing, idempotent restore, partial failure and interrupted re-Apply preservation.'
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force
 }

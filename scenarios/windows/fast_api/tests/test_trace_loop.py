@@ -682,7 +682,9 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
 
     def test_ppm_invalid_configuration_is_rejected_before_remote_operations(self):
         for key, value in (('ppm_tune', 'ON'), ('ppm_cp_min_cores', '101'), ('ppm_epp', '-1'),
-                           ('ppm_sched_policy', '6'), ('ppm_verify', 'true')):
+                           ('ppm_sched_policy', '6'), ('ppm_verify', 'true'),
+                           ('ppm_cp_min_cores1', '101'), ('ppm_epp1', '-1'),
+                           ('ppm_boost_policy', '101'), ('ppm_hetero_containment', '2')):
             original = self.values['fast_api', key]
             self.values['fast_api', key] = value
             with self.assertRaisesRegex(ValueError, key):
@@ -691,6 +693,27 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
         self.scenario._call.assert_not_called()
         self.scenario._upload.assert_not_called()
         self.scenario.checkPrepStatus.assert_not_called()
+
+    def test_ppm_optional_fine_grained_parameters_forward_only_when_set(self):
+        s = self.scenario
+        base = type(s).__mro__[1]
+        self.values.update({
+            ('fast_api', 'ppm_tune'): 'on', ('fast_api', 'cpu_only'): 'on',
+            ('fast_api', 'ppm_cp_min_cores'): '0', ('fast_api', 'ppm_cp_min_cores1'): '100',
+            ('fast_api', 'ppm_epp'): '50', ('fast_api', 'ppm_epp1'): '0',
+            ('fast_api', 'ppm_boost_policy'): '100', ('fast_api', 'ppm_hetero_containment'): '0',
+        })
+        with patch.object(base, 'setUp'), patch.object(base, 'tearDown'):
+            s.setUp()
+            apply_cmd, = self.commands('-Action Apply')
+            self.assertIn(
+                '-CpMinCores 0 -Epp 50 -SchedPolicy 2 -Verify 1 -CpMinCores1 100 -Epp1 0 -BoostPolicy 100 -HeteroContainment 0',
+                apply_cmd,
+            )
+            s.tearDown()
+            restore_cmd, = self.commands('-Action Restore')
+            for flag in ('-CpMinCores1', '-Epp1', '-BoostPolicy', '-HeteroContainment'):
+                self.assertNotIn(flag, restore_cmd)
 
     def test_ppm_partial_setup_rollback_and_teardown_failure_keep_restore_retryable(self):
         s = self.scenario
