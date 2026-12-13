@@ -60,9 +60,9 @@ PLUGIN_SHA256 = {
 }
 REMOTE_SHA256 = {
     "stock": "86d2f8132b3ef7e190f622c2b3cfd83cde464a4dd07ccd75486b27b161336b3d",
-    "file_dispatch": "e980b87cd12d3a74b136904ee2124f6d2c07cb3c2c7d4b88fd825b15b14e3d12",
+    "file_dispatch": "20fc4b2f9e8113d07758bdcc9c3061bacc76adf63d02e57aab191d04afbc462b",
     "fast_exit": "1573b206fa0510415050ba8f9b15ede6621af6f5dfaa0244e7c29092444338d9",
-    "fast_exit+file_dispatch": "0e631f6944825ba7fe0cea4607396c4e604d6d3fb11e61a4650a633c50d69581",
+    "fast_exit+file_dispatch": "0301b2b8082039c9eb8ebff9f11dbf49e2afb2f8eb7b79a1dcd652939a49874d",
 }
 SQLDATA_SHA256 = {
     "stock": "fd84fbd228966e363a0b0771c71c9630d8a8d47acebfa7dee781c3218882306e",
@@ -94,19 +94,19 @@ WORKERMANAGE_SHA256 = {
 }
 DSESSION_SHA256 = {
     "stock": "1b78c9e7efe0a1884048e075608fffac56c2c8c5a8e3f9e6a96d9f5137bb387e",
-    "file_dispatch": "4a53ff6b92a2c3873e1895ae66381aaef998401ba9c3886c2cb95a73bdd09f31",
+    "file_dispatch": "118e51f9acabfdb742338bfe41abc38ead5e73f2f8ee31726289c01c5f9be96a",
     "early_exit": "f66efd77c53103887b10c2193c62397ce20475ae65198a37a370a9c788734414",
-    "early_exit+file_dispatch": "14f24fccb01fd156ae9ca7e5a0e030435409974e168361676cbfc809dc2f67b3",
+    "early_exit+file_dispatch": "217ee01a318b5cfa5c75cbec7a9421f3c64290a15b8b547e76c8b4f0d1cfa48c",
     "no_dup_cov": "eecdea39f0861f6fe9489209e68f9523bd5e0819c0e760d313cf5358d24229ac",
-    "no_dup_cov+file_dispatch": "2ad6101601c785bc4d6bf4883c6007115a219c6a729d46451b257b3e8447b65a",
+    "no_dup_cov+file_dispatch": "1699bd5e76039ca88070371be88c6af2a69a557e11bcb49df23afa324c2a4a51",
     "early_exit+no_dup_cov": "f6407764d3f933770ee0a2d8a9061851d319eba5a411ca73c6d9e16c6b1e7022",
-    "early_exit+no_dup_cov+file_dispatch": "bd026ecc71f3802d3eb98a460713b3131836d98bc6402d98e9998c4a22efe1b4",
+    "early_exit+no_dup_cov+file_dispatch": "099ca705d452aaf55b768491193495fac102c70f7e04324b0fa00363d25578ea",
 }
 LOADSCOPE_SHA256 = {
     "stock": "1eb3b1031d74b120e0537593a7cfcedc9ca8142d41eda0eb22c3df6dc8dc0951",
     "fast_loadgroup": "2490988ce5c6e6d6ca8daf8360a931ad5bfebdeb2e4033c57e386c58cea1f16e",
 }
-FILE_DISPATCH_HELPER_SHA256 = "0ef0897eaaa03813d3e14d9829280dc5b1be2fb04264606d5055f10d2208b627"
+FILE_DISPATCH_HELPER_SHA256 = "9d8381775b6f57974d4c89490c6860989202bd86a18173f3f74e4a69b6d19040"
 PYTEST_MAIN_SHA256 = {
     "stock": "8ee2725057ff1811e2ae9ebdf1befb7518195f8f333f9f8ca024d76a4b80780e",
     "direct_collect": "8d390bfc92baf30af2dd56bf4acbd6362a7a6ae269fb26d1304864eb83605557",

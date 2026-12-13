@@ -139,8 +139,10 @@ bundles and slow-hinted files, and dispatches units to workers on demand. Worker
 use a direct-file collector fast-path (avoiding `scandir` over sibling files),
 preserve `Directory` collectors and `_pending_conftests` across batches, keep
 session fixtures alive until shutdown, reset coverage context to `""` before
-collection, and split slow ungrouped single files dynamically (1-by-1 for items
-`>= 0.40s`, chunks of 4 for `0.15s..0.40s`) onto idle workers. Unsupported modes
+collection, dispatch slow-hinted/multi-file units at depth 1 (preventing
+hoarding), pre-split small slow-hinted ungrouped files (`<= 12` items) before
+item #0 runs, and adaptively split remaining slow ungrouped files (`>= 0.25s`
+1-by-1, `0.08s..0.25s` chunks of 4) onto idle workers. Unsupported modes
 (`--collect-only`, `--lf`/`--ff`/`--sw`, `--pyargs`, `::` selectors, `dist=each`)
 fall back automatically to stock xdist.
 

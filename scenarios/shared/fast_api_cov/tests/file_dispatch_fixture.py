@@ -13,6 +13,7 @@ from xdist._hobl_file_dispatch import (
     FileUnitScheduling,
     can_use_file_dispatch,
     discover_file_units,
+    discover_file_units_with_hints,
 )
 from xdist.remote import Marker, WorkerInteractor
 
@@ -151,6 +152,49 @@ class FileDispatchTests(unittest.TestCase):
             self.assertEqual(units[2], ("tests/sub/slow_pkg/test_small_slow.py",))
             self.assertEqual(units[3], ("tests/sub/test_fast_big.py",))
             self.assertEqual(units[4], ("tests/sub/test_fast_small.py",))
+            hinted = discover_file_units_with_hints(cfg)
+            self.assertEqual([u for u, _ in hinted], units)
+            self.assertTrue(hinted[2][1])
+            self.assertFalse(hinted[3][1])
+            self.assertFalse(hinted[4][1])
+
+    def test_slow_and_multi_file_units_never_hoard_more_than_one_per_worker(self):
+        units = [
+            (("bundle_a.py", "bundle_b.py"), False),
+            (("slow_0.py",), True),
+            (("slow_1.py",), True),
+            (("slow_2.py",), True),
+            (("fast_0.py",), False),
+            (("fast_1.py",), False),
+            (("fast_2.py",), False),
+        ]
+        sched = FileUnitScheduling(None, None, units)
+        nodes = [_FakeNode(f"gw{i}") for i in range(5)]
+        for n in nodes:
+            sched.add_node(n)
+        # First 4 workers each receive strictly 1 heavy unit (multi-file bundle or slow-hinted);
+        # 5th worker receives 2 normal fast units!
+        self.assertEqual([len(n.commands) for n in nodes], [1, 1, 1, 1, 2])
+        self.assertEqual(nodes[0].commands[0][1]["paths"], ["bundle_a.py", "bundle_b.py"])
+        self.assertFalse(nodes[0].commands[0][1]["pre_split"])
+        for i in range(1, 4):
+            self.assertEqual(nodes[i].commands[0][1]["paths"], [f"slow_{i - 1}.py"])
+            self.assertTrue(nodes[i].commands[0][1]["pre_split"])
+        self.assertEqual([c[1]["paths"] for c in nodes[4].commands], [["fast_0.py"], ["fast_1.py"]])
+        self.assertTrue(all(not c[1]["pre_split"] for c in nodes[4].commands))
+
+        # If gw1 crashes while running slow_0.py, slow_0.py is requeued with is_slow=True
+        # and gw4 (still busy with fast_0/fast_1) does NOT hoard it until idle.
+        sched.remove_node(nodes[1])
+        self.assertEqual(len(nodes[4].commands), 2)
+        sched.mark_file_unit_complete(nodes[4], nodes[4].commands[0][1]["unit_id"])
+        # Still has 1 pending fast unit -> does NOT pull slow_0.py yet!
+        self.assertEqual(len(nodes[4].commands), 2)
+        sched.mark_file_unit_complete(nodes[4], nodes[4].commands[1][1]["unit_id"])
+        # Now idle -> pulls slow_0.py with pre_split=True and depth=1 (does not also pull fast_2.py).
+        self.assertEqual(len(nodes[4].commands), 3)
+        self.assertEqual(nodes[4].commands[2][1]["paths"], ["slow_0.py"])
+        self.assertTrue(nodes[4].commands[2][1]["pre_split"])
 
     def test_scheduler_idle_slow_dispatch_and_crash_requeue(self):
         units = [(f"t{i}.py",) for i in range(4)]
@@ -196,7 +240,7 @@ class FileDispatchTests(unittest.TestCase):
         self.assertFalse(sched.has_pending)
 
     def test_worker_time_adaptive_splitting_thresholds_and_guards(self):
-        def run_case(paths, item_count, item_duration, grouped=False):
+        def run_case(paths, item_count, item_duration, grouped=False, pre_split=False):
             events = []
             teardowns = []
             items = [
@@ -218,6 +262,7 @@ class FileDispatchTests(unittest.TestCase):
             clock = [0.0]
 
             def run_proto(item, nextitem):
+                events.append(("run_item", {"nodeid": item.nodeid}))
                 clock[0] += item_duration
 
             reporter = SimpleNamespace(tests_count=0)
@@ -230,15 +275,35 @@ class FileDispatchTests(unittest.TestCase):
             interactor._lazy_file_dispatch = True
             interactor._all_items = []
             interactor._dir_collector_cache = {}
-            queue = [("runfiles", 7, paths, None, None), Marker.SHUTDOWN]
+            queue = [("runfiles", 7, paths, None, None, pre_split), Marker.SHUTDOWN]
             interactor.torun = SimpleNamespace(get=lambda: queue.pop(0))
             interactor.sendevent = lambda name, **kw: events.append((name, kw))
             with patch("xdist.remote.time.perf_counter", side_effect=lambda: clock[0]):
                 interactor._run_lazy_file_loop(session)
             return events, teardowns, reporter.tests_count, len(interactor._all_items)
 
-        # >= 0.40s: splits remaining items 1-by-1.
-        events, teardowns, sugar, kept = run_case(["test_f.py"], 6, 0.45)
+        # Pre-split: small slow-hinted ungrouped file (<= 12 items) splits BEFORE item #0 executes!
+        events, teardowns, sugar, kept = run_case(["test_cancel.py"], 4, 0.01, pre_split=True)
+        names = [name for name, _ in events]
+        self.assertLess(names.index("file_unit_split"), names.index("run_item"))
+        splits = [kw for name, kw in events if name == "file_unit_split"]
+        self.assertEqual(len(splits), 1)
+        self.assertEqual(splits[0]["slices"], [(1, 2), (2, 3), (3, 4)])
+        # No negative item_count adjustment needed when pre-splitting.
+        self.assertEqual([kw["item_count"] for name, kw in events if name == "file_unit_collected"], [1])
+        self.assertEqual((sugar, kept), (1, 1))
+
+        # Large slow-hinted file (> 12 items) does NOT pre-split; falls back cleanly to post-item adaptive split.
+        events, _, sugar, kept = run_case(["test_large_slow.py"], 14, 0.10, pre_split=True)
+        names = [name for name, _ in events]
+        self.assertLess(names.index("run_item"), names.index("file_unit_split"))
+        splits = [kw for name, kw in events if name == "file_unit_split"]
+        self.assertEqual(splits[0]["slices"], [(1, 5), (5, 9), (9, 13), (13, 14)])
+        self.assertEqual([kw["item_count"] for name, kw in events if name == "file_unit_collected"], [14, -13])
+        self.assertEqual((sugar, kept), (1, 1))
+
+        # >= 0.25s post-item: splits remaining items 1-by-1.
+        events, teardowns, sugar, kept = run_case(["test_f.py"], 6, 0.28)
         splits = [kw for name, kw in events if name == "file_unit_split"]
         self.assertEqual(len(splits), 1)
         self.assertEqual(splits[0]["slices"], [(1, 2), (2, 3), (3, 4), (4, 5), (5, 6)])
@@ -247,25 +312,25 @@ class FileDispatchTests(unittest.TestCase):
         self.assertEqual((sugar, kept), (1, 1))
         self.assertEqual(len(teardowns), 2)  # keep_session teardown on split + None on shutdown
 
-        # 0.15s <= dur < 0.40s: splits remaining items in chunks of 4.
-        events, _, sugar, kept = run_case(["test_f.py"], 10, 0.20)
+        # 0.08s <= dur < 0.25s: splits remaining items in chunks of 4.
+        events, _, sugar, kept = run_case(["test_f.py"], 10, 0.12)
         splits = [kw for name, kw in events if name == "file_unit_split"]
         self.assertEqual(len(splits), 1)
         self.assertEqual(splits[0]["slices"], [(1, 5), (5, 9), (9, 10)])
         self.assertEqual((sugar, kept), (1, 1))
 
-        # < 0.15s: no split.
+        # < 0.08s: no split.
         events, _, sugar, kept = run_case(["test_f.py"], 6, 0.05)
         self.assertFalse([kw for name, kw in events if name == "file_unit_split"])
         self.assertEqual((sugar, kept), (6, 6))
 
-        # Grouped file: no split even if >= 0.40s.
-        events, _, sugar, kept = run_case(["test_f.py"], 4, 0.60, grouped=True)
+        # Grouped file: no pre-split and no post-item split even if pre_split=True and >= 0.25s.
+        events, _, sugar, kept = run_case(["test_f.py"], 4, 0.60, grouped=True, pre_split=True)
         self.assertFalse([kw for name, kw in events if name == "file_unit_split"])
         self.assertEqual((sugar, kept), (4, 4))
 
-        # Multi-file unit: no split even if >= 0.40s.
-        events, _, sugar, kept = run_case(["test_a.py", "test_b.py"], 4, 0.60)
+        # Multi-file unit: no pre-split and no post-item split even if >= 0.25s.
+        events, _, sugar, kept = run_case(["test_a.py", "test_b.py"], 4, 0.60, pre_split=True)
         self.assertFalse([kw for name, kw in events if name == "file_unit_split"])
         self.assertEqual((sugar, kept), (4, 4))
 

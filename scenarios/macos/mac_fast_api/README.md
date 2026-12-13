@@ -111,7 +111,8 @@ uncompleted-scope requeue in `remove_node()`, while preserving exact stock
 atomicity, and crash recovery. `xdist_file_dispatch` replaces N-way worker
 upfront collection with controller filesystem discovery, `@xdist_group`/alias
 bundling, direct-file worker collection with preserved `conftest.py` visibility,
-and time-adaptive sub-file splitting (`>= 0.40s` 1-by-1, `0.15s..0.40s` chunks
+and slow-unit depth-1 dispatch with pre-splitting (`<= 12` slow-hinted items)
+and time-adaptive sub-file splitting (`>= 0.25s` 1-by-1, `0.08s..0.25s` chunks
 of 4) onto idle workers, falling back to stock xdist for unsupported flags/modes.
 `win_direct_git` is Windows-only and is not added to macOS.
 

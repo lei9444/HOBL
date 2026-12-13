@@ -27,10 +27,10 @@ THE SOFTWARE.
 @@ -87,3 +87,10 @@ class DSession:
          soon as nodes start they will emit the worker_workerready event.
          """
-+        from xdist._hobl_file_dispatch import can_use_file_dispatch, discover_file_units
++        from xdist._hobl_file_dispatch import can_use_file_dispatch, discover_file_units_with_hints
 +        self._hobl_file_units = None
 +        if can_use_file_dispatch(self.config):
-+            units = discover_file_units(self.config)
++            units = discover_file_units_with_hints(self.config)
 +            if units:
 +                self._hobl_file_units = units
 +                self.config._hobl_lazy_file_dispatch = True
@@ -132,7 +132,7 @@ THE SOFTWARE.
          self.log("received command", name, kwargs)
 -        if name == "runtests":
 +        if name == "runfiles":
-+            self.torun.put(("runfiles", kwargs["unit_id"], kwargs["paths"], kwargs.get("sl_start"), kwargs.get("sl_end")))
++            self.torun.put(("runfiles", kwargs["unit_id"], kwargs["paths"], kwargs.get("sl_start"), kwargs.get("sl_end"), bool(kwargs.get("pre_split", False))))
 +        elif name == "runtests":
              for i in kwargs["indices"]:
                  self.torun.put(i)
@@ -143,7 +143,7 @@ THE SOFTWARE.
 +            return self._run_lazy_file_loop(session)
          self.nextitem_index = self.torun.get()
          while self.nextitem_index is not Marker.SHUTDOWN:
-@@ -209,4 +233,129 @@ class WorkerInteractor:
+@@ -209,4 +233,139 @@ class WorkerInteractor:
          return True
  
 +    def _run_lazy_file_loop(self, session: pytest.Session) -> bool:
@@ -160,9 +160,10 @@ THE SOFTWARE.
 +        reporter = self.config.pluginmanager.getplugin("terminalreporter")
 +        has_sugar_count = reporter is not None and hasattr(reporter, "tests_count")
 +        file_items_cache: dict[str, list[pytest.Item]] = {}
-+        slow_split_min_s = 0.15
-+        slow_split_single_s = 0.40
++        slow_split_min_s = 0.08
++        slow_split_single_s = 0.25
 +        slow_split_chunk = 4
++        pre_split_max_items = 12
 +
 +        def _collect_paths(paths: list[str]) -> list[pytest.Item]:
 +            if len(paths) == 1 and paths[0] in file_items_cache:
@@ -203,7 +204,8 @@ THE SOFTWARE.
 +            cmd = self.torun.get()
 +            if cmd is Marker.SHUTDOWN:
 +                break
-+            _, unit_id, paths, sl_start, sl_end = cmd
++            unit_id, paths, sl_start, sl_end = cmd[1], cmd[2], cmd[3], cmd[4]
++            pre_split = bool(cmd[5]) if len(cmd) > 5 else False
 +            unit_start = time.perf_counter()
 +            all_unit_items = _collect_paths(paths)
 +            if sl_start is not None:
@@ -219,6 +221,14 @@ THE SOFTWARE.
 +                        for it in all_unit_items
 +                    )
 +                )
++                if pre_split and can_split and len(all_unit_items) <= pre_split_max_items:
++                    batch_items = all_unit_items[:1]
++                    can_split = False
++                    self.sendevent(
++                        "file_unit_split",
++                        path=paths[0],
++                        slices=[(k, k + 1) for k in range(1, len(all_unit_items))],
++                    )
 +
 +            n_batch = len(batch_items)
 +            base_idx = len(self._all_items)
@@ -273,7 +283,7 @@ THE SOFTWARE.
 +
      def run_one_test(self) -> None:
          assert isinstance(self.nextitem_index, int)
-@@ -256,4 +405,6 @@ class WorkerInteractor:
+@@ -256,4 +415,6 @@ class WorkerInteractor:
      @pytest.hookimpl
      def pytest_collection_finish(self, session: pytest.Session) -> None:
 +        if self._lazy_file_dispatch:

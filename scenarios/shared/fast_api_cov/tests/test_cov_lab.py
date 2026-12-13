@@ -239,7 +239,7 @@ class CoverageOverlayTests(unittest.TestCase):
         result = subprocess.run([sys.executable, "-B", ROOT / "tests" / "file_dispatch_fixture.py", "-v"],
                                 env={**os.environ, "PYTHONPATH": str(overlay)}, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Ran 4 tests", result.stderr)
+        self.assertIn("Ran 5 tests", result.stderr)
 
         # End-to-end real xdist -n 2 --dist loadgroup parity across conftest autouse, ancestor xdist_group alias,
         # direct-file collection skipping sibling uncollectable file, and coverage context parity.

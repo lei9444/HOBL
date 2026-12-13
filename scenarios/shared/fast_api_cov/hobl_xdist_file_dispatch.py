@@ -61,7 +61,7 @@ def can_use_file_dispatch(config: Any) -> bool:
     return True
 
 
-def discover_file_units(config: Any) -> list[tuple[str, ...]]:
+def discover_file_units_with_hints(config: Any) -> list[tuple[tuple[str, ...], bool]]:
     base = Path(config.invocation_params.dir).resolve()
     python_files = list(config.getini("python_files") or ["test_*.py", "*_test.py"])
     norecurse = list(config.getini("norecursedirs") or [])
@@ -250,23 +250,36 @@ def discover_file_units(config: Any) -> list[tuple[str, ...]]:
         units_with_weight.append((is_multi, is_slow, total_bytes, unit))
 
     units_with_weight.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
-    return [u for _, _, _, u in units_with_weight]
+    return [(u, bool(is_slow)) for _, is_slow, _, u in units_with_weight]
+
+
+def discover_file_units(config: Any) -> list[tuple[str, ...]]:
+    return [u for u, _ in discover_file_units_with_hints(config)]
 
 
 class FileUnitScheduling:
     """Dynamic file-unit + time-adaptive sub-file slice scheduler."""
 
-    def __init__(self, config: Any, log: Any, units: list[tuple[str, ...]]) -> None:
+    def __init__(self, config: Any, log: Any, units: list[Any]) -> None:
         self.config = config
         self.log = log
         self._units = units
         self._next_uid = 0
         self._slow_queue: deque[tuple[int, list[str], int, int]] = deque()
-        self._workqueue: deque[tuple[int, list[str], int | None, int | None]] = deque()
-        for u in units:
-            self._workqueue.append((self._next_uid, list(u), None, None))
+        self._workqueue: deque[tuple[int, list[str], int | None, int | None, bool]] = deque()
+        for entry in units:
+            if (
+                isinstance(entry, tuple)
+                and len(entry) == 2
+                and isinstance(entry[1], bool)
+                and isinstance(entry[0], (tuple, list))
+            ):
+                paths, is_slow = list(entry[0]), entry[1]
+            else:
+                paths, is_slow = list(entry), False
+            self._workqueue.append((self._next_uid, paths, None, None, is_slow))
             self._next_uid += 1
-        self._node2pending: dict[Any, dict[int, tuple[list[str], int | None, int | None]]] = {}
+        self._node2pending: dict[Any, dict[int, tuple[list[str], int | None, int | None, bool]]] = {}
         self._nodes: list[Any] = []
 
     @property
@@ -317,14 +330,23 @@ class FileUnitScheduling:
         # Slow split slices: dispatch only to idle workers so one worker never hoards 2 slow slices.
         if self._slow_queue and len(pend) == 0:
             uid, paths, sl_start, sl_end = self._slow_queue.popleft()
-            pend[uid] = (paths, sl_start, sl_end)
-            node.sendcommand("runfiles", unit_id=uid, paths=paths, sl_start=sl_start, sl_end=sl_end)
+            pend[uid] = (paths, sl_start, sl_end, False)
+            node.sendcommand("runfiles", unit_id=uid, paths=paths, sl_start=sl_start, sl_end=sl_end, pre_split=False)
+            return
+        # Do not queue additional work behind an active slow-hinted or multi-file unit.
+        if any(p[3] or len(p[0]) > 1 for p in pend.values()):
             return
         target_depth = 1 if self._slow_queue else 2
         while len(pend) < target_depth and self._workqueue:
-            uid, paths, sl_start, sl_end = self._workqueue.popleft()
-            pend[uid] = (paths, sl_start, sl_end)
-            node.sendcommand("runfiles", unit_id=uid, paths=paths, sl_start=sl_start, sl_end=sl_end)
+            _, next_paths, _, _, next_slow = self._workqueue[0]
+            is_heavy = next_slow or len(next_paths) > 1
+            if is_heavy and len(pend) > 0:
+                break
+            uid, paths, sl_start, sl_end, is_slow = self._workqueue.popleft()
+            pend[uid] = (paths, sl_start, sl_end, is_slow)
+            node.sendcommand("runfiles", unit_id=uid, paths=paths, sl_start=sl_start, sl_end=sl_end, pre_split=bool(is_slow))
+            if is_heavy:
+                break
         if not self._slow_queue and not self._workqueue and not pend:
             node.shutdown()
 
@@ -345,11 +367,11 @@ class FileUnitScheduling:
         if node in self._nodes:
             self._nodes.remove(node)
         if pend:
-            for uid, (paths, sl_start, sl_end) in reversed(list(pend.items())):
+            for uid, (paths, sl_start, sl_end, is_slow) in reversed(list(pend.items())):
                 if sl_start is not None and sl_end is not None:
                     self._slow_queue.appendleft((uid, paths, sl_start, sl_end))
                 else:
-                    self._workqueue.appendleft((uid, paths, sl_start, sl_end))
+                    self._workqueue.appendleft((uid, paths, sl_start, sl_end, is_slow))
             for other in self._nodes:
                 self._reschedule(other)
         return None
