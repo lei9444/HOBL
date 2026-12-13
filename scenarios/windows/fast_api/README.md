@@ -20,7 +20,7 @@ Both `fast_api:opt_profile` and `mac_fast_api:opt_profile` offer:
 | Preset | Windows | macOS |
 | --- | --- | --- |
 | `custom` (default) | Preserve individual switch values | Preserve individual switch values |
-| `all` | All 26 preset-controlled optimization selections enabled | All 15 preset-controlled cross-platform selections enabled |
+| `all` | All 27 preset-controlled optimization selections enabled | All 16 preset-controlled cross-platform selections enabled |
 | `windows_only` | Eleven Windows-only selections enabled; all cross-platform selections stock/off | All selections stock/off |
 | `stock` | All selections stock/off | All selections stock/off |
 
@@ -30,8 +30,8 @@ The eleven Windows-only selections are `cov_winabs=on`, `realpath_variant=exact`
 `proactor_wakeup=iocp`, `win_nt_finalpath=on`, `protobuf_upb=on`,
 `pytest_parallel_rmrf=on`, `win_fast_platform=on`, `win_lazy_mimetypes=on`,
 `win_timeout_watchdog=on`, `win_venv_symlink=on`, `win_direct_git=on` (the existing x64
-runner still disables the ARM64 protobuf overlay). The fifteen shared preset selections
-are `cov_variant` plus the fourteen cross-platform on/off switches; their disabled
+runner still disables the ARM64 protobuf overlay). The sixteen shared preset selections
+are `cov_variant` plus the fifteen cross-platform on/off switches; their disabled
 values are `stock` and `off`, respectively.
 
 Non-`custom` presets override valid individual selections without changing their
@@ -128,6 +128,21 @@ in the per-loop overlay with O(1) `nodeid -> index` maps, O(1) per-worker pendin
 counts, and clean uncompleted-scope requeue in `remove_node()`. It preserves exact
 stock 1-by-1 scheduling (`low_water = 2`), work-distribution order, `@xdist_group`
 atomicity, `extra_nodes` shutdown, and crash recovery.
+
+`xdist_file_dispatch=on` defaults on for Windows, WSL2 and macOS (`all` enables
+it; `stock` and `windows_only` disable it). Instead of every worker importing and
+collecting the entire suite upfront, the controller performs a single pure-filesystem
+discovery pass (respecting `python_files`, `norecursedirs`, `--ignore`,
+`--ignore-glob`, and virtualenvs), bundles files sharing direct or aliased
+`@pytest.mark.xdist_group` markers into atomic units, prioritizes multi-file
+bundles and slow-hinted files, and dispatches units to workers on demand. Workers
+use a direct-file collector fast-path (avoiding `scandir` over sibling files),
+preserve `Directory` collectors and `_pending_conftests` across batches, keep
+session fixtures alive until shutdown, reset coverage context to `""` before
+collection, and split slow ungrouped single files dynamically (1-by-1 for items
+`>= 0.40s`, chunks of 4 for `0.15s..0.40s`) onto idle workers. Unsupported modes
+(`--collect-only`, `--lf`/`--ff`/`--sw`, `--pyargs`, `::` selectors, `dist=each`)
+fall back automatically to stock xdist.
 
 `win_direct_git=on` is native-Windows-only (default on, enabled by `all` and
 `windows_only`, disabled by `stock` and forced off under WSL; absent on macOS).
@@ -238,7 +253,7 @@ The four Python selections remain available; default is 3.13.17. Separate
 avoid invalidating native prep; `prep_version` stays 13. The WSL runner also logs
 `pgo`/`lto`/`shared` and `CONFIG_ARGS` in `fast_api_run.log`.
 
-WSL accepts the fifteen portable preset selections plus standalone mimalloc, with `opt_profile`
+WSL accepts the sixteen portable preset selections plus standalone mimalloc, with `opt_profile`
 resolved like macOS (`windows_only` becomes portable stock/off). Windows-only
 path, IOCP and protobuf overlays are disabled. `python_dll_clang=on` and
 `python_jit=on` are rejected. `cpu_only=on` and Windows-host PPM tuning still
@@ -732,7 +747,7 @@ Also set `cov_bulk_combine=off`, `pytest_no_double_gc=off`,
 `opt_profile=stock` to resolve all optimization selections together.
 For individual controls also disable `win_fast_platform`, `win_lazy_mimetypes`
 and `python_mimalloc`, plus `win_timeout_watchdog`, `win_venv_symlink`,
-`anyio_thread_cache`, `collect_stat_cache`, `xdist_fast_loadgroup` and `win_direct_git`.
+`anyio_thread_cache`, `collect_stat_cache`, `xdist_fast_loadgroup`, `xdist_file_dispatch` and `win_direct_git`.
 `realpath_variant=stock` loads verified original
 code rather than disabling the activation mechanism; use stock versus exact
 to isolate the code change from its receipt overhead.

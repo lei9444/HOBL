@@ -61,6 +61,7 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'anyio_thread_cache', 'on', desc="Reuse idle daemon threads for isolated AnyIO portal/worker jobs.", valOptions=['off', 'on'])
     Params.setDefault(module, 'collect_stat_cache', 'on', desc="Reduce collection filesystem work with collection-scoped caches and coverage matcher reuse.", valOptions=['off', 'on'])
     Params.setDefault(module, 'xdist_fast_loadgroup', 'on', desc="Optimize xdist loadscope/loadgroup with O(1) index and pending tracking while preserving stock 1-by-1 scheduling.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'xdist_file_dispatch', 'on', desc="Use controller file-unit discovery with on-demand worker collection and time-adaptive sub-file splitting.", valOptions=['off', 'on'])
     Params.setDefault(module, 'win_direct_git', 'on', desc="Bypass Windows Git cmd wrapper during pytest by inserting native Git bin immediately before Git\\cmd on process PATH.", valOptions=['off', 'on'])
     Params.setDefault(module, 'python_dll_clang', 'off', desc="Temporarily use the DUT-staged python313_clang23_full_lto_lse_pgo.dll or python314_clang23_tailcall_full_lto_lse_pgo.dll in the matching private workload runtime (Windows ARM64 3.13.17/3.14.10).", valOptions=['off', 'on'])
     Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
@@ -214,7 +215,7 @@ class FastApi(core.app_scenario.Scenario):
         for name in ('cov_bulk_combine', 'pytest_no_double_gc', 'pytest_fast_ctrl_exit', 'pytest_parallel_rmrf',
                      'win_fast_platform', 'win_lazy_mimetypes', 'python_mimalloc',
                      'win_timeout_watchdog', 'win_venv_symlink', 'anyio_thread_cache', 'collect_stat_cache',
-                     'xdist_fast_loadgroup', 'win_direct_git'):
+                     'xdist_fast_loadgroup', 'xdist_file_dispatch', 'win_direct_git'):
             value = Params.get(self.module, name)
             if value not in ('off', 'on'):
                 raise ValueError(f"{self.module}:{name} must be 'off' or 'on'.")
@@ -225,6 +226,7 @@ class FastApi(core.app_scenario.Scenario):
             'xdist_no_dup_cov': 'on', 'cov_sysmon': 'on', 'xdist_fast_worker_exit': 'on',
             'cov_bulk_combine': 'on', 'pytest_no_double_gc': 'on', 'pytest_fast_ctrl_exit': 'on',
             'anyio_thread_cache': 'on', 'collect_stat_cache': 'on', 'xdist_fast_loadgroup': 'on',
+            'xdist_file_dispatch': 'on',
         }
         windows_only = {
             'cov_winabs': 'on', 'realpath_variant': 'exact', 'proactor_wakeup': 'iocp',
@@ -328,7 +330,7 @@ class FastApi(core.app_scenario.Scenario):
                      "pytest-no-double-gc.patch", "pytest-fast-ctrl-exit.patch", "pytest-parallel-rmrf.patch",
                      "hobl_win_stdlib_lab.py", "pytest-timeout-watchdog.patch", "anyio-thread-cache.patch",
                      "hobl_thread_cache.py", "coverage-inorout-fast.patch", "pytest-collect-stat-cache.patch", "hobl_collect_cache.py",
-                     "xdist-fast-loadgroup.patch"):
+                     "xdist-fast-loadgroup.patch", "hobl_xdist_file_dispatch.py", "xdist-file-dispatch.patch", "pytest-direct-file-collect.patch"):
             self._upload(os.path.join("scenarios", "shared", "fast_api_cov", name), self.target, check_modified=False)
 
         if needs_prep:
@@ -422,7 +424,7 @@ class FastApi(core.app_scenario.Scenario):
                      'pytest-cov-early-exit.patch', 'coverage-bulk-combine.patch', 'pytest-cov-inc-combine.patch',
                      'pytest-no-double-gc.patch', 'pytest-fast-ctrl-exit.patch', 'anyio-thread-cache.patch',
                      'hobl_thread_cache.py', 'coverage-inorout-fast.patch', 'pytest-collect-stat-cache.patch', 'hobl_collect_cache.py',
-                     'xdist-fast-loadgroup.patch'):
+                     'xdist-fast-loadgroup.patch', 'hobl_xdist_file_dispatch.py', 'xdist-file-dispatch.patch', 'pytest-direct-file-collect.patch'):
             self._upload(os.path.join('scenarios', 'shared', 'fast_api_cov', name), self.target, check_modified=False)
         needs_prep = self.checkPrepStatus([self.module + suffix])
         command = (f'-NoProfile -File "{self.target}\\fast_api_wsl_prep.ps1"'
@@ -503,7 +505,7 @@ class FastApi(core.app_scenario.Scenario):
                                 f' -PytestFastCtrlExit {self.pytest_fast_ctrl_exit}'
                                 f' -PythonMimalloc {self.python_mimalloc}'
                                 f' -AnyioThreadCache {self.anyio_thread_cache} -CollectStatCache {self.collect_stat_cache}'
-                                f' -XdistFastLoadgroup {self.xdist_fast_loadgroup}'
+                                f' -XdistFastLoadgroup {self.xdist_fast_loadgroup} -XdistFileDispatch {self.xdist_file_dispatch}'
                                 f'{self.wsl_arg}{trace_arg}'], timeout=3600)
                 else:
                     self._call(["pwsh", f'-File "{self.target}\\{self.module}_run.ps1" -startTime {start_time}'
@@ -524,7 +526,7 @@ class FastApi(core.app_scenario.Scenario):
                             f' -PythonMimalloc {self.python_mimalloc}'
                             f' -WinTimeoutWatchdog {self.win_timeout_watchdog} -WinVenvSymlink {self.win_venv_symlink}'
                             f' -AnyioThreadCache {self.anyio_thread_cache} -CollectStatCache {self.collect_stat_cache}'
-                            f' -XdistFastLoadgroup {self.xdist_fast_loadgroup} -WinDirectGit {self.win_direct_git}'
+                            f' -XdistFastLoadgroup {self.xdist_fast_loadgroup} -XdistFileDispatch {self.xdist_file_dispatch} -WinDirectGit {self.win_direct_git}'
                             f' -PythonDllClang {self.python_dll_clang}'
                             f' -CpuOnly {self.cpu_only}'
                             f'{self.drive_arg}{trace_arg}'], timeout=3600)

@@ -134,8 +134,8 @@ class TraceLoopTests(unittest.TestCase):
                     'win_fast_platform': 'WinFastPlatform', 'win_lazy_mimetypes': 'WinLazyMimetypes',
                     'win_timeout_watchdog': 'WinTimeoutWatchdog', 'win_venv_symlink': 'WinVenvSymlink',
                     'anyio_thread_cache': 'AnyioThreadCache', 'collect_stat_cache': 'CollectStatCache',
-                    'xdist_fast_loadgroup': 'XdistFastLoadgroup', 'win_direct_git': 'WinDirectGit',
-                    'python_mimalloc': 'PythonMimalloc'}
+                    'xdist_fast_loadgroup': 'XdistFastLoadgroup', 'xdist_file_dispatch': 'XdistFileDispatch',
+                    'win_direct_git': 'WinDirectGit', 'python_mimalloc': 'PythonMimalloc'}
         for name, flag in switches.items():
             self.assertEqual(self.values['fast_api', name], 'off' if name == 'python_mimalloc' else 'on')
             self.values['fast_api', name] = 'invalid'
@@ -165,7 +165,8 @@ class TraceLoopTests(unittest.TestCase):
                 self.assertEqual('hobl_win_stdlib_lab.py' in files, wsl == 'off')
                 for patch_name in ('coverage-bulk-combine.patch', 'pytest-cov-inc-combine.patch',
                                    'pytest-no-double-gc.patch', 'pytest-fast-ctrl-exit.patch',
-                                   'xdist-fast-loadgroup.patch'):
+                                   'xdist-fast-loadgroup.patch', 'hobl_xdist_file_dispatch.py',
+                                   'xdist-file-dispatch.patch', 'pytest-direct-file-collect.patch'):
                     self.assertIn(patch_name, files)
 
     def test_mimalloc_is_explicit_optin_independent_of_presets_native_and_wsl(self):
@@ -779,6 +780,7 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
             'xdist_no_dup_cov': 'on', 'cov_sysmon': 'on', 'xdist_fast_worker_exit': 'on',
             'cov_bulk_combine': 'on', 'pytest_no_double_gc': 'on', 'pytest_fast_ctrl_exit': 'on',
             'anyio_thread_cache': 'on', 'collect_stat_cache': 'on', 'xdist_fast_loadgroup': 'on',
+            'xdist_file_dispatch': 'on',
         }
         windows_only = {'cov_winabs': 'on', 'realpath_variant': 'exact', 'proactor_wakeup': 'iocp',
                         'win_nt_finalpath': 'on', 'protobuf_upb': 'on', 'pytest_parallel_rmrf': 'on',

@@ -40,6 +40,7 @@ param(
     [ValidateSet('off', 'on')][string]$AnyioThreadCache = "on",
     [ValidateSet('off', 'on')][string]$CollectStatCache = "on",
     [ValidateSet('off', 'on')][string]$XdistFastLoadgroup = "on",
+    [ValidateSet('off', 'on')][string]$XdistFileDispatch = "on",
     [ValidateSet('off', 'on')][string]$WinDirectGit = "on"
 )
 if ($PythonJit -eq 'on' -and ($PythonVersion -notin '3.14.10', '3.15.2' -or $PythonDllClang -eq 'on')) {
@@ -773,7 +774,7 @@ try {
         --python-mimalloc $PythonMimalloc.ToLowerInvariant() `
         --win-timeout-watchdog $WinTimeoutWatchdog.ToLowerInvariant() --win-venv-symlink $WinVenvSymlink.ToLowerInvariant() `
         --anyio-thread-cache $AnyioThreadCache.ToLowerInvariant() --collect-stat-cache $CollectStatCache.ToLowerInvariant() `
-        --xdist-fast-loadgroup $XdistFastLoadgroup.ToLowerInvariant() --win-direct-git $WinDirectGit.ToLowerInvariant() `
+        --xdist-fast-loadgroup $XdistFastLoadgroup.ToLowerInvariant() --xdist-file-dispatch $XdistFileDispatch.ToLowerInvariant() --win-direct-git $WinDirectGit.ToLowerInvariant() `
         --python-jit $PythonJit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb --protobuf-cache $protobufCache --protobuf-index-url $env:PIP_INDEX_URL 2>&1 | log
     if ($LASTEXITCODE -ne 0) { throw " ERROR - Could not prepare coverage variant '$CovVariant'; refusing to run." }
@@ -884,7 +885,7 @@ test_time,$testTime
         --python-mimalloc $PythonMimalloc.ToLowerInvariant() `
         --win-timeout-watchdog $WinTimeoutWatchdog.ToLowerInvariant() --win-venv-symlink $WinVenvSymlink.ToLowerInvariant() `
         --anyio-thread-cache $AnyioThreadCache.ToLowerInvariant() --collect-stat-cache $CollectStatCache.ToLowerInvariant() `
-        --xdist-fast-loadgroup $XdistFastLoadgroup.ToLowerInvariant() --win-direct-git $WinDirectGit.ToLowerInvariant() `
+        --xdist-fast-loadgroup $XdistFastLoadgroup.ToLowerInvariant() --xdist-file-dispatch $XdistFileDispatch.ToLowerInvariant() --win-direct-git $WinDirectGit.ToLowerInvariant() `
         --python-jit $PythonJit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb `
         --trials (Join-Path $latestLogDir "fast_api_cov_trials.jsonl") `

@@ -25,8 +25,8 @@ re-prep is needed for an existing selected venv. See the Windows README's
 CPU-only section for the exact shared metric list and standalone CLI.
 
 `opt_profile` is a symmetric master dropdown: `custom` (default) preserves
-individual settings; `all` enables `cov_variant=combined` and all fourteen shared
-preset switches; `windows_only` and `stock` use `cov_variant=stock` and all fourteen switches
+individual settings; `all` enables `cov_variant=combined` and all fifteen shared
+preset switches; `windows_only` and `stock` use `cov_variant=stock` and all fifteen switches
 `off` on macOS. Non-`custom` presets override valid individual selections for the
 run, without changing their saved values. `hobl.log` lists the profile and every
 effective switch.
@@ -85,7 +85,7 @@ to the missing 3.15.2 build; resolved paths are logged. Prep versions stay uncha
 Prep exports its selected `PIP_INDEX_URL` into PEP 517 build isolation, including
 the locked PyYAML 6.0.3 source build on 3.15, retaining required dependency hashes.
 
-`mac_fast_api` defaults to `cov_variant=combined` and enables the same fourteen
+`mac_fast_api` defaults to `cov_variant=combined` and enables the same fifteen
 cross-platform switches as Windows `fast_api`, each independently `on|off`:
 
 - `cov_numbits`
@@ -102,13 +102,18 @@ cross-platform switches as Windows `fast_api`, each independently `on|off`:
 - `anyio_thread_cache`
 - `collect_stat_cache`
 - `xdist_fast_loadgroup`
+- `xdist_file_dispatch`
 
 `xdist_fast_loadgroup` optimizes `xdist/scheduler/loadscope.py` with O(1)
 `nodeid -> index` lookups, O(1) per-worker pending counts, and clean
 uncompleted-scope requeue in `remove_node()`, while preserving exact stock
 1-by-1 scheduling (`low_water = 2`), work-distribution order, `@xdist_group`
-atomicity, and crash recovery. `win_direct_git` is Windows-only and is not
-added to macOS.
+atomicity, and crash recovery. `xdist_file_dispatch` replaces N-way worker
+upfront collection with controller filesystem discovery, `@xdist_group`/alias
+bundling, direct-file worker collection with preserved `conftest.py` visibility,
+and time-adaptive sub-file splitting (`>= 0.40s` 1-by-1, `0.15s..0.40s` chunks
+of 4) onto idle workers, falling back to stock xdist for unsupported flags/modes.
+`win_direct_git` is Windows-only and is not added to macOS.
 
 `anyio_thread_cache` leases idle daemon OS threads to portal and asyncio-worker
 jobs with fresh context variables, original AnyIO cancellation/queue semantics,
@@ -158,7 +163,7 @@ loops and tracing fixed and change only the selected switch, for example
 Use the corresponding `fast_api:` parameters on Windows. Report the Windows-only
 settings separately: `cov_winabs`, `realpath_variant`, `proactor_wakeup` and
 `win_nt_finalpath` are not macOS options and their helpers are not uploaded.
-For a stock coverage/xdist baseline, use `cov_variant=stock` and all fourteen preset
+For a stock coverage/xdist baseline, use `cov_variant=stock` and all fifteen preset
 switches `off`; `cov_variant=stock` alone does not disable the independent switches.
 Also keep the standalone allocator selection `python_mimalloc=off`.
 

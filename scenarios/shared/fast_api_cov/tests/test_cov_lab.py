@@ -230,6 +230,134 @@ class CoverageOverlayTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "SHA-256"):
                     lab.identity(trial_overlay, **options)
 
+    def test_file_dispatch_unit_conftest_direct_collect_group_parity_and_attestation(self):
+        overlay = self.make_overlay("combined", "xdist-file-dispatch",
+                                    xdist_file_dispatch="on", xdist_parallel_start="on",
+                                    xdist_early_exit="on", xdist_no_dup_cov="on",
+                                    xdist_fast_worker_exit="on", xdist_fast_loadgroup="on",
+                                    collect_stat_cache="on")
+        result = subprocess.run([sys.executable, "-B", ROOT / "tests" / "file_dispatch_fixture.py", "-v"],
+                                env={**os.environ, "PYTHONPATH": str(overlay)}, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Ran 4 tests", result.stderr)
+
+        # End-to-end real xdist -n 2 --dist loadgroup parity across conftest autouse, ancestor xdist_group alias,
+        # direct-file collection skipping sibling uncollectable file, and coverage context parity.
+        pkg = self.root / "pkg"
+        sub = pkg / "sub"
+        sub.mkdir(parents=True)
+        (self.root / "subject.py").write_text(
+            "IMPORT_MARKER = 1\n"
+            "def compute(x):\n"
+            "    if x > 0:\n"
+            "        return x + 1\n"
+            "    return x - 1\n",
+            encoding="utf-8",
+        )
+        (pkg / "utils.py").write_text(
+            'import pytest\nshared_lock = pytest.mark.xdist_group("shared_lock")\n',
+            encoding="utf-8",
+        )
+        (sub / "conftest.py").write_text(
+            "import pytest\n"
+            "@pytest.fixture(autouse=True)\n"
+            "def inject_flag(request):\n"
+            "    request.node._hobl_autouse_seen = True\n"
+            "@pytest.fixture\n"
+            "def shared_value():\n"
+            "    return 41\n",
+            encoding="utf-8",
+        )
+        (sub / "test_group_one.py").write_text(
+            "import os\nfrom pathlib import Path\nfrom pkg.utils import shared_lock\nfrom subject import compute\n"
+            "@shared_lock\n"
+            "def test_g1(request, shared_value):\n"
+            "    assert request.node._hobl_autouse_seen\n"
+            "    assert compute(shared_value) == 42\n"
+            "    Path('group_workers.log').open('a').write(os.environ['PYTEST_XDIST_WORKER'] + '\\n')\n",
+            encoding="utf-8",
+        )
+        (sub / "test_group_two.py").write_text(
+            "import os\nfrom pathlib import Path\nfrom pkg.utils import shared_lock\nfrom subject import compute\n"
+            "@shared_lock\n"
+            "def test_g2(request, shared_value):\n"
+            "    assert request.node._hobl_autouse_seen\n"
+            "    assert compute(-1) == -2\n"
+            "    Path('group_workers.log').open('a').write(os.environ['PYTEST_XDIST_WORKER'] + '\\n')\n",
+            encoding="utf-8",
+        )
+        (sub / "test_other.py").write_text(
+            "from subject import compute\n"
+            "def test_o1(request, shared_value):\n"
+            "    assert request.node._hobl_autouse_seen\n"
+            "    assert compute(1) == 2\n",
+            encoding="utf-8",
+        )
+        # Sibling non-test file that must not be collected by direct-file fast-path.
+        (sub / "transient_helper.py").write_text("raise RuntimeError('must not be imported')\n", encoding="utf-8")
+        (self.root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+        (self.root / ".coveragerc").write_text("[run]\ncore = ctrace\nsource = subject\n", encoding="utf-8")
+
+        snapshots = {}
+        for mode in ("off", "on"):
+            group_log = self.root / "group_workers.log"
+            if group_log.exists():
+                group_log.unlink()
+            options = dict(
+                xdist_file_dispatch=mode, xdist_parallel_start="on", xdist_early_exit="on",
+                xdist_no_dup_cov="on", xdist_fast_worker_exit="on", xdist_fast_loadgroup="on",
+                collect_stat_cache="on", cov_bulk_combine="on", cov_sysmon="on",
+            )
+            ov = self.make_overlay("combined", f"fd-e2e-{mode}", **options)
+            env = {**os.environ, "PYTHONPATH": str(ov) + os.pathsep + str(self.root),
+                   "PYTEST_PLUGINS": "hobl_cov_lab", "PYTHONDONTWRITEBYTECODE": "1"}
+            env.pop("PYTEST_CURRENT_TEST", None)
+            run = subprocess.run([sys.executable, "-m", "pytest", "-n", "2", "--dist", "loadgroup",
+                                  "--cov", "--cov-context=test", "--cov-report=term", "pkg/sub"],
+                                 cwd=self.root, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn("3 passed", run.stdout)
+            # Both aliased xdist_group files ran on the exact same worker!
+            owners = group_log.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(owners), 2)
+            self.assertEqual(len(set(owners)), 1, f"mode={mode} split xdist_group across {owners}")
+
+            metrics = self.root / f"metrics-{mode}.csv"
+            metrics.write_text("scenario_runtime,3\nbuild_time,1\ntest_time,2\n", encoding="utf-8")
+            receipt_file = self.root / f"receipt-{mode}.json"
+            lab.finalize(ov, metrics, self.root / f"trials-{mode}.jsonl", receipt_file, "2", 1, 0, **options)
+            receipt = json.loads(receipt_file.read_text(encoding="utf-8"))
+            self.assertEqual(receipt["xdist_file_dispatch"], mode)
+            from coverage import CoverageData
+            data = CoverageData(basename=str(self.root / ".coverage"))
+            data.read()
+            snapshots[mode] = {
+                Path(file).name: (sorted(data.lines(file)), {line: sorted(ctxs) for line, ctxs in data.contexts_by_lineno(file).items()})
+                for file in data.measured_files()
+            }
+            data.close(force=True)
+            if mode == "on":
+                self.assertEqual(receipt["xdist_file_dispatch_sha256"],
+                                 lab.check_source(ov / "xdist" / "_hobl_file_dispatch.py", lab.FILE_DISPATCH_HELPER_SHA256))
+                self.assertEqual(receipt["pytest_main_variant"], "collect_cache+direct_collect")
+                self.assertEqual(receipt["pytest_python_variant"], "direct_collect")
+                self.assertIn("file_dispatch", receipt["xdist_dsession_variant"])
+                self.assertIn("file_dispatch", receipt["xdist_workermanage_variant"])
+                self.assertIn("file_dispatch", receipt["xdist_remote_variant"])
+                # Fallback paths (--collect-only and :: selector) succeed cleanly with xdist_file_dispatch=on.
+                for extra in (["--collect-only"], ["pkg/sub/test_other.py::test_o1"]):
+                    fb = subprocess.run([sys.executable, "-m", "pytest", "-n", "2", "--dist", "loadgroup",
+                                         *extra, *([] if "::" in extra[0] else ["pkg/sub"])],
+                                        cwd=self.root, env={**env, "PYTEST_PLUGINS": ""},
+                                        capture_output=True, text=True, timeout=60)
+                    self.assertEqual(fb.returncode, 0, fb.stdout + fb.stderr)
+                # Tamper detection catches modified helper or _pytest/python.py.
+                (ov / "xdist" / "_hobl_file_dispatch.py").write_text("tampered", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    lab.identity(ov, **options)
+
+        self.assertEqual(snapshots["on"], snapshots["off"])
+
     def test_stdlib_allocator_receipts_and_stock_context_parity(self):
         baseline = None
         modes = [(False, "off"), (True, "on")]

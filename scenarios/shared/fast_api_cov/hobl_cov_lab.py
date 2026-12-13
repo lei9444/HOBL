@@ -60,7 +60,9 @@ PLUGIN_SHA256 = {
 }
 REMOTE_SHA256 = {
     "stock": "86d2f8132b3ef7e190f622c2b3cfd83cde464a4dd07ccd75486b27b161336b3d",
+    "file_dispatch": "e980b87cd12d3a74b136904ee2124f6d2c07cb3c2c7d4b88fd825b15b14e3d12",
     "fast_exit": "1573b206fa0510415050ba8f9b15ede6621af6f5dfaa0244e7c29092444338d9",
+    "fast_exit+file_dispatch": "0e631f6944825ba7fe0cea4607396c4e604d6d3fb11e61a4650a633c50d69581",
 }
 SQLDATA_SHA256 = {
     "stock": "fd84fbd228966e363a0b0771c71c9630d8a8d47acebfa7dee781c3218882306e",
@@ -82,19 +84,38 @@ SQLITEDB_SHA256 = {
 }
 WORKERMANAGE_SHA256 = {
     "stock": "efbca7d514fb94bd16ef566862a435dc7a541cb1ffd1d3826fc0cf2026fca3de",
+    "file_dispatch": "221339c6314abb7f03058842a03472b853f27ff5e274a8dd3c6c368e907d5756",
     "parallel": "a7060165eb67677450ec1cadf5315f23dcf434054ec6bf6344e3c776a2a87711",
+    "parallel+file_dispatch": "27ffe19603bbb996bae3676cacf88ed45994ca45369274bb72c9980a7423df34",
     "early_exit": "a3bca52422d8794ad39c433b711f531226ad93d9cac8653c6e01c0c00a87bf6e",
+    "early_exit+file_dispatch": "009a10108a284892d8fa68240b716999b2f7ac5b9c31d85c0cb88b71affa9bc8",
     "parallel+early_exit": "abd8e376f0895b6a7f9d6590e2651bbe7ebfe60fb388fe5dbf7eecd3b6b21712",
+    "parallel+early_exit+file_dispatch": "ba1868a1bb15a300f7bf9be7cd2256412abad358e1d264ac7d83930e671999b6",
 }
 DSESSION_SHA256 = {
     "stock": "1b78c9e7efe0a1884048e075608fffac56c2c8c5a8e3f9e6a96d9f5137bb387e",
+    "file_dispatch": "4a53ff6b92a2c3873e1895ae66381aaef998401ba9c3886c2cb95a73bdd09f31",
     "early_exit": "f66efd77c53103887b10c2193c62397ce20475ae65198a37a370a9c788734414",
+    "early_exit+file_dispatch": "14f24fccb01fd156ae9ca7e5a0e030435409974e168361676cbfc809dc2f67b3",
     "no_dup_cov": "eecdea39f0861f6fe9489209e68f9523bd5e0819c0e760d313cf5358d24229ac",
+    "no_dup_cov+file_dispatch": "2ad6101601c785bc4d6bf4883c6007115a219c6a729d46451b257b3e8447b65a",
     "early_exit+no_dup_cov": "f6407764d3f933770ee0a2d8a9061851d319eba5a411ca73c6d9e16c6b1e7022",
+    "early_exit+no_dup_cov+file_dispatch": "bd026ecc71f3802d3eb98a460713b3131836d98bc6402d98e9998c4a22efe1b4",
 }
 LOADSCOPE_SHA256 = {
     "stock": "1eb3b1031d74b120e0537593a7cfcedc9ca8142d41eda0eb22c3df6dc8dc0951",
     "fast_loadgroup": "2490988ce5c6e6d6ca8daf8360a931ad5bfebdeb2e4033c57e386c58cea1f16e",
+}
+FILE_DISPATCH_HELPER_SHA256 = "0ef0897eaaa03813d3e14d9829280dc5b1be2fb04264606d5055f10d2208b627"
+PYTEST_MAIN_SHA256 = {
+    "stock": "8ee2725057ff1811e2ae9ebdf1befb7518195f8f333f9f8ca024d76a4b80780e",
+    "direct_collect": "8d390bfc92baf30af2dd56bf4acbd6362a7a6ae269fb26d1304864eb83605557",
+    "collect_cache": "7becb42bceb23e2d91bc6cbc93474f6802d86f76f5d2eace38b17627068003b7",
+    "collect_cache+direct_collect": "14d76e71246a7477a159bee80885b18f98380a5d98c45785ec8790772be212d7",
+}
+PYTEST_PYTHON_SHA256 = {
+    "stock": "b04488f5e46bf1ffe2e8344f81756e10b970dbfaf2f7f2f4d312becd6404df76",
+    "direct_collect": "e1b0cba73e06d630ca2484b476d91882ccc208ceeab020e282c0ad43cc071e71",
 }
 FILES_SHA256 = {
     "stock": "ebe4741e0140c660b9ec355df59c3e715ef976a9bd17385ea4e61d212c058231",
@@ -127,6 +148,11 @@ THREAD_HELPERS = {
 }
 
 
+def main_module_variant(collect_cache, file_dispatch="off"):
+    parts = (["collect_cache"] if collect_cache == "on" else []) + (["direct_collect"] if file_dispatch == "on" else [])
+    return "+".join(parts) or "stock"
+
+
 def thread_sources(settings):
     files = {}
     if settings["anyio_thread_cache"] == "on":
@@ -135,8 +161,12 @@ def thread_sources(settings):
     if settings["win_timeout_watchdog"] == "on":
         files["pytest_timeout.py"] = THREAD_FILES["pytest_timeout.py"][1]
     if settings["collect_stat_cache"] == "on":
-        files.update({name: THREAD_FILES[name][1] for name in ("coverage/inorout.py", "_pytest/main.py", "_pytest/config/__init__.py")})
+        files.update({name: THREAD_FILES[name][1] for name in ("coverage/inorout.py", "_pytest/config/__init__.py")})
         files["_pytest/_hobl_collect_cache.py"] = THREAD_HELPERS["hobl_collect_cache.py"]
+    if settings["collect_stat_cache"] == "on" or settings.get("xdist_file_dispatch") == "on":
+        files["_pytest/main.py"] = PYTEST_MAIN_SHA256[main_module_variant(settings["collect_stat_cache"], settings.get("xdist_file_dispatch", "off"))]
+    if settings.get("xdist_file_dispatch") == "on":
+        files["_pytest/python.py"] = PYTEST_PYTHON_SHA256["direct_collect"]
     return files
 
 
@@ -343,13 +373,23 @@ def check_finalpath_loaded(overlay):
     check_source(location, FINALPATH_SHA256)
 
 
-def xdist_manager_variant(parallel, early_exit):
-    parts = (["parallel"] if parallel == "on" else []) + (["early_exit"] if early_exit == "on" else [])
+def xdist_manager_variant(parallel, early_exit, file_dispatch="off"):
+    parts = ((["parallel"] if parallel == "on" else [])
+             + (["early_exit"] if early_exit == "on" else [])
+             + (["file_dispatch"] if file_dispatch == "on" else []))
     return "+".join(parts) or "stock"
 
 
-def xdist_session_variant(early_exit, no_dup_cov):
-    parts = (["early_exit"] if early_exit == "on" else []) + (["no_dup_cov"] if no_dup_cov == "on" else [])
+def xdist_session_variant(early_exit, no_dup_cov, file_dispatch="off"):
+    parts = ((["early_exit"] if early_exit == "on" else [])
+             + (["no_dup_cov"] if no_dup_cov == "on" else [])
+             + (["file_dispatch"] if file_dispatch == "on" else []))
+    return "+".join(parts) or "stock"
+
+
+def xdist_remote_variant(fast_exit, file_dispatch="off"):
+    parts = ((["fast_exit"] if fast_exit == "on" else [])
+             + (["file_dispatch"] if file_dispatch == "on" else []))
     return "+".join(parts) or "stock"
 
 
@@ -360,7 +400,7 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
             cov_bulk_combine="off", pytest_no_double_gc="off", pytest_fast_ctrl_exit="off", pytest_parallel_rmrf="off",
             win_fast_platform="off", win_lazy_mimetypes="off", python_mimalloc="off",
             win_timeout_watchdog="off", win_venv_symlink="off", anyio_thread_cache="off", collect_stat_cache="off",
-            xdist_fast_loadgroup="off", win_direct_git="off"):
+            xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off"):
     if overlay.name not in VARIANTS:
         raise ValueError(f"Unknown coverage lab variant: {overlay.name}")
     if (cov_winabs not in ("off", "on") or realpath_variant not in ("off", "stock", "exact")
@@ -373,7 +413,7 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
             or any(value not in ("off", "on") for value in (cov_bulk_combine, pytest_no_double_gc, pytest_fast_ctrl_exit, pytest_parallel_rmrf,
                                                             win_fast_platform, win_lazy_mimetypes, python_mimalloc,
                                                             win_timeout_watchdog, win_venv_symlink, anyio_thread_cache, collect_stat_cache,
-                                                            xdist_fast_loadgroup, win_direct_git))):
+                                                            xdist_fast_loadgroup, win_direct_git, xdist_file_dispatch))):
         raise ValueError("Invalid Windows path optimization selection")
     if (cov_winabs != "off" or realpath_variant != "off" or proactor_wakeup != "off" or win_nt_finalpath != "off") and sys.platform != "win32":
         raise ValueError("Path optimizations require Windows")
@@ -388,7 +428,8 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
     venv_symlink_identity(win_venv_symlink, probe=True)
     effective_mimalloc = select_mimalloc(python_mimalloc)
     thread_settings = dict(win_timeout_watchdog=win_timeout_watchdog, win_venv_symlink=win_venv_symlink,
-                           anyio_thread_cache=anyio_thread_cache, collect_stat_cache=collect_stat_cache)
+                           anyio_thread_cache=anyio_thread_cache, collect_stat_cache=collect_stat_cache,
+                           xdist_file_dispatch=xdist_file_dispatch)
     pytest_settings = dict(pytest_no_double_gc=pytest_no_double_gc, pytest_fast_ctrl_exit=pytest_fast_ctrl_exit,
                            pytest_parallel_rmrf=pytest_parallel_rmrf)
     report, reader = VARIANTS[overlay.name]
@@ -435,6 +476,16 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
         source = Path(__file__).with_name("hobl_collect_cache.py")
         check_source(source, THREAD_HELPERS[source.name])
         shutil.copyfile(source, overlay / "_pytest" / "_hobl_collect_cache.py")
+    if xdist_file_dispatch == "on":
+        package = venv_package("pytest", "_pytest", "9.1.1")
+        if not (overlay / "_pytest").exists():
+            shutil.copytree(package, overlay / "_pytest", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        pytest_main = overlay / "_pytest" / "main.py"
+        pytest_python = overlay / "_pytest" / "python.py"
+        check_source(pytest_main, PYTEST_MAIN_SHA256["collect_cache" if collect_stat_cache == "on" else "stock"])
+        check_source(pytest_python, PYTEST_PYTHON_SHA256["stock"])
+        pytest_python.write_bytes(pytest_python.read_bytes().replace(b"\r\n", b"\n"))
+        apply_delta(git, overlay, pytest_main, "pytest-direct-file-collect.patch", 1)
     if anyio_thread_cache == "on":
         package = venv_package("anyio", "anyio", "4.14.2")
         for relative in ("from_thread.py", "_backends/_asyncio.py"):
@@ -451,7 +502,7 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
         apply_delta(git, overlay, overlay / "pytest_timeout.py", "pytest-timeout-watchdog.patch", 1)
     for relative, digest in thread_sources(thread_settings).items():
         check_source(overlay / relative, digest)
-    if "on" in (xdist_parallel_start, xdist_early_exit, xdist_no_dup_cov, xdist_fast_worker_exit, xdist_fast_loadgroup):
+    if "on" in (xdist_parallel_start, xdist_early_exit, xdist_no_dup_cov, xdist_fast_worker_exit, xdist_fast_loadgroup, xdist_file_dispatch):
         xdist = venv_package("pytest-xdist", "xdist", "3.8.0")
         check_source(xdist / "workermanage.py", WORKERMANAGE_SHA256["stock"])
         check_source(xdist / "dsession.py", DSESSION_SHA256["stock"])
@@ -461,21 +512,28 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
         manager = overlay / "xdist" / "workermanage.py"
         dsession = overlay / "xdist" / "dsession.py"
         loadscope = overlay / "xdist" / "scheduler" / "loadscope.py"
-        manager.write_bytes(manager.read_bytes().replace(b"\r\n", b"\n"))
+        remote = overlay / "xdist" / "remote.py"
+        for target in (manager, dsession, remote, loadscope):
+            target.write_bytes(target.read_bytes().replace(b"\r\n", b"\n"))
         if xdist_parallel_start == "on":
             apply_delta(git, overlay, manager, "xdist-parallel-start.patch", 1)
         if xdist_early_exit == "on":
             apply_delta(git, overlay, dsession, "xdist-early-exit.patch", 1)
         if xdist_no_dup_cov == "on":
             apply_delta(git, overlay, dsession, "xdist-no-dup-cov.patch", 1)
-        remote = overlay / "xdist" / "remote.py"
         if xdist_fast_worker_exit == "on":
             apply_delta(git, overlay, remote, "xdist-fast-worker-exit.patch", 1)
         if xdist_fast_loadgroup == "on":
             apply_delta(git, overlay, loadscope, "xdist-fast-loadgroup.patch", 1)
-        check_source(remote, REMOTE_SHA256["fast_exit" if xdist_fast_worker_exit == "on" else "stock"])
-        check_source(manager, WORKERMANAGE_SHA256[xdist_manager_variant(xdist_parallel_start, xdist_early_exit)])
-        check_source(dsession, DSESSION_SHA256[xdist_session_variant(xdist_early_exit, xdist_no_dup_cov)])
+        if xdist_file_dispatch == "on":
+            apply_delta(git, overlay, dsession, "xdist-file-dispatch.patch", 1)
+            helper_src = Path(__file__).with_name("hobl_xdist_file_dispatch.py")
+            check_source(helper_src, FILE_DISPATCH_HELPER_SHA256)
+            shutil.copyfile(helper_src, overlay / "xdist" / "_hobl_file_dispatch.py")
+            check_source(overlay / "xdist" / "_hobl_file_dispatch.py", FILE_DISPATCH_HELPER_SHA256)
+        check_source(remote, REMOTE_SHA256[xdist_remote_variant(xdist_fast_worker_exit, xdist_file_dispatch)])
+        check_source(manager, WORKERMANAGE_SHA256[xdist_manager_variant(xdist_parallel_start, xdist_early_exit, xdist_file_dispatch)])
+        check_source(dsession, DSESSION_SHA256[xdist_session_variant(xdist_early_exit, xdist_no_dup_cov, xdist_file_dispatch)])
         check_source(loadscope, LOADSCOPE_SHA256["fast_loadgroup" if xdist_fast_loadgroup == "on" else "stock"])
     engine = overlay / "pytest_cov" / "engine.py"
     sqldata = overlay / "coverage" / "sqldata.py"
@@ -543,7 +601,7 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
          "xdist_fast_loadgroup": xdist_fast_loadgroup, "win_direct_git": win_direct_git}), encoding="utf-8")
     if "on" in (win_fast_platform, win_lazy_mimetypes, python_mimalloc,
                 win_timeout_watchdog, win_venv_symlink, anyio_thread_cache, collect_stat_cache,
-                xdist_fast_loadgroup, win_direct_git):
+                xdist_fast_loadgroup, win_direct_git, xdist_file_dispatch):
         (overlay / "runtime_receipts").mkdir()
     shutil.copyfile(__file__, overlay / Path(__file__).name)
     (overlay / "source.txt").write_text(str(Path.cwd().resolve()), encoding="utf-8")
@@ -566,7 +624,7 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
              pytest_fast_ctrl_exit="off", pytest_parallel_rmrf="off",
              win_fast_platform="off", win_lazy_mimetypes="off", python_mimalloc="off", python_mimalloc_effective=None,
              win_timeout_watchdog="off", win_venv_symlink="off", anyio_thread_cache="off", collect_stat_cache="off",
-             xdist_fast_loadgroup="off", win_direct_git="off"):
+             xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off"):
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
     effective_mimalloc = settings.get("python_mimalloc_effective")
     if python_mimalloc_effective is not None and python_mimalloc_effective != effective_mimalloc:
@@ -586,7 +644,8 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
                     "python_mimalloc": python_mimalloc, "python_mimalloc_effective": effective_mimalloc,
                     "win_timeout_watchdog": win_timeout_watchdog, "win_venv_symlink": win_venv_symlink,
                     "anyio_thread_cache": anyio_thread_cache, "collect_stat_cache": collect_stat_cache,
-                    "xdist_fast_loadgroup": xdist_fast_loadgroup, "win_direct_git": win_direct_git}:
+                    "xdist_fast_loadgroup": xdist_fast_loadgroup, "win_direct_git": win_direct_git,
+                    "xdist_file_dispatch": xdist_file_dispatch}:
         raise ValueError("Overlay path settings do not match requested variants")
     report, reader = VARIANTS[overlay.name]
     engine = overlay / "pytest_cov" / "engine.py"
@@ -644,10 +703,11 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
     result.update(win_timeout_watchdog=win_timeout_watchdog, win_venv_symlink=win_venv_symlink,
                   anyio_thread_cache=anyio_thread_cache, collect_stat_cache=collect_stat_cache,
                   venv_symlink_active=win_venv_symlink == "on",
-                  xdist_fast_loadgroup=xdist_fast_loadgroup, win_direct_git=win_direct_git)
+                  xdist_fast_loadgroup=xdist_fast_loadgroup, win_direct_git=win_direct_git,
+                  xdist_file_dispatch=xdist_file_dispatch)
     result["thread_sources"] = {relative: check_source(overlay / relative, digest)
                                 for relative, digest in thread_sources(settings).items()}
-    for package, needed in (("_pytest", "on" in (pytest_no_double_gc, pytest_parallel_rmrf, collect_stat_cache)),
+    for package, needed in (("_pytest", "on" in (pytest_no_double_gc, pytest_parallel_rmrf, collect_stat_cache, xdist_file_dispatch)),
                             ("pytest", pytest_fast_ctrl_exit == "on"), ("anyio", anyio_thread_cache == "on"),
                             ("pytest_timeout.py", win_timeout_watchdog == "on")):
         if (overlay / package).exists() != needed:
@@ -658,6 +718,12 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
             result[name + "_path"] = str(path)
             result[name + "_sha256"] = check_source(path, selected_pytest_hash(name, hashes, settings))
             result["pytest"] = "9.1.1"
+    if xdist_file_dispatch == "on":
+        pm_variant = main_module_variant(collect_stat_cache, xdist_file_dispatch)
+        result.update(pytest_main_variant=pm_variant,
+                      pytest_main_sha256=check_source(overlay / "_pytest" / "main.py", PYTEST_MAIN_SHA256[pm_variant]),
+                      pytest_python_variant="direct_collect",
+                      pytest_python_sha256=check_source(overlay / "_pytest" / "python.py", PYTEST_PYTHON_SHA256["direct_collect"]))
     if protobuf_upb == "on":
         result.update(load_helper("hobl_protobuf_upb").identity(overlay))
     elif (overlay / "google").exists():
@@ -665,22 +731,29 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
     if win_nt_finalpath == "on":
         helper = overlay / "_hobl_finalpath_lab.py"
         result.update(finalpath_path=str(helper), finalpath_sha256=check_source(helper, FINALPATH_SHA256))
-    if "on" in (xdist_parallel_start, xdist_early_exit, xdist_no_dup_cov, xdist_fast_worker_exit, xdist_fast_loadgroup):
+    if "on" in (xdist_parallel_start, xdist_early_exit, xdist_no_dup_cov, xdist_fast_worker_exit, xdist_fast_loadgroup, xdist_file_dispatch):
         manager = overlay / "xdist" / "workermanage.py"
-        kind = xdist_manager_variant(xdist_parallel_start, xdist_early_exit)
+        kind = xdist_manager_variant(xdist_parallel_start, xdist_early_exit, xdist_file_dispatch)
         dsession = overlay / "xdist" / "dsession.py"
-        dsession_kind = xdist_session_variant(xdist_early_exit, xdist_no_dup_cov)
+        dsession_kind = xdist_session_variant(xdist_early_exit, xdist_no_dup_cov, xdist_file_dispatch)
         remote = overlay / "xdist" / "remote.py"
+        remote_kind = xdist_remote_variant(xdist_fast_worker_exit, xdist_file_dispatch)
         loadscope = overlay / "xdist" / "scheduler" / "loadscope.py"
         loadscope_kind = "fast_loadgroup" if xdist_fast_loadgroup == "on" else "stock"
         result.update(xdist_workermanage_variant=kind, xdist_workermanage_path=str(manager),
-                      xdist_remote_path=str(remote),
-                      xdist_remote_sha256=check_source(remote, REMOTE_SHA256["fast_exit" if xdist_fast_worker_exit == "on" else "stock"]),
+                      xdist_remote_variant=remote_kind, xdist_remote_path=str(remote),
+                      xdist_remote_sha256=check_source(remote, REMOTE_SHA256[remote_kind]),
                       xdist_workermanage_sha256=check_source(manager, WORKERMANAGE_SHA256[kind]),
                       xdist_dsession_variant=dsession_kind, xdist_dsession_path=str(dsession),
                       xdist_dsession_sha256=check_source(dsession, DSESSION_SHA256[dsession_kind]),
                       xdist_loadscope_variant=loadscope_kind, xdist_loadscope_path=str(loadscope),
                       xdist_loadscope_sha256=check_source(loadscope, LOADSCOPE_SHA256[loadscope_kind]))
+        fd_helper = overlay / "xdist" / "_hobl_file_dispatch.py"
+        if xdist_file_dispatch == "on":
+            result.update(xdist_file_dispatch_path=str(fd_helper),
+                          xdist_file_dispatch_sha256=check_source(fd_helper, FILE_DISPATCH_HELPER_SHA256))
+        elif fd_helper.exists():
+            raise ValueError("Disabled file-dispatch overlay must not contain _hobl_file_dispatch.py")
     return result
 
 
@@ -761,7 +834,8 @@ def pytest_sessionstart(session):
                        win_venv_symlink=settings["win_venv_symlink"], venv_symlink_active=symlink_active,
                        win_timeout_watchdog=settings["win_timeout_watchdog"], anyio_thread_cache=settings["anyio_thread_cache"],
                        collect_stat_cache=settings["collect_stat_cache"],
-                       xdist_fast_loadgroup=settings["xdist_fast_loadgroup"], **git_info,
+                       xdist_fast_loadgroup=settings["xdist_fast_loadgroup"],
+                       xdist_file_dispatch=settings["xdist_file_dispatch"], **git_info,
                        workers=worker.get("workercount", 0) if worker else (getattr(session.config.option, "numprocesses", 0) or 0))
         (overlay / "runtime_receipts" / f"{role}.json").write_text(json.dumps(receipt), encoding="utf-8")
     if settings["protobuf_upb"] == "on":
@@ -837,19 +911,20 @@ def pytest_sessionstart(session):
         if experiment is None:
             raise RuntimeError("The requested realpath overlay did not activate")
         experiment.record_pytest(session.config)
-    if settings["xdist_fast_worker_exit"] == "on":
+    if settings["xdist_fast_worker_exit"] == "on" or settings["xdist_file_dispatch"] == "on":
         remote = Path(import_module("xdist.remote").__file__).resolve(strict=True)
         if remote != overlay / "xdist" / "remote.py":
-            raise RuntimeError(f"pytest loaded {remote}, not the requested fast-worker-exit overlay")
-        check_source(remote, REMOTE_SHA256["fast_exit"])
+            raise RuntimeError(f"pytest loaded {remote}, not the requested xdist remote overlay")
+        check_source(remote, REMOTE_SHA256[xdist_remote_variant(settings["xdist_fast_worker_exit"], settings["xdist_file_dispatch"])])
     if hasattr(session.config, "workerinput"):
         check_source(files, FILES_SHA256["winabs" if settings["cov_winabs"] == "on" else "stock"])
         return
-    if "on" in (settings["xdist_parallel_start"], settings["xdist_early_exit"], settings["xdist_no_dup_cov"], settings["xdist_fast_worker_exit"], settings["xdist_fast_loadgroup"]):
+    if "on" in (settings["xdist_parallel_start"], settings["xdist_early_exit"], settings["xdist_no_dup_cov"],
+                settings["xdist_fast_worker_exit"], settings["xdist_fast_loadgroup"], settings["xdist_file_dispatch"]):
         for module_name, hashes, kind in (
-            ("workermanage", WORKERMANAGE_SHA256, xdist_manager_variant(settings["xdist_parallel_start"], settings["xdist_early_exit"])),
-            ("dsession", DSESSION_SHA256, xdist_session_variant(settings["xdist_early_exit"], settings["xdist_no_dup_cov"])),
-            ("remote", REMOTE_SHA256, "fast_exit" if settings["xdist_fast_worker_exit"] == "on" else "stock"),
+            ("workermanage", WORKERMANAGE_SHA256, xdist_manager_variant(settings["xdist_parallel_start"], settings["xdist_early_exit"], settings["xdist_file_dispatch"])),
+            ("dsession", DSESSION_SHA256, xdist_session_variant(settings["xdist_early_exit"], settings["xdist_no_dup_cov"], settings["xdist_file_dispatch"])),
+            ("remote", REMOTE_SHA256, xdist_remote_variant(settings["xdist_fast_worker_exit"], settings["xdist_file_dispatch"])),
             ("scheduler.loadscope", LOADSCOPE_SHA256, "fast_loadgroup" if settings["xdist_fast_loadgroup"] == "on" else "stock"),
         ):
             module_path = Path(import_module("xdist." + module_name).__file__).resolve(strict=True)
@@ -857,6 +932,11 @@ def pytest_sessionstart(session):
             if module_path != expected_path:
                 raise RuntimeError(f"pytest loaded {module_path}, not the requested xdist overlay")
             check_source(module_path, hashes[kind])
+        if settings["xdist_file_dispatch"] == "on":
+            helper_path = Path(import_module("xdist._hobl_file_dispatch").__file__).resolve(strict=True)
+            if helper_path != overlay / "xdist" / "_hobl_file_dispatch.py":
+                raise RuntimeError(f"pytest loaded {helper_path}, not the requested file-dispatch overlay")
+            check_source(helper_path, FILE_DISPATCH_HELPER_SHA256)
     module = sys.modules[plugin.cov_controller.summary.__module__]
     engine = Path(module.__file__).resolve(strict=True)
     if engine != overlay / "pytest_cov" / "engine.py":
@@ -884,7 +964,7 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
              cov_bulk_combine="off", pytest_no_double_gc="off", pytest_fast_ctrl_exit="off", pytest_parallel_rmrf="off",
              win_fast_platform="off", win_lazy_mimetypes="off", python_mimalloc="off",
              win_timeout_watchdog="off", win_venv_symlink="off", anyio_thread_cache="off", collect_stat_cache="off",
-             xdist_fast_loadgroup="off", win_direct_git="off"):
+             xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off"):
     expected = identity(overlay, cov_winabs, realpath_variant, proactor_wakeup, cov_numbits, cov_sqlite_keepopen,
                         xdist_parallel_start, xdist_early_exit, cov_buffered_lines, xdist_no_dup_cov, win_nt_finalpath, protobuf_upb,
                         cov_sysmon, xdist_fast_worker_exit, python_jit,
@@ -892,7 +972,8 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
                         win_fast_platform, win_lazy_mimetypes, python_mimalloc,
                         win_timeout_watchdog=win_timeout_watchdog, win_venv_symlink=win_venv_symlink,
                         anyio_thread_cache=anyio_thread_cache, collect_stat_cache=collect_stat_cache,
-                        xdist_fast_loadgroup=xdist_fast_loadgroup, win_direct_git=win_direct_git)
+                        xdist_fast_loadgroup=xdist_fast_loadgroup, win_direct_git=win_direct_git,
+                        xdist_file_dispatch=xdist_file_dispatch)
     path = overlay / "loaded.json"
     if not path.is_file():
         raise ValueError("The pytest controller did not attest the requested coverage variant; see the test log")
@@ -901,7 +982,7 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
         raise ValueError("Controller coverage identity does not match the requested overlay")
     if "on" in (win_fast_platform, win_lazy_mimetypes, python_mimalloc,
                 win_timeout_watchdog, win_venv_symlink, anyio_thread_cache, collect_stat_cache,
-                xdist_fast_loadgroup, win_direct_git):
+                xdist_fast_loadgroup, win_direct_git, xdist_file_dispatch):
         try:
             runtime = json.loads((overlay / "runtime_receipts" / "controller.json").read_text(encoding="utf-8"))
             count = runtime["workers"]
@@ -916,7 +997,7 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
                 if any(record.get(key) != expected[key] for key in ("win_fast_platform", "win_lazy_mimetypes",
                        "python_mimalloc", "python_mimalloc_effective", "pythonmalloc_observed",
                        "win_venv_symlink", "venv_symlink_active", "win_timeout_watchdog", "anyio_thread_cache", "collect_stat_cache",
-                       "xdist_fast_loadgroup", "win_direct_git")):
+                       "xdist_fast_loadgroup", "win_direct_git", "xdist_file_dispatch")):
                     raise ValueError("Worker stdlib/allocator receipt mismatch")
                 if any(record.get(key) != runtime.get(key) for key in ("win_direct_git_effective", "win_direct_git_direct", "win_direct_git_status")):
                     raise ValueError("Worker direct-Git status mismatch")
@@ -1024,6 +1105,7 @@ if __name__ == "__main__":
         command.add_argument("--collect-stat-cache", choices=("off", "on"), default="off")
         command.add_argument("--xdist-fast-loadgroup", choices=("off", "on"), default="off")
         command.add_argument("--win-direct-git", choices=("off", "on"), default="off")
+        command.add_argument("--xdist-file-dispatch", choices=("off", "on"), default="off")
     args = parser.parse_args()
     try:
         if args.action == "prepare":
@@ -1034,7 +1116,7 @@ if __name__ == "__main__":
                     args.cov_bulk_combine, args.pytest_no_double_gc, args.pytest_fast_ctrl_exit, args.pytest_parallel_rmrf,
                     args.win_fast_platform, args.win_lazy_mimetypes, args.python_mimalloc,
                     args.win_timeout_watchdog, args.win_venv_symlink, args.anyio_thread_cache, args.collect_stat_cache,
-                    args.xdist_fast_loadgroup, args.win_direct_git)
+                    args.xdist_fast_loadgroup, args.win_direct_git, args.xdist_file_dispatch)
         else:
             finalize(args.overlay.resolve(), args.metrics, args.trials, args.receipt,
                      args.workers, args.loop, args.exit_code, args.cov_winabs, args.realpath_variant, args.proactor_wakeup,
@@ -1044,6 +1126,6 @@ if __name__ == "__main__":
                      args.cov_bulk_combine, args.pytest_no_double_gc, args.pytest_fast_ctrl_exit, args.pytest_parallel_rmrf,
                      args.win_fast_platform, args.win_lazy_mimetypes, args.python_mimalloc,
                      args.win_timeout_watchdog, args.win_venv_symlink, args.anyio_thread_cache, args.collect_stat_cache,
-                     args.xdist_fast_loadgroup, args.win_direct_git)
+                     args.xdist_fast_loadgroup, args.win_direct_git, args.xdist_file_dispatch)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f" ERROR - Coverage variant: {error}")

@@ -25,6 +25,7 @@ param(
     [ValidateSet('off', 'on')][string]$AnyioThreadCache = 'on',
     [ValidateSet('off', 'on')][string]$CollectStatCache = 'on',
     [ValidateSet('off', 'on')][string]$XdistFastLoadgroup = 'on',
+    [ValidateSet('off', 'on')][string]$XdistFileDispatch = 'on',
     [string]$TraceConfig = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -66,7 +67,7 @@ $arguments = @('-d', $context.Distro, '-u', $context.User, '--exec', 'bash', "$(
     '--cov-bulk-combine', $CovBulkCombine, '--pytest-no-double-gc', $PytestNoDoubleGc,
     '--pytest-fast-ctrl-exit', $PytestFastCtrlExit, '--python-mimalloc', $PythonMimalloc,
     '--anyio-thread-cache', $AnyioThreadCache, '--collect-stat-cache', $CollectStatCache,
-    '--xdist-fast-loadgroup', $XdistFastLoadgroup)
+    '--xdist-fast-loadgroup', $XdistFastLoadgroup, '--xdist-file-dispatch', $XdistFileDispatch)
 $state = @{ Started = $false; Stopped = $false; ExitCode = 1 }
 $callback = {
     param($line, $process)

@@ -203,6 +203,7 @@ if ($Case) {
                 $args[[array]::IndexOf($args, '--anyio-thread-cache') + 1] -ne $AnyioThreadCache -or
                 $args[[array]::IndexOf($args, '--collect-stat-cache') + 1] -ne $CollectStatCache -or
                 $args[[array]::IndexOf($args, '--xdist-fast-loadgroup') + 1] -ne $XdistFastLoadgroup -or
+                $args[[array]::IndexOf($args, '--xdist-file-dispatch') + 1] -ne $XdistFileDispatch -or
                 $args[[array]::IndexOf($args, '--win-direct-git') + 1] -ne $WinDirectGit -or
                 $args[[array]::IndexOf($args, '--python-jit') + 1] -ne $PythonJit) {
                 throw 'Path variant options not passed to overlay preparation/finalization.'
@@ -350,6 +351,7 @@ if ($Case) {
     $AnyioThreadCache = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $CollectStatCache = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $XdistFastLoadgroup = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    $XdistFileDispatch = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $WinDirectGit = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $ProtobufUpb = if ($Case -eq 'SelectedSerial') { 'off' } else { 'on' }
     $logSuffix = if ($Case -in 'Default', 'CpuDefault') { 'x64' } else { 'ARM64' }
@@ -794,7 +796,7 @@ $bindSysmon = [scriptblock]::Create($runnerParameters + "`n`$CovSysmon")
 Assert ((& $bindSysmon) -eq 'on' -and (& $bindSysmon -CovSysmon off) -eq 'off') 'Sysmon defaults/override changed.'
 $bindFastExit = [scriptblock]::Create($runnerParameters + "`n`$XdistFastWorkerExit")
 Assert ((& $bindFastExit) -eq 'on' -and (& $bindFastExit -XdistFastWorkerExit off) -eq 'off') 'Fast worker exit defaults/override changed.'
-foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf', 'WinFastPlatform', 'WinLazyMimetypes', 'PythonMimalloc', 'WinTimeoutWatchdog', 'WinVenvSymlink', 'AnyioThreadCache', 'CollectStatCache', 'XdistFastLoadgroup', 'WinDirectGit') {
+foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf', 'WinFastPlatform', 'WinLazyMimetypes', 'PythonMimalloc', 'WinTimeoutWatchdog', 'WinVenvSymlink', 'AnyioThreadCache', 'CollectStatCache', 'XdistFastLoadgroup', 'XdistFileDispatch', 'WinDirectGit') {
     $binding = [scriptblock]::Create($runnerParameters + "`n`$$name")
     $default = if ($name -eq 'PythonMimalloc') { 'off' } else { 'on' }
     $override = if ($default -eq 'off') { 'on' } else { 'off' }
@@ -813,6 +815,9 @@ Assert ((& $bindWslAllocator @wslOptions) -eq 'off' -and
 $bindWslLoadgroup = [scriptblock]::Create($wslParameters + "`n`$XdistFastLoadgroup")
 Assert ((& $bindWslLoadgroup @wslOptions) -eq 'on' -and
     (& $bindWslLoadgroup @wslOptions -XdistFastLoadgroup off) -eq 'off') 'WSL xdist_fast_loadgroup default/override incorrect.'
+$bindWslFileDispatch = [scriptblock]::Create($wslParameters + "`n`$XdistFileDispatch")
+Assert ((& $bindWslFileDispatch @wslOptions) -eq 'on' -and
+    (& $bindWslFileDispatch @wslOptions -XdistFileDispatch off) -eq 'off') 'WSL xdist_file_dispatch default/override incorrect.'
 
 # Unit tests for Initialize-HoblDirectGit / Restore-HoblDirectGit (isolated temporary tree, no permanent PATH edits).
 & {

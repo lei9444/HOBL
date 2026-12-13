@@ -46,6 +46,7 @@ class MacFastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'anyio_thread_cache', 'on', desc="Reuse idle daemon threads for isolated AnyIO portal/worker jobs.", valOptions=['off', 'on'])
     Params.setDefault(module, 'collect_stat_cache', 'on', desc="Reduce collection filesystem work with scoped caches and coverage matcher reuse.", valOptions=['off', 'on'])
     Params.setDefault(module, 'xdist_fast_loadgroup', 'on', desc="Optimize xdist loadscope/loadgroup with O(1) index and pending tracking while preserving stock 1-by-1 scheduling.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'xdist_file_dispatch', 'on', desc="Use controller file-unit discovery with on-demand worker collection and time-adaptive sub-file splitting.", valOptions=['off', 'on'])
     Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
 
     def _ensure_askpass(self):
@@ -124,7 +125,7 @@ class MacFastApi(core.app_scenario.Scenario):
         if self.xdist_fast_worker_exit not in ('off', 'on'):
             raise ValueError(f"{self.module}:xdist_fast_worker_exit must be 'off' or 'on'.")
         for name in ('cov_bulk_combine', 'pytest_no_double_gc', 'pytest_fast_ctrl_exit', 'python_mimalloc',
-                     'anyio_thread_cache', 'collect_stat_cache', 'xdist_fast_loadgroup'):
+                     'anyio_thread_cache', 'collect_stat_cache', 'xdist_fast_loadgroup', 'xdist_file_dispatch'):
             value = Params.get(self.module, name)
             if value not in ('off', 'on'):
                 raise ValueError(f"{self.module}:{name} must be 'off' or 'on'.")
@@ -135,6 +136,7 @@ class MacFastApi(core.app_scenario.Scenario):
             'xdist_no_dup_cov': 'on', 'cov_sysmon': 'on', 'xdist_fast_worker_exit': 'on',
             'cov_bulk_combine': 'on', 'pytest_no_double_gc': 'on', 'pytest_fast_ctrl_exit': 'on',
             'anyio_thread_cache': 'on', 'collect_stat_cache': 'on', 'xdist_fast_loadgroup': 'on',
+            'xdist_file_dispatch': 'on',
         }
         if self.opt_profile != 'custom':
             for name, enabled_value in optimizations.items():
@@ -183,7 +185,7 @@ class MacFastApi(core.app_scenario.Scenario):
                      "coverage-bulk-combine.patch", "pytest-cov-inc-combine.patch",
                      "pytest-no-double-gc.patch", "pytest-fast-ctrl-exit.patch", "anyio-thread-cache.patch",
                      "hobl_thread_cache.py", "coverage-inorout-fast.patch", "pytest-collect-stat-cache.patch", "hobl_collect_cache.py",
-                     "xdist-fast-loadgroup.patch"):
+                     "xdist-fast-loadgroup.patch", "hobl_xdist_file_dispatch.py", "xdist-file-dispatch.patch", "pytest-direct-file-collect.patch"):
             self._upload(os.path.join("scenarios", "shared", "fast_api_cov", name), self.target, check_modified=False)
 
         if needs_prep:
@@ -227,7 +229,7 @@ class MacFastApi(core.app_scenario.Scenario):
                          "--cov-bulk-combine", self.cov_bulk_combine, "--pytest-no-double-gc", self.pytest_no_double_gc,
                          "--pytest-fast-ctrl-exit", self.pytest_fast_ctrl_exit, "--python-mimalloc", self.python_mimalloc,
                          "--anyio-thread-cache", self.anyio_thread_cache, "--collect-stat-cache", self.collect_stat_cache,
-                         "--xdist-fast-loadgroup", self.xdist_fast_loadgroup])
+                         "--xdist-fast-loadgroup", self.xdist_fast_loadgroup, "--xdist-file-dispatch", self.xdist_file_dispatch])
             if i + 1 == self.trace_loop:
                 args.extend([self.trace_dir, self.trace_token])
                 self.trace_pending = True

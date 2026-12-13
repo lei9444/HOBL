@@ -1,0 +1,282 @@
+Experimental delta against pytest-xdist 3.8.0 (https://github.com/pytest-dev/pytest-xdist).
+
+The MIT License
+
+Copyright (c) 2010 Holger Krekel and others
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+--- a/xdist/dsession.py
++++ b/xdist/dsession.py
+@@ -87,3 +87,10 @@ class DSession:
+         soon as nodes start they will emit the worker_workerready event.
+         """
++        from xdist._hobl_file_dispatch import can_use_file_dispatch, discover_file_units
++        self._hobl_file_units = None
++        if can_use_file_dispatch(self.config):
++            units = discover_file_units(self.config)
++            if units:
++                self._hobl_file_units = units
++                self.config._hobl_lazy_file_dispatch = True
+         self.nodemanager = NodeManager(self.config)
+@@ -111,4 +118,7 @@ class DSession:
+         log: Producer,
+     ) -> Scheduling | None:
++        if getattr(self, "_hobl_file_units", None):
++            from xdist._hobl_file_dispatch import FileUnitScheduling
++            return FileUnitScheduling(config, log, self._hobl_file_units)
+         dist = config.getvalue("dist")
+         if dist == "each":
+@@ -289,4 +299,6 @@ class DSession:
+         # the controller node will finish the session with EXIT_NOTESTSCOLLECTED
+         assert self._session is not None
++        if getattr(self, "_hobl_file_units", None):
++            return
+         self._session.testscollected = len(ids)
+         assert self.sched is not None
+@@ -330,4 +342,24 @@ class DSession:
+         self._handlefailures(rep)
+ 
++    def worker_file_unit_collected(
++        self, node: WorkerController, unit_id: int, item_count: int
++    ) -> None:
++        assert self._session is not None
++        self._session.testscollected += item_count
++        if self.terminal is not None and hasattr(self.terminal, "tests_count"):
++            self.terminal.tests_count = self._session.testscollected
++
++    def worker_file_unit_split(
++        self, node: WorkerController, path: str, slices: list[tuple[int, int]]
++    ) -> None:
++        assert self.sched is not None
++        self.sched.enqueue_slices(path, slices)
++
++    def worker_file_unit_complete(
++        self, node: WorkerController, unit_id: int, item_count: int, duration: float
++    ) -> None:
++        assert self.sched is not None
++        self.sched.mark_file_unit_complete(node, unit_id)
++
+     def worker_runtest_protocol_complete(
+         self, node: WorkerController, item_index: int, duration: float
+--- a/xdist/workermanage.py
++++ b/xdist/workermanage.py
+@@ -311,4 +311,5 @@ class WorkerController:
+             "testrunuid": nodemanager.testrunuid,
+             "mainargv": sys.argv,
++            "hobl_lazy_file_dispatch": bool(getattr(config, "_hobl_lazy_file_dispatch", False)),
+         }
+         self._down = False
+@@ -434,4 +435,6 @@ class WorkerController:
+             elif eventname == "runtest_protocol_complete":
+                 self.notify_inproc(eventname, node=self, **kwargs)
++            elif eventname in ("file_unit_collected", "file_unit_complete", "file_unit_split"):
++                self.notify_inproc(eventname, node=self, **kwargs)
+             elif eventname == "unscheduled":
+                 self.notify_inproc(eventname, node=self, **kwargs)
+--- a/xdist/remote.py
++++ b/xdist/remote.py
+@@ -120,4 +120,7 @@ class WorkerInteractor:
+         self.torun = TestQueue(self.channel.gateway.execmodel)
+         self.nextitem_index: int | None | Literal[Marker.SHUTDOWN] = None
++        self._lazy_file_dispatch = bool(workerinput.get("hobl_lazy_file_dispatch", False))
++        self._all_items: list[pytest.Item] = []
++        self._dir_collector_cache: dict[tuple[Any, Any], Any] = {}
+         config.pluginmanager.register(self)
+ 
+@@ -149,7 +152,24 @@ class WorkerInteractor:
+         self.sendevent("workerfinished", workeroutput=workeroutput)
+ 
+-    @pytest.hookimpl
+-    def pytest_collection(self) -> None:
++    @pytest.hookimpl(tryfirst=True)
++    def pytest_collect_directory(self, path: Any, parent: Any) -> Any:
++        if self._lazy_file_dispatch:
++            return self._dir_collector_cache.get((parent, path))
++        return None
++
++    @pytest.hookimpl(hookwrapper=True)
++    def pytest_make_collect_report(self, collector: Any) -> Generator[None, Any, None]:
++        if self._lazy_file_dispatch and isinstance(collector, pytest.Directory):
++            self._dir_collector_cache[(collector.parent, collector.path)] = collector
++        yield
++
++    @pytest.hookimpl(trylast=True)
++    def pytest_collection(self, session: pytest.Session) -> bool | None:
+         self.sendevent("collectionstart")
++        if self._lazy_file_dispatch:
++            session.items = []
++            self.sendevent("collectionfinish", topdir=str(self.config.rootpath), ids=[])
++            return True
++        return None
+ 
+     def handle_command(
+@@ -163,5 +183,7 @@ class WorkerInteractor:
+ 
+         self.log("received command", name, kwargs)
+-        if name == "runtests":
++        if name == "runfiles":
++            self.torun.put(("runfiles", kwargs["unit_id"], kwargs["paths"], kwargs.get("sl_start"), kwargs.get("sl_end")))
++        elif name == "runtests":
+             for i in kwargs["indices"]:
+                 self.torun.put(i)
+@@ -202,4 +224,6 @@ class WorkerInteractor:
+         self.log("entering main loop")
+         self.channel.setcallback(self.handle_command, endmarker=Marker.SHUTDOWN)
++        if self._lazy_file_dispatch:
++            return self._run_lazy_file_loop(session)
+         self.nextitem_index = self.torun.get()
+         while self.nextitem_index is not Marker.SHUTDOWN:
+@@ -209,4 +233,129 @@ class WorkerInteractor:
+         return True
+ 
++    def _run_lazy_file_loop(self, session: pytest.Session) -> bool:
++        class _KeepSessionAlive:
++            __slots__ = ("_chain",)
++            def __init__(self, sess: pytest.Session) -> None:
++                self._chain = [sess]
++            def listchain(self) -> list[Any]:
++                return self._chain
++
++        keep_session = _KeepSessionAlive(session)
++        cov_plugin = self.config.pluginmanager.getplugin("_cov")
++        cov_obj = getattr(getattr(cov_plugin, "cov_controller", None), "cov", None)
++        reporter = self.config.pluginmanager.getplugin("terminalreporter")
++        has_sugar_count = reporter is not None and hasattr(reporter, "tests_count")
++        file_items_cache: dict[str, list[pytest.Item]] = {}
++        slow_split_min_s = 0.15
++        slow_split_single_s = 0.40
++        slow_split_chunk = 4
++
++        def _collect_paths(paths: list[str]) -> list[pytest.Item]:
++            if len(paths) == 1 and paths[0] in file_items_cache:
++                return file_items_cache[paths[0]]
++            if cov_obj is not None:
++                cov_obj.switch_context("")
++            fm = getattr(session, "_fixturemanager", None)
++            pending_saved = dict(fm._pending_conftests) if fm is not None and hasattr(fm, "_pending_conftests") else None
++            parsed_dirs = getattr(self, "_hobl_parsed_conftest_dirs", None)
++            if parsed_dirs is None:
++                parsed_dirs = set()
++                self._hobl_parsed_conftest_dirs = parsed_dirs
++            try:
++                from _pytest._hobl_collect_cache import begin as _cc_begin, end as _cc_end
++                _cc_tok = _cc_begin()
++            except Exception:
++                _cc_tok = None
++                _cc_end = None
++            session._hobl_direct_file_collect = True
++            try:
++                items = list(session.perform_collect(args=paths, genitems=True))
++            finally:
++                session._hobl_direct_file_collect = False
++                if _cc_end is not None and _cc_tok is not None:
++                    _cc_end(_cc_tok)
++                if fm is not None and pending_saved is not None:
++                    for (_parent, dpath) in self._dir_collector_cache:
++                        if dpath in pending_saved:
++                            parsed_dirs.add(dpath)
++                    for dpath, plug in pending_saved.items():
++                        if dpath not in parsed_dirs and dpath not in fm._pending_conftests:
++                            fm._pending_conftests[dpath] = plug
++            if len(paths) == 1:
++                file_items_cache[paths[0]] = items
++            return items
++
++        while True:
++            cmd = self.torun.get()
++            if cmd is Marker.SHUTDOWN:
++                break
++            _, unit_id, paths, sl_start, sl_end = cmd
++            unit_start = time.perf_counter()
++            all_unit_items = _collect_paths(paths)
++            if sl_start is not None:
++                batch_items = all_unit_items[sl_start:sl_end]
++                can_split = False
++            else:
++                batch_items = all_unit_items
++                can_split = (
++                    len(paths) == 1
++                    and len(all_unit_items) > 1
++                    and not any(
++                        "@" in it.nodeid or it.get_closest_marker("xdist_group") is not None
++                        for it in all_unit_items
++                    )
++                )
++
++            n_batch = len(batch_items)
++            base_idx = len(self._all_items)
++            self._all_items.extend(batch_items)
++            session.items = self._all_items
++            if has_sugar_count:
++                reporter.tests_count = len(self._all_items)
++            if n_batch:
++                self.sendevent("file_unit_collected", unit_id=unit_id, item_count=n_batch)
++
++            ran_count = 0
++            for offset, item in enumerate(batch_items):
++                self.item_index = base_idx + offset
++                nextitem = batch_items[offset + 1] if (offset + 1 < n_batch) else keep_session
++                t_item = time.perf_counter()
++                self.config.hook.pytest_runtest_protocol(item=item, nextitem=nextitem)
++                item_dur = time.perf_counter() - t_item
++                ran_count += 1
++                if session.shouldfail or session.shouldstop:
++                    break
++                if can_split and (offset + 1 < n_batch) and (item_dur >= slow_split_min_s):
++                    if session._setupstate.stack:
++                        session._setupstate.teardown_exact(keep_session)
++                    rem_count = n_batch - (offset + 1)
++                    del self._all_items[base_idx + offset + 1:]
++                    if has_sugar_count:
++                        reporter.tests_count = len(self._all_items)
++                    if item_dur >= slow_split_single_s:
++                        rem_slices = [(k, k + 1) for k in range(offset + 1, n_batch)]
++                    else:
++                        rem_slices = [
++                            (k, min(k + slow_split_chunk, n_batch))
++                            for k in range(offset + 1, n_batch, slow_split_chunk)
++                        ]
++                    self.sendevent("file_unit_collected", unit_id=unit_id, item_count=-rem_count)
++                    self.sendevent("file_unit_split", path=paths[0], slices=rem_slices)
++                    break
++
++            unit_dur = time.perf_counter() - unit_start
++            self.sendevent(
++                "file_unit_complete",
++                unit_id=unit_id,
++                item_count=ran_count,
++                duration=unit_dur,
++            )
++            if session.shouldfail or session.shouldstop:
++                break
++        if session._setupstate.stack:
++            session._setupstate.teardown_exact(None)
++        session.testscollected = len(self._all_items)
++        return True
++
+     def run_one_test(self) -> None:
+         assert isinstance(self.nextitem_index, int)
+@@ -256,4 +405,6 @@ class WorkerInteractor:
+     @pytest.hookimpl
+     def pytest_collection_finish(self, session: pytest.Session) -> None:
++        if self._lazy_file_dispatch:
++            return
+         self.sendevent(
+             "collectionfinish",

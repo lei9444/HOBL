@@ -103,7 +103,7 @@ function Send-HoblWslTools {
         'pytest-cov-early-exit.patch', 'coverage-bulk-combine.patch', 'pytest-cov-inc-combine.patch',
         'pytest-no-double-gc.patch', 'pytest-fast-ctrl-exit.patch', 'anyio-thread-cache.patch',
         'hobl_thread_cache.py', 'coverage-inorout-fast.patch', 'pytest-collect-stat-cache.patch', 'hobl_collect_cache.py',
-        'xdist-fast-loadgroup.patch',
+        'xdist-fast-loadgroup.patch', 'hobl_xdist_file_dispatch.py', 'xdist-file-dispatch.patch', 'pytest-direct-file-collect.patch',
         'fast_api_wsl_run.sh')
     $script = @'
 set -euo pipefail
