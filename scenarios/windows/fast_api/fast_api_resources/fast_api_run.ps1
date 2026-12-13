@@ -34,7 +34,11 @@ param(
     [ValidateSet('off', 'on')][string]$PytestParallelRmrf = "on",
     [ValidateSet('off', 'on')][string]$WinFastPlatform = "on",
     [ValidateSet('off', 'on')][string]$WinLazyMimetypes = "on",
-    [ValidateSet('off', 'on')][string]$PythonMimalloc = "off"
+    [ValidateSet('off', 'on')][string]$PythonMimalloc = "off",
+    [ValidateSet('off', 'on')][string]$WinTimeoutWatchdog = "on",
+    [ValidateSet('off', 'on')][string]$WinVenvSymlink = "on",
+    [ValidateSet('off', 'on')][string]$AnyioThreadCache = "on",
+    [ValidateSet('off', 'on')][string]$CollectStatCache = "on"
 )
 if ($PythonJit -eq 'on' -and ($PythonVersion -notin '3.14.10', '3.15.2' -or $PythonDllClang -eq 'on')) {
     throw " ERROR - python_jit=on requires Python 3.14.10/3.15.2 without python_dll_clang."
@@ -502,12 +506,15 @@ if (-not $WorkloadDrive) {
 $workload = & "$PSScriptRoot\fast_api_workload.ps1" -WorkloadDrive $WorkloadDrive -ExpectedVolumeId $ExpectedVolumeId -PythonVersion $pyenvVersion -RequireDevDrive:$RequireDevDrive
 if (-not $workload) { throw " ERROR - Could not initialize FastAPI workload paths." }
 $dllState = @{ RestoreRequired = $false; Lock = $null }
+$venvLinkState = @{ RestoreRequired = $false; Lock = $null }
+. "$PSScriptRoot\fast_api_venv_link.ps1"
 $testExitCode = $null
 $savedPythonJit = [Environment]::GetEnvironmentVariable('PYTHON_JIT', 'Process')
 try {
 $env:PYTHON_JIT = if ($PythonJit -eq 'on') { '1' } else { '0' }
 Initialize-HoblPythonDll -State $dllState -Workload $workload -WorkloadDrive $WorkloadDrive `
     -PythonVersion $PythonVersion -Architecture $logSuffix -Selection $PythonDllClang
+Initialize-HoblVenvLauncher -State $venvLinkState -Workload $workload -PythonVersion $PythonVersion -Selection $WinVenvSymlink
 $reprep = "Remove this configuration's FastAPI marker (see hobl.log) from $scriptDrive\hobl_bin\prep_status on the DUT and re-run."
 if ($CpuOnly -eq 'off' -and -not (Test-Path -LiteralPath $workload.Checkout -PathType Container)) {
     " ERROR - FastAPI checkout missing at $($workload.Checkout). $reprep" | log
@@ -649,6 +656,8 @@ try {
         --pytest-fast-ctrl-exit $PytestFastCtrlExit.ToLowerInvariant() --pytest-parallel-rmrf $PytestParallelRmrf.ToLowerInvariant() `
         --win-fast-platform $WinFastPlatform.ToLowerInvariant() --win-lazy-mimetypes $WinLazyMimetypes.ToLowerInvariant() `
         --python-mimalloc $PythonMimalloc.ToLowerInvariant() `
+        --win-timeout-watchdog $WinTimeoutWatchdog.ToLowerInvariant() --win-venv-symlink $WinVenvSymlink.ToLowerInvariant() `
+        --anyio-thread-cache $AnyioThreadCache.ToLowerInvariant() --collect-stat-cache $CollectStatCache.ToLowerInvariant() `
         --python-jit $PythonJit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb --protobuf-cache $protobufCache --protobuf-index-url $env:PIP_INDEX_URL 2>&1 | log
     if ($LASTEXITCODE -ne 0) { throw " ERROR - Could not prepare coverage variant '$CovVariant'; refusing to run." }
@@ -748,6 +757,8 @@ test_time,$testTime
         --pytest-fast-ctrl-exit $PytestFastCtrlExit.ToLowerInvariant() --pytest-parallel-rmrf $PytestParallelRmrf.ToLowerInvariant() `
         --win-fast-platform $WinFastPlatform.ToLowerInvariant() --win-lazy-mimetypes $WinLazyMimetypes.ToLowerInvariant() `
         --python-mimalloc $PythonMimalloc.ToLowerInvariant() `
+        --win-timeout-watchdog $WinTimeoutWatchdog.ToLowerInvariant() --win-venv-symlink $WinVenvSymlink.ToLowerInvariant() `
+        --anyio-thread-cache $AnyioThreadCache.ToLowerInvariant() --collect-stat-cache $CollectStatCache.ToLowerInvariant() `
         --python-jit $PythonJit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb `
         --trials (Join-Path $latestLogDir "fast_api_cov_trials.jsonl") `
@@ -788,13 +799,26 @@ $elapsedTime,$buildTime,$testTime,$scenarioRuntime
 }
 } finally {
     try {
-        Restore-HoblPythonDll $dllState
+        try { Restore-HoblVenvLauncher $venvLinkState }
+        catch {
+            " ERROR - Venv launcher restoration failed; backup retained at $($venvLinkState.Backup): $($_.Exception.Message)" | log
+            throw
+        } finally {
+            try { Restore-HoblPythonDll $dllState }
+            catch {
+                " ERROR - Stock Python DLL restoration failed; backup retained at $($dllState.Backup): $($_.Exception.Message)" | log
+                throw
+            }
+        }
     } catch {
-        " ERROR - Stock Python DLL restoration failed; backup retained at $($dllState.Backup): $($_.Exception.Message)" | log
         if ($null -ne $testExitCode -and $testExitCode -ne 0) { Exit $testExitCode }
         throw
     } finally {
-        try { if ($dllState.Lock) { $dllState.Lock.Dispose() } }
+        try {
+            if ($venvLinkState.Lock) { $venvLinkState.Lock.Dispose() }
+            if ($dllState.Lock) { $dllState.Lock.Dispose() }
+            if ($venvLinkState.ContainsKey('SavedPath')) { $env:PATH = $venvLinkState.SavedPath }
+        }
         finally { [Environment]::SetEnvironmentVariable('PYTHON_JIT', $savedPythonJit, 'Process') }
     }
 }

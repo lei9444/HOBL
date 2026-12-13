@@ -25,8 +25,8 @@ re-prep is needed for an existing selected venv. See the Windows README's
 CPU-only section for the exact shared metric list and standalone CLI.
 
 `opt_profile` is a symmetric master dropdown: `custom` (default) preserves
-individual settings; `all` enables `cov_variant=combined` and all eleven shared
-preset switches; `windows_only` and `stock` use `cov_variant=stock` and all eleven switches
+individual settings; `all` enables `cov_variant=combined` and all thirteen shared
+preset switches; `windows_only` and `stock` use `cov_variant=stock` and all thirteen switches
 `off` on macOS. Non-`custom` presets override valid individual selections for the
 run, without changing their saved values. `hobl.log` lists the profile and every
 effective switch.
@@ -36,7 +36,8 @@ even `opt_profile=all` leaves it off unless explicitly selected.
 To isolate Windows-only gains, select `mac_fast_api:opt_profile=windows_only`
 and `fast_api:opt_profile=windows_only`: Mac is stock, while Windows enables only
 `cov_winabs`, `realpath_variant`, `proactor_wakeup`, `win_nt_finalpath` and
-`protobuf_upb`, `pytest_parallel_rmrf`, `win_fast_platform` and `win_lazy_mimetypes`.
+`protobuf_upb`, `pytest_parallel_rmrf`, `win_fast_platform`, `win_lazy_mimetypes`,
+`win_timeout_watchdog` and `win_venv_symlink`.
 Keep Python, worker count and loops fixed. No re-prep is needed;
 the host resolves existing runner arguments, with no workload/script changes.
 
@@ -84,7 +85,7 @@ to the missing 3.15.2 build; resolved paths are logged. Prep versions stay uncha
 Prep exports its selected `PIP_INDEX_URL` into PEP 517 build isolation, including
 the locked PyYAML 6.0.3 source build on 3.15, retaining required dependency hashes.
 
-`mac_fast_api` defaults to `cov_variant=combined` and enables the same eleven
+`mac_fast_api` defaults to `cov_variant=combined` and enables the same thirteen
 cross-platform switches as Windows `fast_api`, each independently `on|off`:
 
 - `cov_numbits`
@@ -98,6 +99,22 @@ cross-platform switches as Windows `fast_api`, each independently `on|off`:
 - `cov_bulk_combine`
 - `pytest_no_double_gc`
 - `pytest_fast_ctrl_exit`
+- `anyio_thread_cache`
+- `collect_stat_cache`
+
+`anyio_thread_cache` leases idle daemon OS threads to portal and asyncio-worker
+jobs with fresh context variables, original AnyIO cancellation/queue semantics,
+per-job names and cleared event-loop references. Idle threads exit after ten
+seconds; forked children discard the inherited cache. Thread identity reuse is
+intentional; applications relying on fresh-thread `threading.local` values
+should leave this experiment off. `collect_stat_cache` limits bounded pytest
+path caches to collection and clears them in `finally`; runtime-created
+packages remain visible. Coverage avoids disabled debug filesystem walks and
+reuses static interpreter paths/unchanged matchers, re-evaluating dynamic
+source packages and user paths. Both switches default on under `custom`/`all`
+and off under `stock`/`windows_only`. CPU-only mode skips these overlays.
+Windows-only watchdog, launcher-symlink and Defender changes are not applied
+on macOS: its signal timeout mechanism and native launcher are unchanged.
 
 `python_mimalloc` defaults **off** across Windows, WSL and macOS. Explicitly set
 `mac_fast_api:python_mimalloc=on` (Windows: `fast_api:python_mimalloc=on`) to
@@ -133,7 +150,7 @@ loops and tracing fixed and change only the selected switch, for example
 Use the corresponding `fast_api:` parameters on Windows. Report the Windows-only
 settings separately: `cov_winabs`, `realpath_variant`, `proactor_wakeup` and
 `win_nt_finalpath` are not macOS options and their helpers are not uploaded.
-For a stock coverage/xdist baseline, use `cov_variant=stock` and all eleven preset
+For a stock coverage/xdist baseline, use `cov_variant=stock` and all thirteen preset
 switches `off`; `cov_variant=stock` alone does not disable the independent switches.
 Also keep the standalone allocator selection `python_mimalloc=off`.
 

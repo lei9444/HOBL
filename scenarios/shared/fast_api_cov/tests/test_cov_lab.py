@@ -70,12 +70,20 @@ class CoverageOverlayTests(unittest.TestCase):
                 lab.prepare(overlay, cov_winabs, realpath_variant, proactor_wakeup, protobuf_cache=protobuf_cache, **options)
         return overlay
 
-    def small_trial(self, overlay, workers="2", append=False, **options):
-        (self.root / "subject.py").write_text("def answer(value):\n    return 40 + value\n", encoding="utf-8")
-        (self.root / "test_subject.py").write_text(
-            "from subject import answer\n"
-            "def test_one(): assert answer(1) == 41\n"
-            "def test_two(): assert answer(2) == 42\n", encoding="utf-8")
+    def small_trial(self, overlay, workers="2", append=False, threaded=False, **options):
+        source = "def answer(value):\n    return 40 + value\n"
+        tests = ("from subject import answer\n"
+                 "def test_one(): assert answer(1) == 41\n"
+                 "def test_two(): assert answer(2) == 42\n")
+        if threaded:
+            source = ("from anyio.from_thread import start_blocking_portal\nfrom anyio import to_thread\n"
+                      "def sync_answer(value):\n    return 40 + value\n"
+                      "async def async_answer(value):\n    return await to_thread.run_sync(sync_answer, value)\n"
+                      "def answer(value):\n"
+                      "    with start_blocking_portal() as portal:\n"
+                      "        return portal.call(async_answer, value)\n")
+        (self.root / "subject.py").write_text(source, encoding="utf-8")
+        (self.root / "test_subject.py").write_text(tests, encoding="utf-8")
         (self.root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
         # Match FastAPI's explicit baseline: upstream defaults to sysmon on Python 3.14.
         (self.root / ".coveragerc").write_text("[run]\ncore = ctrace\nsource = subject\n", encoding="utf-8")
@@ -127,6 +135,71 @@ class CoverageOverlayTests(unittest.TestCase):
                 self.assertNotIn("-E", probe.call_args.args[0])
                 self.assertEqual(probe.call_args.kwargs["env"]["PYTHONMALLOC"], "mimalloc")
             self.assertEqual(dict(os.environ), before)
+
+    def test_thread_cache_watchdog_collection_semantics_in_real_overlay(self):
+        options = dict(anyio_thread_cache="on", collect_stat_cache="on",
+                       win_timeout_watchdog="on" if sys.platform == "win32" else "off",
+                       pytest_parallel_rmrf="on" if sys.platform == "win32" else "off")
+        overlay = self.make_overlay("combined", "threads-fixture", isolated_cli=True, **options)
+        result = subprocess.run([sys.executable, "-B", ROOT / "tests" / "thread_fixture.py", "-v"],
+                                env={**os.environ, "PYTHONPATH": str(overlay)}, capture_output=True,
+                                text=True, encoding="utf-8", errors="replace", timeout=90)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Ran 9 tests", result.stderr)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows thread timeout")
+    def test_watchdog_real_hung_test_exits_and_fast_items_use_one_thread(self):
+        overlay = self.make_overlay("stock", "watchdog-live", win_timeout_watchdog="on")
+        env = {**os.environ, "PYTHONPATH": str(overlay)}
+        env.pop("PYTEST_CURRENT_TEST", None)
+        (self.root / "pytest.ini").write_text("[pytest]\n")
+        file = self.root / "test_timeout.py"
+        file.write_text("import time\ndef test_hung(): time.sleep(30)\n")
+        result = subprocess.run([sys.executable, "-B", "-m", "pytest", "--timeout=0.2",
+                                 "--timeout-method=thread", "-q", str(file)], env=env, capture_output=True,
+                                text=True, encoding="utf-8", errors="replace", timeout=10)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Timeout", result.stdout + result.stderr)
+        file.write_text(
+            "import threading,pytest\n"
+            "@pytest.mark.parametrize('value',range(50))\n"
+            "def test_fast(value):\n"
+            "    assert len([t for t in threading.enumerate() if t.name=='pytest-timeout-watchdog'])==1\n")
+        result = subprocess.run([sys.executable, "-B", "-m", "pytest", "--timeout=5", "--timeout-method=thread",
+                                 "-q", str(file)], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("50 passed", result.stdout)
+
+    def test_thread_optimization_context_parity_and_source_attestation(self):
+        baseline = None
+        for enabled in ("off", "on"):
+            options = dict(anyio_thread_cache=enabled, collect_stat_cache=enabled,
+                           win_timeout_watchdog=enabled if sys.platform == "win32" else "off",
+                           cov_bulk_combine="on", cov_sysmon="on", pytest_no_double_gc="on",
+                           pytest_fast_ctrl_exit="on", xdist_fast_worker_exit="on")
+            overlay = self.make_overlay("combined", "thread-parity-" + enabled, **options)
+            receipt, snapshot = self.small_trial(overlay, "2", **options)
+            self.assertEqual(receipt["anyio_thread_cache"], enabled)
+            self.assertEqual(receipt["collect_stat_cache"], enabled)
+            baseline = snapshot if baseline is None else baseline
+            self.assertEqual(snapshot, baseline)
+            if enabled == "on":
+                self.assertIn("anyio/_hobl_thread_cache.py", receipt["thread_sources"])
+                (overlay / "anyio" / "_hobl_thread_cache.py").write_text("tampered")
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    lab.identity(overlay, **options)
+
+    def test_anyio_reused_threads_keep_per_test_line_contexts(self):
+        baseline = None
+        for mode in ("off", "on"):
+            for workers in ("0", "2"):
+                with self.subTest(mode=mode, workers=workers):
+                    options = dict(anyio_thread_cache=mode, collect_stat_cache=mode, cov_sysmon="on",
+                                   cov_buffered_lines="on", xdist_no_dup_cov="on")
+                    overlay = self.make_overlay("combined", f"thread-contexts-{mode}-{workers}", **options)
+                    _, snapshot = self.small_trial(overlay, workers, threaded=True, **options)
+                    baseline = snapshot if baseline is None else baseline
+                    self.assertEqual(snapshot, baseline)
 
     def test_stdlib_allocator_receipts_and_stock_context_parity(self):
         baseline = None
@@ -1533,7 +1606,9 @@ print("EARLY_TWO_MODULES_PASS")
             "'test_all_optimizations_with_real_coverage_subprocess_patch_and_telemetry')); "
             "sys.exit(not unittest.TextTestRunner().run(suite).wasSuccessful())"
         )
-        result = subprocess.run([python, "-I", "-B", "-c", code], capture_output=True, text=True, timeout=240)
+        result = subprocess.run([python, "-I", "-X", "utf8", "-B", "-c", code],
+                                env={**os.environ, "PYTHONUTF8": "1"}, capture_output=True,
+                                text=True, encoding="utf-8", timeout=240)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Ran 2 tests", result.stderr)
 

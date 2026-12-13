@@ -1,0 +1,55 @@
+Experimental delta against coverage.py 7.17.2 (https://github.com/coveragepy/coveragepy).
+Upstream source: Copyright 2001 Gareth Rees; Copyright 2004-2026 Ned Batchelder.
+Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+Upstream notices: https://github.com/coveragepy/coveragepy/blob/7.17.2/NOTICE.txt
+
+--- a/coverage/inorout.py
++++ b/coverage/inorout.py
+@@ -247,7 +247,9 @@
+ 
+         # Find where third-party packages are installed.
+         self.third_paths: set[str] = set()
+-        _add_third_party_paths(self.third_paths)
++        _add_sysconfig_paths(self.third_paths, ["platlib", "purelib", "scripts"])
++        self._static_third_paths = frozenset(self.third_paths)
++        self._static_directory_details = {}
+ 
+         # Generally useful information
+         if self.debug:
+@@ -302,11 +304,31 @@
+         which can happen when test runners like pytest manipulate sys.path.
+ 
+         """
+-        self._debug("sys.path:" + "".join(f"\n    {_dir_detail(d)}" for d in sys.path))
+-
+-        self.third_paths = set()
+-        _add_third_party_paths(self.third_paths)
+-        self.third_match = TreeMatcher(self.third_paths, "third", "Third-party lib", self._debug)
++        if self.debug:
++            self._debug("sys.path:" + "".join(f"\n    {_dir_detail(d)}" for d in sys.path))
++
++        third_paths = set(self._static_third_paths)
++        for directory in sys.path:
++            # Only fixed interpreter-install paths are cached; user paths can gain pyvenv.cfg.
++            if directory in self._static_third_paths and os.path.isabs(directory):
++                detail = self._static_directory_details.get(directory)
++                if detail is None:
++                    detail = _analyze_directory(directory)
++                    if detail.exists:
++                        self._static_directory_details[directory] = detail
++            else:
++                detail = _analyze_directory(directory)
++            if detail.exists and detail.venv is not None:
++                third_paths.add(directory)
++        unchanged = hasattr(self, "third_match") and third_paths == self.third_paths
++        if not unchanged:
++            self.third_paths = third_paths
++            self.third_match = TreeMatcher(self.third_paths, "third", "Third-party lib", self._debug)
++        # Package origins can move when sys.path changes, even with the same third-party set.
++        source_dirs = tuple(self.source_dirs)
++        if unchanged and not self.source_pkgs and getattr(self, "_source_dirs_snapshot", None) == source_dirs:
++            return
++        self._source_dirs_snapshot = source_dirs
+ 
+         # Check if the source we want to measure has been installed as a
+         # third-party package.

@@ -22,6 +22,8 @@ param(
     [ValidateSet('off', 'on')][string]$PytestNoDoubleGc = 'on',
     [ValidateSet('off', 'on')][string]$PytestFastCtrlExit = 'on',
     [ValidateSet('off', 'on')][string]$PythonMimalloc = 'off',
+    [ValidateSet('off', 'on')][string]$AnyioThreadCache = 'on',
+    [ValidateSet('off', 'on')][string]$CollectStatCache = 'on',
     [string]$TraceConfig = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -61,7 +63,8 @@ $arguments = @('-d', $context.Distro, '-u', $context.User, '--exec', 'bash', "$(
     '--cov-buffered-lines', $CovBufferedLines, '--xdist-no-dup-cov', $XdistNoDupCov,
     '--cov-sysmon', $CovSysmon, '--xdist-fast-worker-exit', $XdistFastWorkerExit,
     '--cov-bulk-combine', $CovBulkCombine, '--pytest-no-double-gc', $PytestNoDoubleGc,
-    '--pytest-fast-ctrl-exit', $PytestFastCtrlExit, '--python-mimalloc', $PythonMimalloc)
+    '--pytest-fast-ctrl-exit', $PytestFastCtrlExit, '--python-mimalloc', $PythonMimalloc,
+    '--anyio-thread-cache', $AnyioThreadCache, '--collect-stat-cache', $CollectStatCache)
 $state = @{ Started = $false; Stopped = $false; ExitCode = 1 }
 $callback = {
     param($line, $process)

@@ -56,6 +56,10 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'win_fast_platform', 'on', desc="Avoid Windows WMI for platform information with verified OS/environment fallbacks.", valOptions=['off', 'on'])
     Params.setDefault(module, 'win_lazy_mimetypes', 'on', desc="Read Windows MIME registry entries on demand; preserve reverse lookups and overrides.", valOptions=['off', 'on'])
     Params.setDefault(module, 'python_mimalloc', 'off', desc="Opt into mimalloc only during pytest when supported; independent of optimization presets, otherwise log effective off.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'win_timeout_watchdog', 'on', desc="Reuse one daemon pytest-timeout watchdog on native Windows.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'win_venv_symlink', 'on', desc="Temporarily use a verified single-process venv Python symlink; restore the launcher after each run.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'anyio_thread_cache', 'on', desc="Reuse idle daemon threads for isolated AnyIO portal/worker jobs.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'collect_stat_cache', 'on', desc="Reduce collection filesystem work with collection-scoped caches and coverage matcher reuse.", valOptions=['off', 'on'])
     Params.setDefault(module, 'python_dll_clang', 'off', desc="Temporarily use the DUT-staged python313_clang23_full_lto_lse_pgo.dll or python314_clang23_tailcall_full_lto_lse_pgo.dll in the matching private workload runtime (Windows ARM64 3.13.17/3.14.10).", valOptions=['off', 'on'])
     Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
     Params.setDefault(module, 'ppm_tune', 'on', desc="Temporarily tune Windows AC PPM and restore original scheme/overlay values; defer to the global ppm_tune tool when enabled.", valOptions=['off', 'on'])
@@ -187,7 +191,8 @@ class FastApi(core.app_scenario.Scenario):
         if self.xdist_fast_worker_exit not in ('off', 'on'):
             raise ValueError(f"{self.module}:xdist_fast_worker_exit must be 'off' or 'on'.")
         for name in ('cov_bulk_combine', 'pytest_no_double_gc', 'pytest_fast_ctrl_exit', 'pytest_parallel_rmrf',
-                     'win_fast_platform', 'win_lazy_mimetypes', 'python_mimalloc'):
+                     'win_fast_platform', 'win_lazy_mimetypes', 'python_mimalloc',
+                     'win_timeout_watchdog', 'win_venv_symlink', 'anyio_thread_cache', 'collect_stat_cache'):
             value = Params.get(self.module, name)
             if value not in ('off', 'on'):
                 raise ValueError(f"{self.module}:{name} must be 'off' or 'on'.")
@@ -197,12 +202,14 @@ class FastApi(core.app_scenario.Scenario):
             'xdist_parallel_start': 'on', 'xdist_early_exit': 'on', 'cov_buffered_lines': 'on',
             'xdist_no_dup_cov': 'on', 'cov_sysmon': 'on', 'xdist_fast_worker_exit': 'on',
             'cov_bulk_combine': 'on', 'pytest_no_double_gc': 'on', 'pytest_fast_ctrl_exit': 'on',
+            'anyio_thread_cache': 'on', 'collect_stat_cache': 'on',
         }
         windows_only = {
             'cov_winabs': 'on', 'realpath_variant': 'exact', 'proactor_wakeup': 'iocp',
             'win_nt_finalpath': 'on', 'protobuf_upb': 'on',
             'pytest_parallel_rmrf': 'on',
             'win_fast_platform': 'on', 'win_lazy_mimetypes': 'on',
+            'win_timeout_watchdog': 'on', 'win_venv_symlink': 'on',
         }
         optimizations = {**cross_platform, **windows_only}
         if self.opt_profile != 'custom':
@@ -277,7 +284,7 @@ class FastApi(core.app_scenario.Scenario):
             needs_prep = not self._check_remote_file_exists(volume_receipt, in_exec_path=False)
 
         # A directory upload would delete the default .venv when preparing another drive.
-        files = ["fast_api_workload.ps1", f"{self.module}_run.ps1"]
+        files = ["fast_api_workload.ps1", f"{self.module}_run.ps1", "fast_api_venv_link.ps1"]
         if self.trace_loop:
             files.append("fast_api_trace.ps1")
         if drive:
@@ -297,7 +304,8 @@ class FastApi(core.app_scenario.Scenario):
                      "pytest-cov-no-dup-worker.patch", "pytest-cov-early-exit.patch",
                      "coverage-bulk-combine.patch", "pytest-cov-inc-combine.patch",
                      "pytest-no-double-gc.patch", "pytest-fast-ctrl-exit.patch", "pytest-parallel-rmrf.patch",
-                     "hobl_win_stdlib_lab.py"):
+                     "hobl_win_stdlib_lab.py", "pytest-timeout-watchdog.patch", "anyio-thread-cache.patch",
+                     "hobl_thread_cache.py", "coverage-inorout-fast.patch", "pytest-collect-stat-cache.patch", "hobl_collect_cache.py"):
             self._upload(os.path.join("scenarios", "shared", "fast_api_cov", name), self.target, check_modified=False)
 
         if needs_prep:
@@ -341,6 +349,8 @@ class FastApi(core.app_scenario.Scenario):
 
     def _upload_defender(self):
         if not self._defender_uploaded:
+            self._upload(os.path.join('scenarios', 'windows', self.module, self.resources, 'fast_api_venv_link.ps1'),
+                         self.dut_exec_path, check_modified=False)
             self._upload(os.path.join('scenarios', 'windows', self.module, self.resources, 'fast_api_defender.ps1'),
                          self.dut_exec_path, check_modified=False)
             self._defender_uploaded = True
@@ -387,7 +397,8 @@ class FastApi(core.app_scenario.Scenario):
                      'coverage-sysmon-ctx.patch', 'xdist-parallel-start.patch', 'xdist-early-exit.patch',
                      'xdist-no-dup-cov.patch', 'xdist-fast-worker-exit.patch', 'pytest-cov-no-dup-worker.patch',
                      'pytest-cov-early-exit.patch', 'coverage-bulk-combine.patch', 'pytest-cov-inc-combine.patch',
-                     'pytest-no-double-gc.patch', 'pytest-fast-ctrl-exit.patch'):
+                     'pytest-no-double-gc.patch', 'pytest-fast-ctrl-exit.patch', 'anyio-thread-cache.patch',
+                     'hobl_thread_cache.py', 'coverage-inorout-fast.patch', 'pytest-collect-stat-cache.patch', 'hobl_collect_cache.py'):
             self._upload(os.path.join('scenarios', 'shared', 'fast_api_cov', name), self.target, check_modified=False)
         needs_prep = self.checkPrepStatus([self.module + suffix])
         command = (f'-NoProfile -File "{self.target}\\fast_api_wsl_prep.ps1"'
@@ -467,6 +478,7 @@ class FastApi(core.app_scenario.Scenario):
                                 f' -CovBulkCombine {self.cov_bulk_combine} -PytestNoDoubleGc {self.pytest_no_double_gc}'
                                 f' -PytestFastCtrlExit {self.pytest_fast_ctrl_exit}'
                                 f' -PythonMimalloc {self.python_mimalloc}'
+                                f' -AnyioThreadCache {self.anyio_thread_cache} -CollectStatCache {self.collect_stat_cache}'
                                 f'{self.wsl_arg}{trace_arg}'], timeout=3600)
                 else:
                     self._call(["pwsh", f'-File "{self.target}\\{self.module}_run.ps1" -startTime {start_time}'
@@ -485,6 +497,8 @@ class FastApi(core.app_scenario.Scenario):
                             f' -PytestFastCtrlExit {self.pytest_fast_ctrl_exit} -PytestParallelRmrf {self.pytest_parallel_rmrf}'
                             f' -WinFastPlatform {self.win_fast_platform} -WinLazyMimetypes {self.win_lazy_mimetypes}'
                             f' -PythonMimalloc {self.python_mimalloc}'
+                            f' -WinTimeoutWatchdog {self.win_timeout_watchdog} -WinVenvSymlink {self.win_venv_symlink}'
+                            f' -AnyioThreadCache {self.anyio_thread_cache} -CollectStatCache {self.collect_stat_cache}'
                             f' -PythonDllClang {self.python_dll_clang}'
                             f' -CpuOnly {self.cpu_only}'
                             f'{self.drive_arg}{trace_arg}'], timeout=3600)

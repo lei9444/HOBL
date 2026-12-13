@@ -1,0 +1,85 @@
+Experimental delta against pytest 9.1.1 (https://github.com/pytest-dev/pytest).
+
+The MIT License
+
+Copyright (c) 2004-2026 Holger Krekel and others
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+--- a/_pytest/main.py
++++ b/_pytest/main.py
+@@ -460,11 +460,12 @@
+     if any(fnmatch.fnmatch(str(collection_path), str(glob)) for glob in ignore_globs):
+         return True
+ 
++    is_dir = collection_path.is_dir()
+     allow_in_venv = config.getoption("collect_in_virtualenv")
+-    if not allow_in_venv and _in_venv(collection_path):
++    if is_dir and not allow_in_venv and _in_venv(collection_path):
+         return True
+ 
+-    if collection_path.is_dir():
++    if is_dir:
+         norecursepatterns = config.getini("norecursedirs")
+         if any(fnmatch_ex(pat, collection_path) for pat in norecursepatterns):
+             return True
+--- a/_pytest/pathlib.py
++++ b/_pytest/pathlib.py
+@@ -833,10 +833,11 @@
+ 
+     Returns None if it cannot be determined.
+     """
++    from _pytest._hobl_collect_cache import is_dir, is_file
+     result = None
+     for parent in itertools.chain((path,), path.parents):
+-        if parent.is_dir():
+-            if not (parent / "__init__.py").is_file():
++        if is_dir(parent):
++            if not is_file(parent / "__init__.py"):
+                 break
+             if not parent.name.isidentifier():
+                 break
+--- a/_pytest/config/__init__.py
++++ b/_pytest/config/__init__.py
+@@ -418,10 +418,8 @@
+ 
+ def _get_directory(path: pathlib.Path) -> pathlib.Path:
+     """Get the directory of a path - itself if already a directory."""
+-    if path.is_file():
+-        return path.parent
+-    else:
+-        return path
++    from _pytest._hobl_collect_cache import is_file
++    return path.parent if is_file(path) else path
+ 
+ 
+ def _get_legacy_hook_marks(
+@@ -1441,9 +1439,12 @@
+     def pytest_collection(self) -> Generator[None, object, object]:
+         # Validate invalid configuration keys after collection is done so we
+         # take in account options added by late-loading conftest files.
++        from _pytest._hobl_collect_cache import begin, end
++        token = begin()
+         try:
+             return (yield)
+         finally:
++            end(token)
+             self._validate_config_options()
+ 
+     def _checkversion(self) -> None:

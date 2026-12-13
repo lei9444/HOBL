@@ -47,6 +47,7 @@ foreach ($definition in $ast.EndBlock.Statements | Where-Object { $_ -is [Manage
 . ([scriptblock]::Create(($ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith('$kinds =') }).Extent.Text))
 $root = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('hobl-defender-test-' + [guid]::NewGuid()))).FullName
 $scriptDrive = 'Q:'
+$venvLinkHelper = (Resolve-Path (Join-Path $PSScriptRoot '..\fast_api_resources\fast_api_venv_link.ps1')).Path
 $model = @{
     Paths = [Collections.Generic.List[string]]::new()
     Adds = [Collections.Generic.List[string]]::new()
@@ -57,11 +58,29 @@ $model = @{
     Reads = 0; FailRead = 0; FailAdd = ''; PartialAdd = ''; IgnoreAdd = ''; IgnoreRemove = ''; FailRemove = ''
     MissingTarget = ''; ReparseTarget = ''; Home = ''; NoHome = $false; RuntimeSuffix = '-arm'
     HiddenKind = ''; HiddenRead = 0
+    Git = ''; GitFiles = @(); Link = ''; LinkTarget = ''
+}
+function Get-Command {
+    param($Name, $CommandType, $ErrorAction)
+    if ($Name -eq 'git.exe') {
+        Assert ($CommandType -eq 'Application') 'Git must be discovered as an application.'
+        if ($model.Git) {
+            foreach ($path in @($model.Git)) { [pscustomobject]@{ Source = $path } }
+        }
+        return
+    }
+    Microsoft.PowerShell.Core\Get-Command $Name -ErrorAction Stop
+}
+function Join-Path {
+    param($Path, $ChildPath)
+    if ($Path -like 'q:\*') { return [IO.Path]::Combine($Path, $ChildPath) }
+    Microsoft.PowerShell.Management\Join-Path $Path $ChildPath
 }
 function Test-Path {
     param($LiteralPath, $PathType)
     if ($LiteralPath -like 'q:\*') {
         if ($LiteralPath -eq $model.MissingTarget) { return $false }
+        if ($LiteralPath -like '*\git.exe') { return $LiteralPath -in $model.GitFiles }
         return $true
     }
     if ($PathType) { return Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath -PathType $PathType }
@@ -70,7 +89,13 @@ function Test-Path {
 function Get-Item {
     param($LiteralPath, [switch]$Force, $ErrorAction)
     if ($LiteralPath -like 'q:\*') {
-        return [pscustomobject]@{ Attributes = if ($LiteralPath -eq $model.ReparseTarget) { [IO.FileAttributes]::ReparsePoint } else { [IO.FileAttributes]::Directory } }
+        if ($LiteralPath -eq $model.MissingTarget) { return $null }
+        return [pscustomobject]@{
+            Attributes = if ($LiteralPath -in $model.ReparseTarget, $model.Link) { [IO.FileAttributes]::ReparsePoint } else { [IO.FileAttributes]::Normal }
+            PSIsContainer = $false
+            LinkType = if ($LiteralPath -eq $model.Link) { 'SymbolicLink' } else { '' }
+            Target = @($model.LinkTarget)
+        }
     }
     return Microsoft.PowerShell.Management\Get-Item -LiteralPath $LiteralPath -Force -ErrorAction Stop
 }
@@ -147,6 +172,7 @@ function Reset-Case([string]$Name, [string[]]$Existing = @(), [string[]]$Existin
     $model.Reads = 0; $model.FailRead = 0
     $model.HiddenKind = ''; $model.HiddenRead = 0
     $model.Home = ''; $model.NoHome = $false; $model.RuntimeSuffix = '-arm'
+    $model.Git = ''; $model.GitFiles = @(); $model.Link = ''; $model.LinkTarget = ''
     foreach ($key in 'FailAdd', 'PartialAdd', 'IgnoreAdd', 'IgnoreRemove', 'FailRemove', 'MissingTarget', 'ReparseTarget') { $model[$key] = '' }
 }
 function Expect-Failure([scriptblock]$Body, [string]$Message) {
@@ -255,6 +281,45 @@ try {
     $model.Home = 'Q:\hobl_workloads\fast_api\python-3.14.10-arm'
     Expect-Failure { Invoke-FastApiDefender } 'matching private workload runtime'
     Assert ($model.Reads -eq 0) 'Wrong-runtime config reached Defender.'
+
+    Reset-Case 'git-paths' @() @('Q:\Git Tools\cmd\git.exe', 'git.exe')
+    $model.Git = 'Q:\Git Tools\cmd\git.exe'
+    $model.GitFiles = @($model.Git, 'Q:\Git Tools\clangarm64\bin\git.exe', 'Q:\Git Tools\usr\bin\git.exe')
+    $model.Git = @($model.Git, 'Q:\shadow\git.exe')
+    $model.GitFiles += 'Q:\shadow\git.exe'
+    Invoke-FastApiDefender
+    Assert ($model.ProcessAdds -contains 'q:\git tools\clangarm64\bin\git.exe') 'Real Git companion was not excluded.'
+    Assert ($model.ProcessAdds -notcontains 'q:\git tools\mingw64\bin\git.exe') 'Missing Git companion was invented.'
+    Assert ($model.ProcessAdds -notcontains 'git.exe' -and $model.ProcessAdds -notcontains 'q:\git tools\cmd\git.exe') 'Bare/existing Git entry was added.'
+    Assert ($model.ProcessAdds -notcontains 'q:\shadow\git.exe') 'Git discovery did not preserve PATH precedence.'
+    $Action = 'Restore'; Invoke-FastApiDefender
+    Assert (($model.Processes -join '|') -eq 'Q:\Git Tools\cmd\git.exe|git.exe') 'Git restore removed pre-existing exclusions.'
+    Reset-Case 'git-reparse'
+    $model.Git = 'Q:\Git Tools\cmd\git.exe'; $model.GitFiles = @($model.Git); $model.ReparseTarget = $model.Git
+    Expect-Failure { Invoke-FastApiDefender } 'reparse-point'
+    Assert ($model.ProcessAdds.Count -eq 0) 'Reparse Git reached Defender.'
+    Reset-Case 'git-partial'
+    $model.Git = 'Q:\Git Tools\cmd\git.exe'; $model.GitFiles = @($model.Git); $model.PartialAdd = $model.Git
+    Expect-Failure { Invoke-FastApiDefender } 'rolled back'
+    Assert ($model.Paths.Count + $model.Processes.Count -eq 0) 'Partial Git Apply left exclusions.'
+
+    Reset-Case 'recoverable-launcher-link'
+    $model.Link = 'q:\hobl_bin\fast_api_resources\.venv-3.13.17\scripts\python.exe'
+    $model.LinkTarget = 'q:\custom python\Python-3.13.17\python.exe'
+    Invoke-FastApiDefender
+    $Action = 'Restore'; Invoke-FastApiDefender
+    Assert ($model.Processes.Count -eq 0) 'Recoverable launcher link could not be excluded/restored.'
+    Reset-Case 'arbitrary-launcher-link'
+    $model.Link = 'q:\hobl_bin\fast_api_resources\.venv-3.13.17\scripts\python.exe'
+    $model.LinkTarget = 'q:\wrong\python.exe'
+    Expect-Failure { Invoke-FastApiDefender } 'validated base'
+    Assert ($model.Reads -eq 0) 'Arbitrary launcher link reached Defender.'
+    Reset-Case 'unowned-launcher-link'
+    $model.Link = 'q:\hobl_bin\fast_api_resources\.venv-3.13.17\scripts\python.exe'
+    $model.LinkTarget = 'q:\custom python\Python-3.13.17\python.exe'
+    $model.MissingTarget = "$($model.Link).launcher.bak"
+    Expect-Failure { Invoke-FastApiDefender } 'missing'
+    Assert ($model.Reads -eq 0) 'Launcher link without backup reached Defender.'
 
     foreach ($failure in 'FailAdd', 'PartialAdd', 'IgnoreAdd', 'FailRead') {
         Reset-Case $failure
@@ -379,7 +444,7 @@ try {
     Expect-Failure { Invoke-FastApiDefender } 'ownership'
     Assert ($model.Reads -eq 0 -and $model.Removes.Count -eq 0) 'Journal ownership escaped its recorded targets.'
 
-    foreach ($unsafe in 'python.exe', 'uv.exe', 'git.exe', 'q:\outside\git.exe', 'q:\*\python.exe') {
+    foreach ($unsafe in 'python.exe', 'uv.exe', 'git.exe', 'q:\*\python.exe') {
         Reset-Case ([guid]::NewGuid().ToString())
         New-Item -ItemType Directory -Path $StateDir | Out-Null
         $bad = @{ version = 1; python_version = $PythonVersion; paths = $journal.paths; processes = @($unsafe, $journal.processes[1])

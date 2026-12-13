@@ -4,6 +4,7 @@
 param([string]$Case, [string]$Fixture)
 $ErrorActionPreference = 'Stop'
 $resources = (Resolve-Path (Join-Path $PSScriptRoot '..\fast_api_resources')).Path
+. (Join-Path $resources 'fast_api_venv_link.ps1')
 $runnerAst = (Get-Command (Join-Path $resources 'fast_api_run.ps1')).ScriptBlock.Ast
 foreach ($definition in $runnerAst.EndBlock.Statements | Where-Object {
     $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
@@ -197,6 +198,10 @@ if ($Case) {
                 $args[[array]::IndexOf($args, '--win-fast-platform') + 1] -ne $WinFastPlatform -or
                 $args[[array]::IndexOf($args, '--win-lazy-mimetypes') + 1] -ne $WinLazyMimetypes -or
                 $args[[array]::IndexOf($args, '--python-mimalloc') + 1] -ne $PythonMimalloc -or
+                $args[[array]::IndexOf($args, '--win-timeout-watchdog') + 1] -ne $WinTimeoutWatchdog -or
+                $args[[array]::IndexOf($args, '--win-venv-symlink') + 1] -ne $WinVenvSymlink -or
+                $args[[array]::IndexOf($args, '--anyio-thread-cache') + 1] -ne $AnyioThreadCache -or
+                $args[[array]::IndexOf($args, '--collect-stat-cache') + 1] -ne $CollectStatCache -or
                 $args[[array]::IndexOf($args, '--python-jit') + 1] -ne $PythonJit) {
                 throw 'Path variant options not passed to overlay preparation/finalization.'
             }
@@ -338,6 +343,10 @@ if ($Case) {
     $WinFastPlatform = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $WinLazyMimetypes = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $PythonMimalloc = 'on'
+    $WinTimeoutWatchdog = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    $WinVenvSymlink = 'off' # Real transactional symlink behavior is exercised in Test-VenvLink.
+    $AnyioThreadCache = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    $CollectStatCache = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $ProtobufUpb = if ($Case -eq 'SelectedSerial') { 'off' } else { 'on' }
     $logSuffix = if ($Case -in 'Default', 'CpuDefault') { 'x64' } else { 'ARM64' }
     $env:PIP_INDEX_URL = 'https://packagefeedproxy.microsoft.io/pypi/simple'
@@ -357,6 +366,7 @@ if ($Case) {
     $cpuBranch = ($runStatements | Where-Object { $_.Extent.Text.StartsWith("if (`$CpuOnly -eq 'on')") -and
         $_.Extent.Text.Contains('hobl_cpu_probe.py') }).Extent.Text
     $dllState = @{ RestoreRequired = $false; Lock = $null }
+    $venvLinkState = @{ RestoreRequired = $false; Lock = $null }
     $testExitCode = $null
     $env:PYTHON_JIT = '1'
     $savedPythonJit = [Environment]::GetEnvironmentVariable('PYTHON_JIT', 'Process')
@@ -373,6 +383,23 @@ function Assert([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw " ERROR - $Message" }
 }
 $pwsh = (Get-Process -Id $PID).Path
+& {
+    $transaction = $runnerAst.EndBlock.Statements | Where-Object {
+        $_ -is [Management.Automation.Language.TryStatementAst] -and $_.Body.Extent.Text.Contains('Initialize-HoblVenvLauncher')
+    }
+    $body = $transaction.Body.Statements
+    $initialize = $body | Where-Object { $_.Extent.Text.StartsWith('Initialize-HoblVenvLauncher') }
+    $dll = $body | Where-Object { $_.Extent.Text.StartsWith('Initialize-HoblPythonDll') }
+    $probe = $body | Where-Object { $_.Extent.Text.StartsWith('& $venvPython -c $validationCode') }
+    Assert ($dll.Extent.StartOffset -lt $initialize.Extent.StartOffset -and
+        $initialize.Extent.StartOffset -lt $probe.Extent.StartOffset) 'Launcher setup must follow DLL selection and precede Python validation/work.'
+    Assert ($transaction.Finally.Extent.Text.Contains('Restore-HoblVenvLauncher')) 'Outer finally does not restore the launcher.'
+    foreach ($measure in $runnerAst.FindAll({ param($node)
+        $node -is [Management.Automation.Language.CommandAst] -and $node.GetCommandName() -eq 'Measure-Command'
+    }, $true)) {
+        Assert (-not $measure.Extent.Text.Contains('HoblVenv')) 'Launcher management entered measured work.'
+    }
+}
 & {
     . (Join-Path $resources 'fast_api_wsl.ps1')
     & {
@@ -763,7 +790,7 @@ $bindSysmon = [scriptblock]::Create($runnerParameters + "`n`$CovSysmon")
 Assert ((& $bindSysmon) -eq 'on' -and (& $bindSysmon -CovSysmon off) -eq 'off') 'Sysmon defaults/override changed.'
 $bindFastExit = [scriptblock]::Create($runnerParameters + "`n`$XdistFastWorkerExit")
 Assert ((& $bindFastExit) -eq 'on' -and (& $bindFastExit -XdistFastWorkerExit off) -eq 'off') 'Fast worker exit defaults/override changed.'
-foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf', 'WinFastPlatform', 'WinLazyMimetypes', 'PythonMimalloc') {
+foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf', 'WinFastPlatform', 'WinLazyMimetypes', 'PythonMimalloc', 'WinTimeoutWatchdog', 'WinVenvSymlink', 'AnyioThreadCache', 'CollectStatCache') {
     $binding = [scriptblock]::Create($runnerParameters + "`n`$$name")
     $default = if ($name -eq 'PythonMimalloc') { 'off' } else { 'on' }
     $override = if ($default -eq 'off') { 'on' } else { 'off' }

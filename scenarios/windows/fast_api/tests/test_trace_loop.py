@@ -132,6 +132,8 @@ class TraceLoopTests(unittest.TestCase):
         switches = {'cov_bulk_combine': 'CovBulkCombine', 'pytest_no_double_gc': 'PytestNoDoubleGc',
                     'pytest_fast_ctrl_exit': 'PytestFastCtrlExit', 'pytest_parallel_rmrf': 'PytestParallelRmrf',
                     'win_fast_platform': 'WinFastPlatform', 'win_lazy_mimetypes': 'WinLazyMimetypes',
+                    'win_timeout_watchdog': 'WinTimeoutWatchdog', 'win_venv_symlink': 'WinVenvSymlink',
+                    'anyio_thread_cache': 'AnyioThreadCache', 'collect_stat_cache': 'CollectStatCache',
                     'python_mimalloc': 'PythonMimalloc'}
         for name, flag in switches.items():
             self.assertEqual(self.values['fast_api', name], 'off' if name == 'python_mimalloc' else 'on')
@@ -153,7 +155,7 @@ class TraceLoopTests(unittest.TestCase):
                 runs = self.commands('fast_api_wsl_run.ps1' if wsl == 'on' else 'fast_api_run.ps1')
                 self.assertEqual(len(runs), 5)
                 for name, flag in switches.items():
-                    if wsl == 'on' and name in ('pytest_parallel_rmrf', 'win_fast_platform', 'win_lazy_mimetypes'):
+                    if wsl == 'on' and name in ('pytest_parallel_rmrf', 'win_fast_platform', 'win_lazy_mimetypes', 'win_timeout_watchdog', 'win_venv_symlink'):
                         self.assertEqual(getattr(s, name), 'off')
                         self.assertTrue(all('-' + flag not in cmd for cmd in runs))
                     else:
@@ -741,10 +743,11 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
             'xdist_parallel_start': 'on', 'xdist_early_exit': 'on', 'cov_buffered_lines': 'on',
             'xdist_no_dup_cov': 'on', 'cov_sysmon': 'on', 'xdist_fast_worker_exit': 'on',
             'cov_bulk_combine': 'on', 'pytest_no_double_gc': 'on', 'pytest_fast_ctrl_exit': 'on',
+            'anyio_thread_cache': 'on', 'collect_stat_cache': 'on',
         }
         windows_only = {'cov_winabs': 'on', 'realpath_variant': 'exact', 'proactor_wakeup': 'iocp',
                         'win_nt_finalpath': 'on', 'protobuf_upb': 'on', 'pytest_parallel_rmrf': 'on',
-                        'win_fast_platform': 'on', 'win_lazy_mimetypes': 'on'}
+                        'win_fast_platform': 'on', 'win_lazy_mimetypes': 'on', 'win_timeout_watchdog': 'on', 'win_venv_symlink': 'on'}
         all_on = {**cross_platform, **windows_only}
         stock = {name: 'stock' if name == 'cov_variant' else 'off' for name in all_on}
         self.assertEqual(self.values['fast_api', 'opt_profile'], 'custom')

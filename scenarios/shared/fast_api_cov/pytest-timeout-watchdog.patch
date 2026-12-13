@@ -1,0 +1,160 @@
+Experimental delta against pytest-timeout 2.4.0 (https://github.com/pytest-dev/pytest-timeout).
+
+The MIT License
+
+Copyright (c) 2004-2026 Holger Krekel and others
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+--- a/pytest_timeout.py
++++ b/pytest_timeout.py
+@@ -300,6 +300,115 @@
+ SUPPRESS_TIMEOUT = False
+ 
+ 
++class _WatchdogTimer:
++    def __init__(self, watchdog, interval, callback, args):
++        self.watchdog = watchdog
++        self.deadline = time.monotonic() + interval
++        self.callback = callback
++        self.args = args
++        self.done = threading.Event()
++        self.running = False
++
++    def cancel(self):
++        with self.watchdog.condition:
++            if not self.running:
++                self.watchdog.active.pop(self, None)
++                self.callback = self.args = None
++                self.done.set()
++            self.watchdog.condition.notify()
++
++    def join(self):
++        if self.running and threading.current_thread() is self.watchdog.thread:
++            raise RuntimeError("cannot join current thread")
++        self.done.wait()
++
++
++class _Watchdog:
++    def __init__(self):
++        self.condition = threading.Condition()
++        self.active = {}
++        self.thread = None
++        self.running_timer = None
++        self.closed = False
++
++    def schedule(self, interval, callback, args):
++        with self.condition:
++            if self.closed:
++                raise RuntimeError("Timeout watchdog is closed")
++            timer = _WatchdogTimer(self, interval, callback, args)
++            self.active[timer] = timer.deadline
++            if self.thread is None:
++                self.thread = threading.Thread(target=self.run, name="pytest-timeout-watchdog", daemon=True)
++                self.thread.start()
++            self.condition.notify()
++            return timer
++
++    def run(self):
++        while True:
++            with self.condition:
++                while not self.active and not self.closed:
++                    self.condition.wait()
++                if self.closed:
++                    return
++                timer = min(self.active, key=self.active.get)
++                remaining = timer.deadline - time.monotonic()
++                if remaining > 0:
++                    self.condition.wait(remaining)
++                    continue
++                self.active.pop(timer)
++                timer.running = True
++                self.running_timer = timer
++            try:
++                timer.callback(*timer.args)
++            except BaseException as exc:
++                threading.excepthook(threading.ExceptHookArgs((type(exc), exc, exc.__traceback__, self.thread)))
++            finally:
++                with self.condition:
++                    timer.running = False
++                    self.running_timer = None
++                    timer.callback = timer.args = None
++                    timer.done.set()
++                del timer
++
++    def cancel_owner(self, config):
++        with self.condition:
++            timers = list(self.active)
++            if self.running_timer is not None:
++                timers.append(self.running_timer)
++            timers = [timer for timer in timers
++                      if timer.args and getattr(timer.args[0], "config", None) is config]
++        for timer in timers:
++            timer.cancel()
++            timer.join()
++
++    def close(self):
++        with self.condition:
++            self.closed = True
++            for timer in self.active:
++                timer.callback = timer.args = None
++                timer.done.set()
++            self.active.clear()
++            self.condition.notify_all()
++        if self.thread is not None and threading.current_thread() is not self.thread:
++            self.thread.join()
++
++
++_hobl_watchdog = _Watchdog()
++
++
++def _hobl_after_fork():
++    global _hobl_watchdog
++    _hobl_watchdog = _Watchdog()
++
++
++if hasattr(os, "register_at_fork"):
++    os.register_at_fork(after_in_child=_hobl_after_fork)
++
++
++def pytest_unconfigure(config):
++    _hobl_watchdog.cancel_owner(config)
++
++
+ @pytest.hookimpl(trylast=True)
+ def pytest_timeout_set_timer(item, settings):
+     """Setup up a timeout trigger and handler."""
+@@ -324,16 +433,14 @@
+         signal.signal(signal.SIGALRM, handler)
+         signal.setitimer(signal.ITIMER_REAL, settings.timeout)
+     elif timeout_method == "thread":
+-        timer = threading.Timer(settings.timeout, timeout_timer, (item, settings))
+-        timer.name = "%s %s" % (__name__, item.nodeid)
++        timer = _hobl_watchdog.schedule(settings.timeout, timeout_timer, (item, settings))
+ 
+         def cancel():
+             timer.cancel()
+             timer.join()
+ 
+         item.cancel_timeout = cancel
+-        timer.start()
+     return True
+ 
+ 
+ @pytest.hookimpl(trylast=True)

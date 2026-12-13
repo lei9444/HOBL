@@ -12,6 +12,7 @@ $ProgressPreference = 'SilentlyContinue'
 $scriptDrive = Split-Path -Qualifier $PSScriptRoot
 if (-not $StateDir) { $StateDir = Join-Path $PSScriptRoot 'defender_exclude_state' }
 $stateFile = Join-Path $StateDir 'saved_state.json'
+$venvLinkHelper = Join-Path $PSScriptRoot 'fast_api_venv_link.ps1'
 $kinds = @(
     @{ Target = 'paths'; Added = 'added_paths'; Parameter = 'ExclusionPath' },
     @{ Target = 'processes'; Added = 'added_processes'; Parameter = 'ExclusionProcess' }
@@ -36,8 +37,8 @@ function Assert-DefenderTarget([string]$Path) {
 
 function Assert-DefenderProcess([string]$Path) {
     $normalized = ConvertTo-DefenderPath $Path
-    if ($normalized -notmatch '\A[a-z]:\\[^:*?"<>|\r\n]+\\(?:python|uv)\.exe\z') {
-        throw " ERROR - Defender process exclusions require an exact full Python/uv executable path: $Path"
+    if ($normalized -notmatch '\A[a-z]:\\[^:*?"<>|\r\n]+\\(?:python|uv|git)\.exe\z') {
+        throw " ERROR - Defender process exclusions require an exact full Python/uv/git executable path: $Path"
     }
     return $normalized
 }
@@ -84,11 +85,12 @@ function Get-DefenderVenv([string[]]$Paths, [string]$Version) {
 
 function Assert-DefenderProcessTargets([string[]]$Paths, [string[]]$Processes, [string]$Version) {
     $venv = Get-DefenderVenv $Paths $Version
-    if ($Processes.Count -notin 2, 3 -or $Processes[0] -ne "$venv\scripts\python.exe" -or
+    if ($Processes.Count -lt 2 -or $Processes.Count -gt 7 -or $Processes[0] -ne "$venv\scripts\python.exe" -or
         $Processes[1] -ne "$venv\scripts\uv.exe") {
         throw " ERROR - Defender process targets must match the selected FastAPI venv."
     }
-    if ($Processes.Count -eq 3) {
+    $gitStart = 2
+    if ($Processes.Count -ge 3 -and (Split-Path -Leaf $Processes[2]) -eq 'python.exe') {
         $base = Assert-DefenderProcess $Processes[2]
         if ((Split-Path -Leaf $base) -ne 'python.exe' -or $base -in $Processes[0..1]) {
             throw " ERROR - Invalid Defender base Python executable."
@@ -96,8 +98,38 @@ function Assert-DefenderProcessTargets([string[]]$Paths, [string[]]$Processes, [
         if ($Paths.Count -eq 1 -and $base -notin "$($Paths[0])\python-$Version\python.exe", "$($Paths[0])\python-$Version-arm\python.exe") {
             throw " ERROR - Base Python must belong to the matching private workload runtime."
         }
+        $gitStart = 3
     } elseif ($Paths.Count -eq 1) {
         throw " ERROR - Private workload base Python is missing."
+    }
+    $seen = @($Processes[0..($gitStart - 1)])
+    for ($i = $gitStart; $i -lt $Processes.Count; $i++) {
+        $git = Assert-DefenderProcess $Processes[$i]
+        if ((Split-Path -Leaf $git) -ne 'git.exe' -or $git -in $seen) {
+            throw " ERROR - Additional Defender process targets must be distinct exact Git executables."
+        }
+        $seen += $git
+    }
+}
+
+function Get-DefenderGitProcesses {
+    $command = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $command) { return }
+    $git = Assert-DefenderProcess $command.Source
+    if ((Split-Path -Leaf $git) -ne 'git.exe') { throw " ERROR - Git discovery returned a non-git executable." }
+    $candidates = @($git)
+    $bin = Split-Path -Parent $git
+    if ((Split-Path -Leaf $bin) -eq 'cmd') {
+        $root = Split-Path -Parent $bin
+        foreach ($suffix in 'clangarm64\bin\git.exe', 'mingw64\bin\git.exe', 'usr\bin\git.exe') {
+            $candidates += Join-Path $root $suffix
+        }
+    }
+    foreach ($path in $candidates) {
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            Assert-DefenderNoReparse $path
+            Assert-DefenderProcess $path
+        }
     }
 }
 
@@ -124,11 +156,18 @@ function Get-DefenderTargets {
     }
     Assert-DefenderProcessTargets $paths $processes $PythonVersion
     foreach ($path in $processes) {
-        Assert-DefenderNoReparse $path
+        $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+        if ($path -eq $processes[0] -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            if ($processes.Count -ne 3) { throw " ERROR - Recoverable venv symlink requires its base Python." }
+            . $venvLinkHelper
+            Assert-HoblVenvRecoverableLink $path $processes[2]
+        } else { Assert-DefenderNoReparse $path }
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
             throw " ERROR - FastAPI executable is missing: $path"
         }
     }
+    $processes += @(Get-DefenderGitProcesses)
+    Assert-DefenderProcessTargets $paths $processes $PythonVersion
     return @{ paths = $paths; processes = $processes }
 }
 

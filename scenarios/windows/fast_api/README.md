@@ -20,17 +20,18 @@ Both `fast_api:opt_profile` and `mac_fast_api:opt_profile` offer:
 | Preset | Windows | macOS |
 | --- | --- | --- |
 | `custom` (default) | Preserve individual switch values | Preserve individual switch values |
-| `all` | All 20 preset-controlled optimization selections enabled | All 12 preset-controlled cross-platform selections enabled |
-| `windows_only` | Eight Windows-only selections enabled; all cross-platform selections stock/off | All selections stock/off |
+| `all` | All 24 preset-controlled optimization selections enabled | All 14 preset-controlled cross-platform selections enabled |
+| `windows_only` | Ten Windows-only selections enabled; all cross-platform selections stock/off | All selections stock/off |
 | `stock` | All selections stock/off | All selections stock/off |
 
 For the Windows-only comparison select `opt_profile=windows_only` on **both**
 machines, retaining identical Python version, workers, loops and workload.
-The eight Windows-only selections are `cov_winabs=on`, `realpath_variant=exact`,
+The ten Windows-only selections are `cov_winabs=on`, `realpath_variant=exact`,
 `proactor_wakeup=iocp`, `win_nt_finalpath=on`, `protobuf_upb=on`,
-`pytest_parallel_rmrf=on`, `win_fast_platform=on`, `win_lazy_mimetypes=on` (the existing x64
-runner still disables the ARM64 protobuf overlay). The twelve shared preset selections
-are `cov_variant` plus the eleven cross-platform on/off switches; their disabled
+`pytest_parallel_rmrf=on`, `win_fast_platform=on`, `win_lazy_mimetypes=on`,
+`win_timeout_watchdog=on`, `win_venv_symlink=on` (the existing x64
+runner still disables the ARM64 protobuf overlay). The fourteen shared preset selections
+are `cov_variant` plus the thirteen cross-platform on/off switches; their disabled
 values are `stock` and `off`, respectively.
 
 Non-`custom` presets override valid individual selections without changing their
@@ -72,6 +73,52 @@ coverage reporting or exit handlers; cleanup errors retain a failing status.
 No workload, coverage, timed phase or prep-version changes are required.
 Measure full FastAPI runs on each DUT; fixture parity does not establish a
 Windows, WSL or macOS wall-clock speedup.
+
+## Thread, collection and launcher controls
+
+`anyio_thread_cache=on` and `collect_stat_cache=on` default on for Windows,
+WSL2 and macOS. They are enabled by `all`, disabled by `stock`/`windows_only`,
+and independently selectable under `custom`.
+
+AnyIO 4.14.2 portal and asyncio worker jobs lease process-wide LIFO daemon
+threads with a 10-second idle timeout. Each lease uses a fresh `Context`,
+restores the thread name, drops job references, clears the thread's event-loop
+policy state and signals completion before reuse. AnyIO's cancellation, worker
+queues and worker-context management remain intact; forked children reset the
+cache. OS thread identities are intentionally reused, so do not interpret
+per-portal thread IDs as unique. Arbitrary user `threading.local` storage is
+not a context variable; applications relying on fresh-thread TLS should use
+`anyio_thread_cache=off`.
+
+Collection caches are bounded and active only during pytest collection, and
+cleared even when collection fails. Runtime tests creating `__init__.py` files
+see fresh filesystem state. Coverage skips disabled debug formatting, reuses
+static sysconfig paths and unchanged third-party matchers, but rechecks dynamic
+user paths and source packages. No missing-path negative cache was added to
+`cov_winabs`: a later-created file or `pyvenv.cfg` must still be visible.
+
+Native Windows additionally defaults `win_timeout_watchdog=on` and
+`win_venv_symlink=on`; `all`/`windows_only` enable them, `stock` disables them,
+and WSL forces them off. macOS retains signal timeouts and its normal launcher.
+The watchdog reuses one lazy daemon thread for thread-method timeouts; cancel
+waits for an already-running callback, and the original timeout handler still
+terminates hung tests. Signal-method behavior is unchanged.
+
+The venv transaction locks `Scripts\.python.exe.symlink.lock`, atomically
+backs up and hashes `Scripts\python.exe.launcher.bak`, then links `python.exe`
+to the non-reparse base executable from `pyvenv.cfg`. It validates the selected
+Python version, venv prefix and spawned PID before timing. The base DLL
+directory is added only to this runner's environment (needed on Python 3.12).
+The original launcher and environment are restored outside Build/Test/WPR,
+including failures; `off` also recovers a surviving backup. Symlink permission
+failure rolls back and fails explicitly; enable Developer Mode or use an
+appropriately authorized elevated DUT. Do not delete a surviving backup.
+Receipts attest requested symlink mode, active link and controller/worker
+checks. No shared Python installation or prep marker is replaced.
+
+These are source-attested per-loop overlays; CPU-only skips pytest optimizations
+but retains the launcher transaction. Compare full cold/repeated FastAPI runs
+with identical workers and coverage. No platform speedup is implied by unit tests.
 
 ## Windows stdlib startup and pytest allocator
 
@@ -169,7 +216,7 @@ The four Python selections remain available; default is 3.13.17. Separate
 `fast_api13_wsl[_<distro>][_py<version>]` markers and per-version venv receipts
 avoid invalidating native prep; `prep_version` stays 13.
 
-WSL accepts the twelve portable preset selections plus standalone mimalloc, with `opt_profile`
+WSL accepts the fourteen portable preset selections plus standalone mimalloc, with `opt_profile`
 resolved like macOS (`windows_only` becomes portable stock/off). Windows-only
 path, IOCP and protobuf overlays are disabled. `python_dll_clang=on` and
 `python_jit=on` are rejected. `cpu_only=on` and Windows-host PPM tuning still
@@ -209,8 +256,12 @@ workload paths are refused. `ExclusionProcess` also includes the selected venv's
 `Scripts\python.exe` and `Scripts\uv.exe`, plus its base `python.exe` discovered
 from `pyvenv.cfg`'s `home` when present. On a workload drive, that base must match
 `<drive>\hobl_workloads\fast_api\python-<selected-version>[-arm]\python.exe`.
-All executables must exist; no bare process names, wildcards, or `git.exe`
-entries are added. Global realtime protection stays enabled; no
+Defender also discovers the exact application path for `git.exe`. If it is under
+`<GitRoot>\cmd`, existing non-reparse companions in `clangarm64\bin`, `mingw64\bin`
+and `usr\bin` are included. A missing Git command is omitted. All executables
+must be regular files; a leftover venv Python link is allowed only with its
+regular launcher backup and an exact validated base target. No bare process
+names or wildcards are added. Global realtime protection stays enabled; no
 Tamper Protection, policy or service settings are changed.
 
 Use only on a trusted, dedicated benchmark DUT: these directories and files
@@ -651,7 +702,8 @@ Also set `cov_bulk_combine=off`, `pytest_no_double_gc=off`,
 `pytest_fast_ctrl_exit=off`, and `pytest_parallel_rmrf=off`, or use
 `opt_profile=stock` to resolve all optimization selections together.
 For individual controls also disable `win_fast_platform`, `win_lazy_mimetypes`
-and `python_mimalloc`.
+and `python_mimalloc`, plus `win_timeout_watchdog`, `win_venv_symlink`,
+`anyio_thread_cache` and `collect_stat_cache`.
 `realpath_variant=stock` loads verified original
 code rather than disabling the activation mechanism; use stock versus exact
 to isolate the code change from its receipt overhead.
