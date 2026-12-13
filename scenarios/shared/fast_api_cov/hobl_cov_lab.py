@@ -94,7 +94,7 @@ DSESSION_SHA256 = {
 }
 LOADSCOPE_SHA256 = {
     "stock": "1eb3b1031d74b120e0537593a7cfcedc9ca8142d41eda0eb22c3df6dc8dc0951",
-    "fast_loadgroup": "ce1e66b76953acb197d5e7995002d2013fb5e2c892f28facf69ffa8ce7482c83",
+    "fast_loadgroup": "2490988ce5c6e6d6ca8daf8360a931ad5bfebdeb2e4033c57e386c58cea1f16e",
 }
 FILES_SHA256 = {
     "stock": "ebe4741e0140c660b9ec355df59c3e715ef976a9bd17385ea4e61d212c058231",

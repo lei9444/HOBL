@@ -114,23 +114,10 @@ THE SOFTWARE.
          self._reschedule(node)
  
      def mark_test_pending(self, item: str) -> NoReturn:
-@@ -260,10 +278,7 @@ class LoadScopeScheduling:
-     ) -> None:
-         raise NotImplementedError()
- 
--    def _assign_work_unit(self, node: WorkerController) -> None:
--        """Assign a work unit to a node."""
--        assert self.workqueue
--
-+    def _pop_work_unit_indexes(self, node: WorkerController) -> list[int]:
-         # Grab a unit of work
-         scope, work_unit = self.workqueue.popitem(last=False)
- 
-@@ -271,14 +286,27 @@ class LoadScopeScheduling:
-         assigned_to_node = self.assigned_work.setdefault(node, {})
+@@ -272,12 +290,21 @@ class LoadScopeScheduling:
          assigned_to_node[scope] = work_unit
  
--        # Ask the node to execute the workload
+         # Ask the node to execute the workload
 -        worker_collection = self.registered_collections[node]
 +        index_map = self._node_index_maps.get(node)
 +        if index_map is None:
@@ -148,62 +135,19 @@ THE SOFTWARE.
              if not completed
          ]
 +        self._pending_counts[node] = self._pending_counts.get(node, 0) + len(nodeids_indexes)
-+        return nodeids_indexes
  
-+    def _assign_work_unit(self, node: WorkerController) -> None:
-+        """Assign a work unit to a node."""
-+        assert self.workqueue
-+        nodeids_indexes = self._pop_work_unit_indexes(node)
          node.send_runtest_some(nodeids_indexes)
  
-     def _split_scope(self, nodeid: str) -> str:
-@@ -327,13 +355,40 @@ class LoadScopeScheduling:
+@@ -329,7 +356,7 @@ class LoadScopeScheduling:
  
-         self.log("Number of units waiting for node:", len(self.workqueue))
- 
--        # Check that the node is almost depleted of work
--        # 2: Heuristic of minimum tests to enqueue more work
+         # Check that the node is almost depleted of work
+         # 2: Heuristic of minimum tests to enqueue more work
 -        if self._pending_of(self.assigned_work[node]) > 2:
-+        # Adaptive prefetch batching: buffer multiple units during bulk work,
-+        # falling back to stock 1-by-1 scheduling near the tail for core balance.
-+        num_nodes = max(1, len(self.assigned_work))
-+        pending = self._pending_counts.get(node, 0)
-+        if len(self.workqueue) > num_nodes * 4:
-+            low_water = 4
-+            target = min(8, max(2, len(self.workqueue) // (num_nodes * 2)))
-+            max_units: int | None = None
-+        else:
-+            low_water = 2
-+            target = 3
-+            max_units = 1
-+
-+        if pending > low_water:
++        if self._pending_counts.get(node, 0) > 2:
              return
  
--        # Pop one unit of work and assign it
--        self._assign_work_unit(node)
-+        batched_indexes: list[int] = []
-+        assigned_units = 0
-+        while self.workqueue:
-+            unit_indexes = self._pop_work_unit_indexes(node)
-+            if unit_indexes:
-+                batched_indexes.extend(unit_indexes)
-+                assigned_units += 1
-+            pending = self._pending_counts.get(node, 0)
-+            if max_units is not None:
-+                if assigned_units >= max_units:
-+                    break
-+            elif pending >= target:
-+                break
-+
-+        if batched_indexes:
-+            node.send_runtest_some(batched_indexes)
-+        elif not self.workqueue:
-+            node.shutdown()
- 
-     def schedule(self) -> None:
-         """Initiate distribution of the test collection.
-@@ -389,6 +444,8 @@ class LoadScopeScheduling:
+         # Pop one unit of work and assign it
+@@ -389,6 +416,8 @@ class LoadScopeScheduling:
  
              for _ in range(extra_nodes):
                  unused_node, assigned = self.assigned_work.popitem()

@@ -125,11 +125,9 @@ with identical workers and coverage. No platform speedup is implied by unit test
 `xdist_fast_loadgroup=on` defaults on for Windows, WSL2 and macOS (`all` enables
 it; `stock` and `windows_only` disable it). It patches `xdist/scheduler/loadscope.py`
 in the per-loop overlay with O(1) `nodeid -> index` maps, O(1) per-worker pending
-counts, and adaptive prefetch batching: during bulk work (`len(workqueue) > 4 * n`)
-it buffers up to `min(8, max(2, len(workqueue) // (2 * n)))` pending items per
-worker in a single `send_runtest_some` IPC call, while falling back to stock
-1-by-1 scheduling (`low_water = 2`) near the tail for core balance. `@xdist_group`
-atomicity, `extra_nodes` shutdown, and `remove_node()` crash recovery are preserved.
+counts, and clean uncompleted-scope requeue in `remove_node()`. It preserves exact
+stock 1-by-1 scheduling (`low_water = 2`), work-distribution order, `@xdist_group`
+atomicity, `extra_nodes` shutdown, and crash recovery.
 
 `win_direct_git=on` is native-Windows-only (default on, enabled by `all` and
 `windows_only`, disabled by `stock` and forced off under WSL; absent on macOS).

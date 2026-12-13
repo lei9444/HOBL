@@ -238,8 +238,13 @@ class _FakeWorker:
         self.shutdown_calls += 1
 
 
-@unittest.skipUnless(hasattr(__import__("xdist.scheduler.loadscope", fromlist=["LoadScopeScheduling"]).LoadScopeScheduling, "_pop_work_unit_indexes"),
-                     "Fast loadgroup overlay not enabled")
+def _has_fast_loadgroup():
+    import inspect
+    from xdist.scheduler.loadscope import LoadScopeScheduling
+    return "_node_index_maps" in inspect.getsource(LoadScopeScheduling.__init__)
+
+
+@unittest.skipUnless(_has_fast_loadgroup(), "Fast loadgroup overlay not enabled")
 class FastLoadGroupTests(unittest.TestCase):
     def make_scheduler(self, cls, num_nodes, reorder=True):
         tx = ["popen"] * num_nodes
@@ -259,10 +264,10 @@ class FastLoadGroupTests(unittest.TestCase):
         self.assertEqual(sched.has_pending, expected_has_pending)
         self.assertEqual(sched.tests_finished, expected_finished)
 
-    def test_adaptive_batching_tail_fallback_and_xdist_group_atomicity(self):
+    def test_exact_stock_1by1_parity_o1_hotpaths_and_xdist_group_atomicity(self):
         from xdist.scheduler.loadgroup import LoadGroupScheduling
-        # 400 standalone items + 3 multi-item @xdist_group units across 4 workers.
-        collection = [f"tests/test_mod.py::test_item_{i}" for i in range(400)]
+        # 200 standalone items + 3 multi-item @xdist_group units across 4 workers.
+        collection = [f"tests/test_mod.py::test_item_{i}" for i in range(200)]
         for group in ("db", "cache", "auth"):
             for i in range(5):
                 collection.append(f"tests/test_grp.py::test_{group}_{i}@{group}")
@@ -271,10 +276,27 @@ class FastLoadGroupTests(unittest.TestCase):
         for w in workers:
             sched.add_node(w)
             sched.add_node_collection(w, collection)
-        sched.schedule()
+
+        # Ensure O(1) paths never fall back to O(N) list.index() or O(scopes) _pending_of().
+        class _NoIndexList(list):
+            def index(self, *args, **kwargs):
+                raise AssertionError("O(N) worker_collection.index() was called")
+
+        for w in workers:
+            sched.registered_collections[w] = _NoIndexList(sched.registered_collections[w])
+
+        with patch.object(sched, "_pending_of", side_effect=AssertionError("O(scopes) _pending_of() was called")):
+            sched.schedule()
         self.assert_pending_parity(sched)
 
-        # Simulate executing all tests to completion.
+        # Initial distribution matches stock: each worker gets 1 unit + 1 unit from #277 reschedule.
+        # (First 3 units are the 5-item groups, so those 3 workers have pending=5 > 2 and keep 1 batch;
+        # the 4th worker got a 1-item unit so #277 adds a 2nd 1-item unit.)
+        self.assertEqual([len(w.batches) for w in workers], [1, 1, 1, 2])
+        self.assertEqual([len(w.batches[0]) for w in workers], [5, 5, 5, 1])
+        self.assertEqual(len(workers[3].batches[1]), 1)
+
+        # Simulate executing all tests to completion without ever touching _pending_of or list.index.
         queues = {w: [idx for batch in w.batches for idx in batch] for w in workers}
         executed = []
         group_owners = {}
@@ -289,7 +311,10 @@ class FastLoadGroupTests(unittest.TestCase):
                     gname = nodeid.split("@")[-1]
                     group_owners.setdefault(gname, set()).add(w.gateway.id)
                 before_batches = len(w.batches)
-                sched.mark_test_complete(w, idx)
+                with patch.object(sched, "_pending_of", side_effect=AssertionError("O(scopes) _pending_of() was called")):
+                    sched.mark_test_complete(w, idx)
+                    _ = sched.has_pending
+                    _ = sched.tests_finished
                 self.assert_pending_parity(sched)
                 for new_batch in w.batches[before_batches:]:
                     queues[w].extend(new_batch)
@@ -300,12 +325,10 @@ class FastLoadGroupTests(unittest.TestCase):
         for gname, owners in group_owners.items():
             self.assertEqual(len(owners), 1, f"Group {gname} split across {owners}")
 
-        # Adaptive batching dramatically reduced IPC calls vs 1-by-1 (403 calls).
-        total_batches = sum(len(w.batches) for w in workers)
-        self.assertLess(total_batches, 160, f"Expected batched IPCs, got {total_batches}")
-        # Near the tail, batches must be 1-by-1 (length 1 for standalone units).
-        tail_batches = [b for w in workers for b in w.batches[-2:]]
-        self.assertTrue(all(len(b) == 1 for b in tail_batches), f"Expected 1-by-1 tail batches, got {tail_batches}")
+        # Exact stock 1-by-1 work-unit dispatch: 203 units -> exactly 203 send_runtest_some calls.
+        all_batches = [b for w in workers for b in w.batches]
+        self.assertEqual(len(all_batches), 203)
+        self.assertEqual(sorted(len(b) for b in all_batches), [1] * 200 + [5] * 3)
         self.assertTrue(all(w.shutting_down for w in workers))
         self.assertFalse(sched.has_pending)
         self.assertTrue(sched.tests_finished)

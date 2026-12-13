@@ -104,10 +104,11 @@ cross-platform switches as Windows `fast_api`, each independently `on|off`:
 - `xdist_fast_loadgroup`
 
 `xdist_fast_loadgroup` optimizes `xdist/scheduler/loadscope.py` with O(1)
-`nodeid -> index` lookups, O(1) per-worker pending counts, and adaptive prefetch
-batching during bulk work (falling back to stock 1-by-1 scheduling near the tail
-for core balance) while keeping `@xdist_group` atomicity and crash recovery intact.
-`win_direct_git` is Windows-only and is not added to macOS.
+`nodeid -> index` lookups, O(1) per-worker pending counts, and clean
+uncompleted-scope requeue in `remove_node()`, while preserving exact stock
+1-by-1 scheduling (`low_water = 2`), work-distribution order, `@xdist_group`
+atomicity, and crash recovery. `win_direct_git` is Windows-only and is not
+added to macOS.
 
 `anyio_thread_cache` leases idle daemon OS threads to portal and asyncio-worker
 jobs with fresh context variables, original AnyIO cancellation/queue semantics,
