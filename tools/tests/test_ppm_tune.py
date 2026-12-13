@@ -51,7 +51,8 @@ class PpmTuneTests(unittest.TestCase):
     def test_defaults_and_late_cli_overrides_are_read_in_init(self):
         self.assertEqual(self.params.defaults["ppm_tune"],
                          {"cp_min_cores": "100", "epp": "0", "sched_policy": "2",
-                          "cp_min_cores1": "", "epp1": "", "boost_policy": "", "hetero_containment": ""})
+                          "cp_min_cores1": "", "epp1": "", "boost_policy": "", "hetero_containment": "",
+                          "min_state": "", "min_state1": "", "idle_disable": ""})
         self.assertNotIn("global", self.params.defaults)
         self.params.setOverrides(["ppm_tune:cp_min_cores=75", "ppm_tune:epp=23", "ppm_tune:sched_policy=5"])
         self.tool.initCallback(object())
@@ -74,19 +75,20 @@ class PpmTuneTests(unittest.TestCase):
             "ppm_tune:cp_min_cores=0", "ppm_tune:cp_min_cores1=100",
             "ppm_tune:epp=50", "ppm_tune:epp1=0",
             "ppm_tune:sched_policy=2", "ppm_tune:boost_policy=100", "ppm_tune:hetero_containment=0",
+            "ppm_tune:min_state=5", "ppm_tune:min_state1=100", "ppm_tune:idle_disable=1",
         ])
         tool = self.make_tool()
         tool.initCallback(object())
         tool.testBeginCallback()
         apply_cmd = tool._call.call_args.args[0][1]
         self.assertIn(
-            "-CpMinCores 0 -Epp 50 -SchedPolicy 2 -Verify 1 -CpMinCores1 100 -Epp1 0 -BoostPolicy 100 -HeteroContainment 0",
+            "-CpMinCores 0 -Epp 50 -SchedPolicy 2 -Verify 1 -CpMinCores1 100 -Epp1 0 -BoostPolicy 100 -HeteroContainment 0 -MinState 5 -MinState1 100 -IdleDisable 1",
             apply_cmd,
         )
         tool.testEndCallback()
         restore_cmd = tool._call.call_args.args[0][1]
         self.assertIn("-Action Restore", restore_cmd)
-        for flag in ("-CpMinCores1", "-Epp1", "-BoostPolicy", "-HeteroContainment"):
+        for flag in ("-CpMinCores1", "-Epp1", "-BoostPolicy", "-HeteroContainment", "-MinState", "-MinState1", "-IdleDisable"):
             self.assertNotIn(flag, restore_cmd)
 
     def test_validation_precedes_upload_or_remote_mutations(self):
@@ -104,7 +106,8 @@ class PpmTuneTests(unittest.TestCase):
                     tool._upload.assert_not_called()
                     tool._call.assert_not_called()
             self.params.setOverrides([f"ppm_tune:{name}=0"])
-        for name, maximum in (("cp_min_cores1", 100), ("epp1", 100), ("boost_policy", 100), ("hetero_containment", 1)):
+        for name, maximum in (("cp_min_cores1", 100), ("epp1", 100), ("boost_policy", 100), ("hetero_containment", 1),
+                              ("min_state", 100), ("min_state1", 100), ("idle_disable", 1)):
             for value in ("", "0", str(maximum)):
                 self.params.setOverrides([f"ppm_tune:{name}={value}"])
                 tool = self.make_tool()
