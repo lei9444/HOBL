@@ -432,24 +432,185 @@ def verify_pgu_header(vs_root, dll_path, cwd):
     return True
 
 
-def copy_temp_runtime(runtime_dir, src_root, dest_dir):
+def verify_pgi_instrumented(vs_root, inst_dir, inst_dll, cwd):
+    inst_dir = Path(inst_dir)
+    inst_dll = Path(inst_dll)
+    pgd_path = inst_dir / "python313.pgd"
+    if not pgd_path.is_file():
+        entries = sorted(p.name for p in inst_dir.iterdir()) if inst_dir.is_dir() else []
+        raise FileNotFoundError(
+            f"PGInstrument did not produce {pgd_path}; inst_dir contains: {entries}"
+        )
+    imports_out = _run_in_vs_env(
+        vs_root,
+        [f'dumpbin /imports "{inst_dll}"'],
+        cwd=cwd, timeout=120, label="dumpbin /imports (PGInstrument)",
+    )
+    headers_out = _run_in_vs_env(
+        vs_root,
+        [f'dumpbin /headers "{inst_dll}"'],
+        cwd=cwd, timeout=120, label="dumpbin /headers (PGInstrument)",
+    )
+    pgort_import = bool(re.search(r"pgort140", imports_out, re.IGNORECASE))
+    pgi_header = bool(re.search(r"\bPGI\b", headers_out) or re.search(r"\bcoffgrp\b", headers_out, re.IGNORECASE))
+    pgd_size = pgd_path.stat().st_size
+    print(
+        f"py313_dll_lab: verified PGInstrument output (pgd_size={pgd_size}, "
+        f"pgort_import={pgort_import}, pgi_header={pgi_header})",
+        flush=True,
+    )
+    if not (pgort_import or pgi_header):
+        raise RuntimeError(
+            f"Instrumented python313.dll lacks PGO instrumentation (pgort_import={pgort_import}, "
+            f"pgi_header={pgi_header}): {inst_dll}"
+        )
+    return {
+        "pgd_size": pgd_size,
+        "pgort_import": pgort_import,
+        "pgi_header": pgi_header,
+        "imports_out": imports_out,
+        "headers_out": headers_out,
+    }
+
+
+def _ignore_runtime_entries(directory, names):
+    ignored = set()
+    for name in names:
+        lower = name.lower()
+        if lower.endswith(".stock.bak") or lower.endswith(".swap.lock") or name == "__pycache__":
+            ignored.add(name)
+    return ignored
+
+
+def stage_runtime_into_dir(runtime_dir, src_root, dest_dir):
+    """Copy runtime files into inst_dir without overwriting PGInstrument outputs, and install full Lib/test."""
+    runtime_dir = Path(runtime_dir)
+    src_root = Path(src_root)
+    dest_dir = Path(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    preserve_names = {"python313.dll", "python313.pgd"}
+    preserve_suffixes = {".pdb", ".lib", ".exp", ".pgc", ".iobj", ".ipdb"}
+
+    for entry in runtime_dir.iterdir():
+        lower = entry.name.lower()
+        if lower.endswith(".stock.bak") or lower.endswith(".swap.lock") or entry.name == "__pycache__":
+            continue
+        target = dest_dir / entry.name
+        if entry.is_dir():
+            if lower == "lib":
+                def ignore_lib_test(directory, names):
+                    ignored = _ignore_runtime_entries(directory, names)
+                    if Path(directory).resolve() == entry.resolve() and "test" in names:
+                        ignored.add("test")
+                    return ignored
+                shutil.copytree(entry, target, ignore=ignore_lib_test, dirs_exist_ok=True)
+            else:
+                shutil.copytree(entry, target, ignore=_ignore_runtime_entries, dirs_exist_ok=True)
+        elif entry.is_file():
+            if lower in preserve_names or entry.suffix.lower() in preserve_suffixes or target.exists():
+                continue
+            shutil.copy2(entry, target)
+
+    src_test = src_root / "Lib" / "test"
+    if not src_test.is_dir():
+        raise FileNotFoundError(f"CPython source missing Lib/test: {src_test}")
+    lib_test = dest_dir / "Lib" / "test"
+    if lib_test.exists():
+        shutil.rmtree(lib_test)
+    lib_test.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(src_test, lib_test)
+    return dest_dir
+
+
+def copy_temp_runtime(runtime_dir, src_root, dest_dir, include_test=False):
     runtime_dir = Path(runtime_dir)
     dest_dir = Path(dest_dir)
-    def ignore_runtime(directory, names):
-        ignored = set()
-        for name in names:
-            lower = name.lower()
-            if lower.endswith(".stock.bak") or lower.endswith(".swap.lock") or name == "__pycache__":
-                ignored.add(name)
-        return ignored
-    shutil.copytree(runtime_dir, dest_dir, ignore=ignore_runtime)
-    lib_test = dest_dir / "Lib" / "test"
-    if not lib_test.is_dir():
+    shutil.copytree(runtime_dir, dest_dir, ignore=_ignore_runtime_entries)
+    if include_test:
         src_test = Path(src_root) / "Lib" / "test"
         if not src_test.is_dir():
             raise FileNotFoundError(f"CPython source missing Lib/test: {src_test}")
+        lib_test = dest_dir / "Lib" / "test"
+        if lib_test.exists():
+            shutil.rmtree(lib_test)
         shutil.copytree(src_test, lib_test)
     return dest_dir
+
+
+def _find_pgc_files(build_root, inst_dir):
+    found = {}
+    for search_root, pattern in ((Path(inst_dir), "*.pgc"), (Path(build_root), "**/*.pgc")):
+        if not search_root.is_dir():
+            continue
+        for pgc in search_root.glob(pattern):
+            if pgc.is_file():
+                found[str(pgc.resolve()).lower()] = pgc
+    return sorted(found.values(), key=lambda p: str(p))
+
+
+def _format_pgo_diagnostics(inst_dir, build_root, attempts, imports_out="", headers_out=""):
+    inst_dir = Path(inst_dir)
+    lines = [f"inst_dir={inst_dir}"]
+    for label, rc, out, err in attempts:
+        lines.append(f"[{label}] rc={rc}")
+        if out.strip():
+            lines.append(f"  stdout: {out.strip()[-1500:]}")
+        if err.strip():
+            lines.append(f"  stderr: {err.strip()[-1500:]}")
+    if inst_dir.is_dir():
+        files = sorted(
+            f"{p.name} ({p.stat().st_size}B)" if p.is_file() else f"{p.name}/"
+            for p in inst_dir.iterdir()
+        )
+        lines.append(f"inst_dir files: {', '.join(files[:80])}")
+    if imports_out:
+        imp_lines = [l.strip() for l in imports_out.splitlines() if re.search(r"pgort|python313", l, re.IGNORECASE)]
+        lines.append(f"dumpbin /imports (pgort): {imp_lines[:12]}")
+    if headers_out:
+        hdr_lines = [
+            l.strip() for l in headers_out.splitlines()
+            if re.search(r"\bPGI\b|\bPGU\b|\bPOGO\b|coffgrp|Debug Directories", l, re.IGNORECASE)
+        ]
+        lines.append(f"dumpbin /headers (debug): {hdr_lines[:12]}")
+    build_pgcs = [str(p) for p in _find_pgc_files(build_root, inst_dir)]
+    temp_dir = Path(tempfile.gettempdir())
+    temp_pgcs = [str(p) for p in temp_dir.glob("*.pgc") if p.is_file()] if temp_dir.is_dir() else []
+    lines.append(f"build_root *.pgc: {build_pgcs}")
+    lines.append(f"TEMP *.pgc: {temp_pgcs[:20]}")
+    return "\n".join(lines)
+
+
+def run_pgo_precheck(inst_dir, build_root, imports_out="", headers_out=""):
+    inst_dir = Path(inst_dir)
+    python_exe = inst_dir / "python.exe"
+    base_env = {k: v for k, v in os.environ.items() if k.upper() != "VCPROFILE_PATH"}
+    base_env["PYTHONUTF8"] = "1"
+    base_env["PYTHONDONTWRITEBYTECODE"] = "1"
+    cmd = [str(python_exe), "-I", "-c", "import sys; print('PGO_PRECHECK', sys.executable, sys.version)"]
+
+    attempt_specs = (
+        ("with VCPROFILE_PATH", {**base_env, "VCPROFILE_PATH": str(inst_dir)}),
+        ("without VCPROFILE_PATH", dict(base_env)),
+    )
+    attempts = []
+    for label, env in attempt_specs:
+        res = subprocess.run(
+            cmd, cwd=str(inst_dir), env=env,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=60,
+        )
+        attempts.append((label, res.returncode, res.stdout, res.stderr))
+        pgcs = _find_pgc_files(build_root, inst_dir)
+        if res.returncode == 0 and pgcs:
+            print(
+                f"py313_dll_lab: PGO precheck succeeded ({label}, pgc_count={len(pgcs)}): "
+                f"{res.stdout.strip().splitlines()[-1] if res.stdout.strip() else ''}",
+                flush=True,
+            )
+            for pgc in pgcs:
+                pgc.unlink(missing_ok=True)
+            return env
+    diag = _format_pgo_diagnostics(inst_dir, build_root, attempts, imports_out=imports_out, headers_out=headers_out)
+    raise RuntimeError(f"PGO precheck produced zero *.pgc files.\n{diag}")
 
 
 def smoke_test_dll(temp_runtime, dll_path):
@@ -519,34 +680,52 @@ def build_pgo_dll(variant, cache_root, runtime_dir, vs_root, toolset, src_tarbal
         inst_dll = inst_dir / "python313.dll"
         if not inst_dll.is_file():
             raise FileNotFoundError(f"PGInstrument did not produce {inst_dll}")
+        pgi_info = verify_pgi_instrumented(vs_root, inst_dir, inst_dll, cwd=build_root)
 
-        print("py313_dll_lab: [3/4] profiling instrumented python313.dll with python -I -m test --pgo", flush=True)
-        temp_rt = copy_temp_runtime(runtime_dir, src_root, build_root / "temp_runtime")
-        shutil.copy2(inst_dll, temp_rt / "python313.dll")
+        print("py313_dll_lab: [3/4] staging PGO runtime directly into instrumented dir and profiling", flush=True)
+        stage_runtime_into_dir(runtime_dir, src_root, inst_dir)
         pgort = find_pgort140(vs_root, toolset)
-        shutil.copy2(pgort, temp_rt / "pgort140.dll")
-        print(f"py313_dll_lab: staged {pgort} into temporary PGO runtime", flush=True)
+        shutil.copy2(pgort, inst_dir / "pgort140.dll")
+        print(f"py313_dll_lab: staged {pgort} into {inst_dir}", flush=True)
 
-        pgo_env = {
-            "PYTHONUTF8": "1",
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "VCPROFILE_PATH": str(inst_dir),
-        }
-        _run_in_vs_env(
-            vs_root,
-            [f'"{temp_rt / "python.exe"}" -I -m test --pgo'],
-            cwd=temp_rt, env_extra=pgo_env, timeout=1200, label="python -I -m test --pgo",
+        pgo_env = run_pgo_precheck(
+            inst_dir, build_root,
+            imports_out=pgi_info["imports_out"],
+            headers_out=pgi_info["headers_out"],
         )
 
-        # Ensure any .pgc files written beside the DLL or cwd are copied into inst_dir for CopyPGCFiles.
-        for search_dir in (temp_rt, build_root):
-            for pgc in search_dir.glob("*.pgc"):
-                target_pgc = inst_dir / pgc.name
-                if not target_pgc.exists():
-                    shutil.copy2(pgc, target_pgc)
+        pgo_res = subprocess.run(
+            [str(inst_dir / "python.exe"), "-I", "-m", "test", "--pgo"],
+            cwd=str(inst_dir), env=pgo_env,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=1200,
+        )
+        out_lines = [l.strip() for l in pgo_res.stdout.splitlines() if l.strip()]
+        err_lines = [l.strip() for l in pgo_res.stderr.splitlines() if l.strip()]
+        tail_lines = (out_lines + err_lines)[-3:]
+        print(
+            f"py313_dll_lab: test --pgo finished (rc={pgo_res.returncode}); tail: {' | '.join(tail_lines)}",
+            flush=True,
+        )
+        if pgo_res.returncode != 0:
+            raise RuntimeError(
+                f"python -I -m test --pgo failed (rc={pgo_res.returncode}):\n"
+                f"{(pgo_res.stdout + '\n' + pgo_res.stderr)[-4000:]}"
+            )
+
+        # Collect any *.pgc generated under build_root into inst_dir for CopyPGCFiles.
+        for pgc in _find_pgc_files(build_root, inst_dir):
+            target_pgc = inst_dir / pgc.name
+            if pgc.resolve() != target_pgc.resolve() and not target_pgc.exists():
+                shutil.copy2(pgc, target_pgc)
         pgc_files = sorted(inst_dir.glob("*.pgc"))
         if not pgc_files:
-            raise RuntimeError(f"PGO profiling produced zero *.pgc files in {inst_dir}")
+            diag = _format_pgo_diagnostics(
+                inst_dir, build_root,
+                [("test --pgo", pgo_res.returncode, pgo_res.stdout, pgo_res.stderr)],
+                imports_out=pgi_info["imports_out"],
+                headers_out=pgi_info["headers_out"],
+            )
+            raise RuntimeError(f"PGO profiling produced zero *.pgc files in {inst_dir}.\n{diag}")
         print(f"py313_dll_lab: collected {len(pgc_files)} PGO profile file(s) in {inst_dir}", flush=True)
 
         print(f"py313_dll_lab: [4/4] building pythoncore PGUpdate (variant={variant}, toolset={toolset})", flush=True)
@@ -561,7 +740,8 @@ def build_pgo_dll(variant, cache_root, runtime_dir, vs_root, toolset, src_tarbal
             raise FileNotFoundError(f"PGUpdate did not produce {final_dll}")
 
         pgu_ok = verify_pgu_header(vs_root, final_dll, cwd=build_root)
-        # Remove pgort140.dll from temp_rt before smoke test so we prove the final PGUpdate DLL has no PGO runtime dep.
+        # Smoke test in a clean separate runtime (without pgort140.dll) to prove no PGO runtime dep.
+        temp_rt = copy_temp_runtime(runtime_dir, src_root, build_root / "temp_runtime", include_test=False)
         (temp_rt / "pgort140.dll").unlink(missing_ok=True)
         smoke_out = smoke_test_dll(temp_rt, final_dll)
         print(f"py313_dll_lab: PGUpdate DLL verified (PGU={pgu_ok}; {smoke_out})", flush=True)

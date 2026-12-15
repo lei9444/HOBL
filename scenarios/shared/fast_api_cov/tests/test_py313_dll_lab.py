@@ -154,6 +154,96 @@ class Py313DllLabTests(unittest.TestCase):
                 with self.subTest(field=field):
                     self.assertIsNone(dll_lab.cached_metadata(entry, expected))
 
+    def test_verify_pgi_instrumented_and_stage_runtime_into_inst_dir(self):
+        with tempfile.TemporaryDirectory(prefix="pgi-stage-") as temp:
+            root = Path(temp)
+            inst_dir = root / "instrumented"
+            inst_dir.mkdir()
+            inst_dll = inst_dir / "python313.dll"
+            inst_dll.write_bytes(b"INSTRUMENTED_DLL")
+            (inst_dir / "python313.pdb").write_bytes(b"INST_PDB")
+
+            with self.assertRaisesRegex(FileNotFoundError, "python313.pgd"):
+                dll_lab.verify_pgi_instrumented(Path("vs"), inst_dir, inst_dll, root)
+
+            (inst_dir / "python313.pgd").write_bytes(b"PGD_DATA")
+            with patch.object(dll_lab, "_run_in_vs_env", side_effect=["pgort140.dll\n", "coffgrp (PGI)\n"]):
+                info = dll_lab.verify_pgi_instrumented(Path("vs"), inst_dir, inst_dll, root)
+            self.assertTrue(info["pgort_import"])
+            self.assertTrue(info["pgi_header"])
+            self.assertEqual(info["pgd_size"], 8)
+
+            with patch.object(dll_lab, "_run_in_vs_env", side_effect=["kernel32.dll\n", "no pgo info\n"]):
+                with self.assertRaisesRegex(RuntimeError, "lacks PGO instrumentation"):
+                    dll_lab.verify_pgi_instrumented(Path("vs"), inst_dir, inst_dll, root)
+
+            # stage_runtime_into_dir preserves PGInstrument outputs and replaces partial Lib/test with full src Lib/test.
+            runtime_dir = root / "runtime"
+            (runtime_dir / "Lib" / "test").mkdir(parents=True)
+            (runtime_dir / "Lib" / "test" / "partial.txt").write_text("stale", encoding="utf-8")
+            (runtime_dir / "Lib" / "os.py").write_text("# os", encoding="utf-8")
+            (runtime_dir / "DLLs").mkdir()
+            (runtime_dir / "DLLs" / "_ssl.pyd").write_bytes(b"ssl")
+            (runtime_dir / "python.exe").write_bytes(b"pyexe")
+            (runtime_dir / "python313.dll").write_bytes(b"STOCK_DLL")
+            (runtime_dir / "python313.dll.stock.bak").write_bytes(b"BAK")
+            src_root = root / "src"
+            (src_root / "Lib" / "test").mkdir(parents=True)
+            (src_root / "Lib" / "test" / "__main__.py").write_text("# full test suite", encoding="utf-8")
+
+            dll_lab.stage_runtime_into_dir(runtime_dir, src_root, inst_dir)
+            self.assertEqual((inst_dir / "python313.dll").read_bytes(), b"INSTRUMENTED_DLL")
+            self.assertEqual((inst_dir / "python313.pgd").read_bytes(), b"PGD_DATA")
+            self.assertEqual((inst_dir / "python313.pdb").read_bytes(), b"INST_PDB")
+            self.assertEqual((inst_dir / "python.exe").read_bytes(), b"pyexe")
+            self.assertTrue((inst_dir / "DLLs" / "_ssl.pyd").is_file())
+            self.assertTrue((inst_dir / "Lib" / "os.py").is_file())
+            self.assertTrue((inst_dir / "Lib" / "test" / "__main__.py").is_file())
+            self.assertFalse((inst_dir / "Lib" / "test" / "partial.txt").exists())
+            self.assertFalse((inst_dir / "python313.dll.stock.bak").exists())
+
+    def test_run_pgo_precheck_fallback_without_vcprofile_path_and_diagnostics(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory(prefix="pgo-precheck-") as temp:
+            root = Path(temp)
+            inst_dir = root / "instrumented"
+            inst_dir.mkdir()
+            (inst_dir / "python.exe").write_bytes(b"exe")
+            (inst_dir / "python313.pgd").write_bytes(b"pgd")
+
+            # Attempt 1 produces no .pgc, attempt 2 (without VCPROFILE_PATH) writes python313!1.pgc.
+            seen_envs = []
+            def fake_run_fallback(cmd, cwd, env, **kwargs):
+                seen_envs.append(dict(env))
+                if "VCPROFILE_PATH" not in env:
+                    (inst_dir / "python313!1.pgc").write_bytes(b"pgc")
+                return SimpleNamespace(returncode=0, stdout="PGO_PRECHECK ok\n", stderr="")
+
+            with patch.object(dll_lab.subprocess, "run", side_effect=fake_run_fallback):
+                working_env = dll_lab.run_pgo_precheck(inst_dir, root)
+            self.assertEqual(len(seen_envs), 2)
+            self.assertIn("VCPROFILE_PATH", seen_envs[0])
+            self.assertNotIn("VCPROFILE_PATH", working_env)
+            self.assertEqual(list(inst_dir.glob("*.pgc")), [])
+
+            # Both attempts produce 0 .pgc -> fails immediately with full diagnostics.
+            def fake_run_empty(cmd, cwd, env, **kwargs):
+                return SimpleNamespace(returncode=0, stdout="PGO_PRECHECK empty\n", stderr="warn")
+
+            with patch.object(dll_lab.subprocess, "run", side_effect=fake_run_empty):
+                with self.assertRaises(RuntimeError) as ctx:
+                    dll_lab.run_pgo_precheck(
+                        inst_dir, root,
+                        imports_out="    pgort140.dll\n",
+                        headers_out="    50474900 (PGI)\n",
+                    )
+            msg = str(ctx.exception)
+            self.assertIn("with VCPROFILE_PATH", msg)
+            self.assertIn("without VCPROFILE_PATH", msg)
+            self.assertIn("python313.pgd", msg)
+            self.assertIn("pgort140.dll", msg)
+            self.assertIn("PGI", msg)
+
 
 if __name__ == "__main__":
     unittest.main()
