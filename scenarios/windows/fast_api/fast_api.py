@@ -64,7 +64,7 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'xdist_file_dispatch', 'on', desc="Use controller file-unit discovery with on-demand worker collection and time-adaptive sub-file splitting.", valOptions=['off', 'on'])
     Params.setDefault(module, 'win_direct_git', 'on', desc="Bypass Windows Git cmd wrapper during pytest by inserting native Git bin immediately before Git\\cmd on process PATH.", valOptions=['off', 'on'])
     Params.setDefault(module, 'argon2_neon', 'off', desc="Build and stage native Windows ARM64 NEON Argon2 CFFI binding from approved feed; independent of opt_profile.", valOptions=['off', 'on'])
-    Params.setDefault(module, 'python_dll_build', 'off', desc="Build/cache MSVC PGO or LTCG python313.dll (stock_pgo, hybrid_pgo, stock_ltcg or hybrid_ltcg) and temporarily swap into the private workload runtime (Windows ARM64 Python 3.13.17 + workload_drive only); independent of opt_profile.", valOptions=['off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg'])
+    Params.setDefault(module, 'python_dll_build', 'off', desc="Build/cache MSVC PGO/LTCG or Clang-CL 23 PGO+LTO python313.dll (stock_pgo, hybrid_pgo, stock_ltcg, hybrid_ltcg, clang_pgo or clang_hybrid_pgo) and temporarily swap into the private workload runtime (Windows ARM64 Python 3.13.17 + workload_drive only); independent of opt_profile.", valOptions=['off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg', 'clang_pgo', 'clang_hybrid_pgo'])
     Params.setDefault(module, 'python_dll_clang', 'off', desc="Temporarily use the DUT-staged python313_clang23_full_lto_lse_pgo.dll or python314_clang23_tailcall_full_lto_lse_pgo.dll in the matching private workload runtime (Windows ARM64 3.13.17/3.14.10).", valOptions=['off', 'on'])
     Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
     Params.setDefault(module, 'ppm_tune', 'on', desc="Temporarily tune Windows AC PPM and restore original scheme/overlay values; defer to the global ppm_tune tool when enabled.", valOptions=['off', 'on'])
@@ -158,8 +158,8 @@ class FastApi(core.app_scenario.Scenario):
         if self.argon2_neon not in ('off', 'on'):
             raise ValueError(f"{self.module}:argon2_neon must be 'off' or 'on'.")
         self.python_dll_build = Params.get(self.module, 'python_dll_build')
-        if self.python_dll_build not in ('off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg'):
-            raise ValueError(f"{self.module}:python_dll_build must be 'off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg' or 'hybrid_ltcg'.")
+        if self.python_dll_build not in ('off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg', 'clang_pgo', 'clang_hybrid_pgo'):
+            raise ValueError(f"{self.module}:python_dll_build must be 'off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg', 'clang_pgo' or 'clang_hybrid_pgo'.")
         self.python_dll_clang = Params.get(self.module, 'python_dll_clang')
         if self.python_dll_clang not in ('off', 'on'):
             raise ValueError(f"{self.module}:python_dll_clang must be 'off' or 'on'.")

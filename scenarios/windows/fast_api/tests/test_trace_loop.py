@@ -858,7 +858,7 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
             'F: \\\\?\\Volume{%s}\\' % volume if 'fast_api_dev_drive.ps1' in command[1] else self.rpc(command, **kw))
         self.assertEqual(self.values['fast_api', 'python_dll_build'], 'off')
         for profile in ('custom', 'all', 'windows_only', 'stock'):
-            for selection in ('off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg'):
+            for selection in ('off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg', 'clang_pgo', 'clang_hybrid_pgo'):
                 with self.subTest(profile=profile, selection=selection):
                     self.values.update({('fast_api', 'opt_profile'): profile, ('fast_api', 'python_dll_build'): selection,
                                         ('fast_api', 'python_version'): '3.13.17',

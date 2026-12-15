@@ -1,8 +1,9 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-"""Source-only Windows ARM64 MSVC PGO/LTCG builder and cache for CPython 3.13.17 python313.dll."""
+"""Source-only Windows ARM64 MSVC PGO/LTCG and Clang-CL PGO+LTO builder/cache for CPython 3.13.17 python313.dll."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import contextlib
 import hashlib
 import json
@@ -18,6 +19,7 @@ import tempfile
 import time
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 
 
 ROOT = Path(__file__).resolve().parent
@@ -27,13 +29,24 @@ PYTHON_SRC_SHA256 = "6020bd10aff3bf4821be16f088ebb1591beb7b811dcd8fab1da8f7c22a7
 PATCH_FILENAME = "cpython-313-win-hybrid-mimalloc-raw.patch"
 PATCH_SHA256 = "3d5cd8dfd7c7ed39ad30d5a1a208a842576ae91cd38ff8c1f519310daced2858"
 ZLIB_DIR_NAME = "zlib-1.3.1"
+LLVM_VERSION = "23.1.7"
+LLVM_TOOLSET = "clang23"
+LLVM_MSI_URL = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/LLVM-23.1.7-woa64.msi"
+LLVM_MSI_SHA256 = "27bc304f1e9244c48c057f97170a7414e6b620bd5d7b9cdcfb137836d554f325"
+LLVM_ALLOWED_REDIRECT_HOSTS = frozenset({
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+})
 PGO_VARIANTS = ("stock_pgo", "hybrid_pgo")
 LTCG_VARIANTS = ("stock_ltcg", "hybrid_ltcg")
-HYBRID_VARIANTS = ("hybrid_pgo", "hybrid_ltcg")
-VALID_VARIANTS = PGO_VARIANTS + LTCG_VARIANTS
+CLANG_PGO_VARIANTS = ("clang_pgo", "clang_hybrid_pgo")
+HYBRID_VARIANTS = ("hybrid_pgo", "hybrid_ltcg", "clang_hybrid_pgo")
+VALID_VARIANTS = PGO_VARIANTS + LTCG_VARIANTS + CLANG_PGO_VARIANTS
 VSWHERE = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
 _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _TOOLSET_RE = re.compile(r"^v14(\d+)$", re.IGNORECASE)
+_MSBUILD_NS = {"ms": "http://schemas.microsoft.com/developer/msbuild/2003"}
 
 
 def digest(path):
@@ -194,6 +207,14 @@ def cached_metadata(directory, expected):
             return None
         if not isinstance(metadata.get("pgc_count"), int) or metadata["pgc_count"] < 1:
             return None
+    elif expected["variant"] in CLANG_PGO_VARIANTS:
+        if (metadata.get("pgo") is not True or metadata.get("lto") is not True
+                or metadata.get("computed_gotos") is not True or metadata.get("lse") is not True):
+            return None
+        if metadata.get("llvm_version") != LLVM_VERSION:
+            return None
+        if not isinstance(metadata.get("profraw_count"), int) or metadata["profraw_count"] < 1:
+            return None
     else:
         if metadata.get("pgo") is not False or metadata.get("ltcg") is not True or not metadata.get("ltcg_header"):
             return None
@@ -233,6 +254,136 @@ def validate_src_url(url):
     if parsed.username or parsed.password:
         raise ValueError(f"Credentials not allowed in CPython source URL: {url}")
     return url
+
+
+def validate_llvm_url(url, allow_redirect_hosts=False):
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or parsed.port is not None:
+        raise ValueError(f"Unexpected LLVM release URL (must be https without custom port): {url}")
+    if parsed.username or parsed.password:
+        raise ValueError(f"Credentials not allowed in LLVM release URL: {url}")
+    host = (parsed.hostname or "").lower()
+    if not allow_redirect_hosts:
+        if host != "github.com" or not parsed.path.startswith("/llvm/llvm-project/releases/download/"):
+            raise ValueError(
+                f"Unexpected LLVM release URL (must be https://github.com/llvm/llvm-project/releases/download/...): {url}"
+            )
+    elif host not in LLVM_ALLOWED_REDIRECT_HOSTS:
+        raise ValueError(f"Unapproved LLVM download redirect host {host!r}: {url}")
+    return url
+
+
+class _ApprovedLlvmRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        validate_llvm_url(resolved, allow_redirect_hosts=True)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+def _verify_llvm_dir(llvm_dir):
+    llvm_dir = Path(llvm_dir)
+    meta_path = llvm_dir / "metadata.json"
+    if not meta_path.is_file():
+        return None
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(meta, dict):
+        return None
+    if meta.get("llvm_version") != LLVM_VERSION or meta.get("msi_sha256") != LLVM_MSI_SHA256:
+        return None
+    clang_cl = llvm_dir / "bin" / "clang-cl.exe"
+    lld_link = llvm_dir / "bin" / "lld-link.exe"
+    llvm_profdata = llvm_dir / "bin" / "llvm-profdata.exe"
+    if not (clang_cl.is_file() and lld_link.is_file() and llvm_profdata.is_file()):
+        return None
+    prof_libs = sorted(llvm_dir.glob("lib/clang/*/lib/windows/clang_rt.profile-aarch64.lib"))
+    clang_incs = sorted(p for p in llvm_dir.glob("lib/clang/*/include") if p.is_dir())
+    if not prof_libs or not clang_incs:
+        return None
+    return {
+        "root": llvm_dir,
+        "clang_cl": clang_cl,
+        "lld_link": lld_link,
+        "llvm_profdata": llvm_profdata,
+        "profile_lib": prof_libs[-1],
+        "clang_include": clang_incs[-1],
+    }
+
+
+def ensure_llvm_toolchain(cache_root, url=LLVM_MSI_URL):
+    validate_llvm_url(url, allow_redirect_hosts=False)
+    cache_root = Path(cache_root)
+    llvm_dir = cache_root / f"llvm-{LLVM_VERSION}"
+    verified = _verify_llvm_dir(llvm_dir)
+    if verified is not None:
+        print(f"py313_dll_lab: verified cached LLVM {LLVM_VERSION} toolchain at {llvm_dir}", flush=True)
+        return verified
+
+    if llvm_dir.exists():
+        print(f"py313_dll_lab: removing incomplete LLVM cache at {llvm_dir}", flush=True)
+        shutil.rmtree(llvm_dir)
+
+    msi_path = cache_root / f".LLVM-{LLVM_VERSION}-woa64.{os.getpid()}.msi"
+    extract_dir = Path(tempfile.mkdtemp(prefix=f".llvm-ext-{LLVM_VERSION}-", dir=str(cache_root)))
+    staging_dir = Path(tempfile.mkdtemp(prefix=f".llvm-stage-{LLVM_VERSION}-", dir=str(cache_root)))
+    try:
+        print(f"py313_dll_lab: downloading LLVM {LLVM_VERSION} ARM64 MSI from {url}", flush=True)
+        opener = urllib.request.build_opener(_ApprovedLlvmRedirectHandler())
+        request = urllib.request.Request(url, headers={"User-Agent": "HOBL-py313-dll-lab"})
+        with opener.open(request, timeout=300) as response, msi_path.open("wb") as output:
+            shutil.copyfileobj(response, output, length=1024 * 1024)
+        actual = digest(msi_path)
+        if actual != LLVM_MSI_SHA256:
+            raise ValueError(
+                f"Downloaded LLVM-{LLVM_VERSION}-woa64.msi SHA-256 mismatch: {actual} != {LLVM_MSI_SHA256}"
+            )
+        print(f"py313_dll_lab: verified LLVM MSI SHA-256 ({actual}); extracting non-admin via msiexec /a", flush=True)
+        res = subprocess.run(
+            ["msiexec.exe", "/a", str(msi_path), "/qn", f"TARGETDIR={extract_dir}"],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=600,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(
+                f"msiexec /a failed for LLVM {LLVM_VERSION} (rc={res.returncode}): "
+                f"{(res.stdout + res.stderr).strip()[:2000]}"
+            )
+        # Immediately remove the ~550 MB MSI installer once extracted.
+        msi_path.unlink(missing_ok=True)
+
+        clang_hits = list(extract_dir.rglob("bin/clang-cl.exe"))
+        if not clang_hits:
+            raise FileNotFoundError(f"Extracted LLVM {LLVM_VERSION} MSI missing bin/clang-cl.exe under {extract_dir}")
+        extracted_root = clang_hits[0].parents[1]
+        src_bin = extracted_root / "bin"
+        dst_bin = staging_dir / "bin"
+        dst_bin.mkdir(parents=True, exist_ok=True)
+        for tool_name in ("clang-cl.exe", "lld-link.exe", "llvm-profdata.exe", "llvm-rc.exe"):
+            src_tool = src_bin / tool_name
+            if src_tool.is_file():
+                shutil.copy2(src_tool, dst_bin / tool_name)
+        src_clang_lib = extracted_root / "lib" / "clang"
+        if not src_clang_lib.is_dir():
+            raise FileNotFoundError(f"Extracted LLVM {LLVM_VERSION} missing lib/clang under {extracted_root}")
+        shutil.copytree(src_clang_lib, staging_dir / "lib" / "clang")
+        (staging_dir / "metadata.json").write_text(
+            json.dumps({"llvm_version": LLVM_VERSION, "msi_sha256": LLVM_MSI_SHA256}, indent=2),
+            encoding="utf-8",
+        )
+        os.replace(staging_dir, llvm_dir)
+    except Exception:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        raise
+    finally:
+        msi_path.unlink(missing_ok=True)
+        shutil.rmtree(extract_dir, ignore_errors=True)
+
+    verified = _verify_llvm_dir(llvm_dir)
+    if verified is None:
+        raise RuntimeError(f"Extracted LLVM {LLVM_VERSION} toolchain failed verification at {llvm_dir}")
+    print(f"py313_dll_lab: staged private LLVM {LLVM_VERSION} toolchain at {llvm_dir}", flush=True)
+    return verified
 
 
 def ensure_source_tarball(cache_root, url=PYTHON_SRC_URL):
@@ -450,6 +601,422 @@ def verify_ltcg_header(vs_root, dll_path, cwd):
             f"Built python313.dll does not show LTCG header marker in dumpbin /headers: {dll_path}"
         )
     return True
+
+
+def verify_no_unexpected_dependents(vs_root, dll_path, cwd):
+    output = _run_in_vs_env(
+        vs_root,
+        [f'dumpbin /dependents "{dll_path}"'],
+        cwd=cwd, timeout=120, label="dumpbin /dependents",
+    )
+    dependents = []
+    in_section = False
+    for line in output.splitlines():
+        stripped = line.strip()
+        if "Image has the following dependencies:" in stripped:
+            in_section = True
+            continue
+        if in_section:
+            if not stripped:
+                if dependents:
+                    break
+                continue
+            if stripped.lower().startswith("summary"):
+                break
+            dependents.append(stripped)
+    bad = [d for d in dependents if re.search(r"clang_rt|llvm|pgort", d, re.IGNORECASE)]
+    if bad:
+        raise RuntimeError(
+            f"Built python313.dll has unexpected runtime/profiler DLL dependencies {bad} (all: {dependents})"
+        )
+    return dependents
+
+
+def capture_vs_env(vs_root, cwd):
+    output = _run_in_vs_env(vs_root, ["set"], cwd=cwd, timeout=120, label="capture VsDevCmd env")
+    env = {}
+    for line in output.splitlines():
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        if key and not key.startswith("="):
+            env[key] = value
+    if not any(k.upper() == "INCLUDE" for k in env) or not any(k.upper() == "LIB" for k in env):
+        raise RuntimeError(f"VsDevCmd environment missing INCLUDE or LIB under {vs_root}")
+    return env
+
+
+def compute_field3_value(src_root):
+    patchlevel = (Path(src_root) / "Include" / "patchlevel.h").read_text(encoding="utf-8")
+    micro = int(re.search(r"define\s+PY_MICRO_VERSION\s+(\d+)", patchlevel).group(1))
+    level_name = re.search(r"define\s+PY_RELEASE_LEVEL\s+PY_RELEASE_LEVEL_(\w+)", patchlevel).group(1)
+    serial = int(re.search(r"define\s+PY_RELEASE_SERIAL\s+(\d+)", patchlevel).group(1))
+    level_map = {"ALPHA": 10, "BETA": 11, "GAMMA": 12, "FINAL": 15}
+    return micro * 1000 + level_map[level_name] * 10 + serial
+
+
+def parse_pythoncore_sources(src_root, externals):
+    src_root = Path(src_root)
+    pcbuild = src_root / "PCbuild"
+    vcxproj = pcbuild / "pythoncore.vcxproj"
+    if not vcxproj.is_file():
+        raise FileNotFoundError(f"Missing CPython PCbuild/pythoncore.vcxproj: {vcxproj}")
+    zlib_dir = str(Path(externals) / ZLIB_DIR_NAME)
+    frozen_dir = str(pcbuild / "obj" / "313_frozen") + "\\"
+
+    def expand_vars(text):
+        return (
+            text.replace("$(zlibDir)", zlib_dir)
+            .replace("$(GeneratedFrozenModulesDir)", frozen_dir)
+            .replace("$(PyVPath)", r"..\\..")
+            .replace("$(PyDebugExt)", "")
+        )
+
+    tree = ET.parse(vcxproj)
+    root = tree.getroot()
+    sources = []
+    for group in root.findall("ms:ItemGroup", _MSBUILD_NS):
+        cond = (group.attrib.get("Condition") or "").strip()
+        if cond and cond != "$(IncludeExternals)":
+            continue
+        for item in group.findall("ms:ClCompile", _MSBUILD_NS):
+            excl = item.find("ms:ExcludedFromBuild", _MSBUILD_NS)
+            if excl is not None and (excl.text or "").strip().lower() == "true":
+                continue
+            inc = item.attrib.get("Include", "").strip()
+            if not inc:
+                continue
+            expanded = expand_vars(inc)
+            src_path = Path(expanded)
+            if not src_path.is_absolute():
+                src_path = (pcbuild / src_path).resolve()
+            else:
+                src_path = src_path.resolve()
+            if not src_path.is_file():
+                raise FileNotFoundError(f"pythoncore.vcxproj ClCompile source missing: {src_path} (from {inc!r})")
+            defines = []
+            defs_el = item.find("ms:PreprocessorDefinitions", _MSBUILD_NS)
+            if defs_el is not None and defs_el.text:
+                for token in expand_vars(defs_el.text).split(";"):
+                    token = token.strip()
+                    if token and not token.startswith("%("):
+                        defines.append(token)
+            if src_path.stem.lower() == "getbuildinfo":
+                defines.extend(['GITVERSION=""', 'GITTAG=""', 'GITBRANCH=""'])
+            includes = []
+            incs_el = item.find("ms:AdditionalIncludeDirectories", _MSBUILD_NS)
+            if incs_el is not None and incs_el.text:
+                for token in expand_vars(incs_el.text).split(";"):
+                    token = token.strip()
+                    if token and not token.startswith("%("):
+                        inc_path = Path(token)
+                        if not inc_path.is_absolute():
+                            inc_path = (pcbuild / inc_path).resolve()
+                        includes.append(inc_path)
+            sources.append({"source": src_path, "defines": defines, "includes": includes})
+    if len(sources) < 180:
+        raise ValueError(f"Parsed unexpectedly few ClCompile entries from {vcxproj}: {len(sources)}")
+    return sources
+
+
+def _compile_clang_sources(clang_cl, sources, common_args, obj_dir, vs_env, stage_label):
+    obj_dir = Path(obj_dir)
+    obj_dir.mkdir(parents=True, exist_ok=True)
+    jobs = []
+    for idx, entry in enumerate(sources):
+        src = entry["source"]
+        obj = obj_dir / f"{idx:03d}_{src.stem}.obj"
+        cmd = [str(clang_cl), *common_args]
+        for inc in entry["includes"]:
+            cmd.append(f"/I{inc}")
+        for d in entry["defines"]:
+            cmd.append(f"-D{d}")
+        cmd.extend([f"/Fo{obj}", str(src)])
+        jobs.append((src, obj, cmd))
+
+    max_workers = max(1, os.cpu_count() or 4)
+    def run_one(job):
+        src, obj, cmd = job
+        res = subprocess.run(
+            cmd, env=vs_env, capture_output=True, encoding="utf-8", errors="replace", timeout=300,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(
+                f"clang-cl failed ({stage_label}) on {src.name} (rc={res.returncode}):\n"
+                f"{(res.stdout + res.stderr)[-3000:]}"
+            )
+        return obj
+
+    objs = [None] * len(jobs)
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        future_map = {pool.submit(run_one, job): i for i, job in enumerate(jobs)}
+        for fut in as_completed(future_map):
+            objs[future_map[fut]] = fut.result()
+    return objs
+
+
+def _link_clang_dll(lld_link, objs, res_file, out_dll, out_lib, extra_libs, vs_env, stage_label):
+    out_dll = Path(out_dll)
+    out_dll.parent.mkdir(parents=True, exist_ok=True)
+    rsp_path = out_dll.parent / f".{out_dll.stem}_{stage_label}.rsp"
+    libs = [
+        "version.lib", "ws2_32.lib", "pathcch.lib", "bcrypt.lib",
+        "advapi32.lib", "shell32.lib", "ole32.lib", "oleaut32.lib",
+        *[str(lib) for lib in extra_libs],
+    ]
+    rsp_lines = [
+        "/NOLOGO",
+        "/DLL",
+        "/MACHINE:ARM64",
+        "/SUBSYSTEM:WINDOWS",
+        "/DYNAMICBASE",
+        "/NXCOMPAT",
+        "/OPT:REF",
+        "/OPT:NOICF",
+        "/NODEFAULTLIB:LIBC",
+        f'/OUT:"{out_dll}"',
+        f'/IMPLIB:"{out_lib}"',
+        *[f'"{obj}"' for obj in objs],
+        f'"{res_file}"',
+        *[f'"{lib}"' if (" " in lib or "\\" in lib) else lib for lib in libs],
+    ]
+    rsp_path.write_text("\n".join(rsp_lines) + "\n", encoding="utf-8")
+    res = subprocess.run(
+        [str(lld_link), f"@{rsp_path}"],
+        env=vs_env, capture_output=True, encoding="utf-8", errors="replace", timeout=900,
+    )
+    if res.returncode != 0 or not out_dll.is_file():
+        raise RuntimeError(
+            f"lld-link failed ({stage_label}, rc={res.returncode}):\n"
+            f"{(res.stdout + res.stderr)[-4000:]}"
+        )
+    return out_dll
+
+
+def build_clang_pgo_dll(variant, cache_root, runtime_dir, vs_root, msbuild_toolset, src_tarball, llvm_info):
+    started = time.perf_counter()
+    if len(str(cache_root)) <= 80:
+        build_root = Path(tempfile.mkdtemp(prefix=".c-", dir=str(cache_root)))
+    else:
+        build_root = Path(tempfile.mkdtemp(prefix="h313c-"))
+    try:
+        src_root = extract_source(src_tarball, build_root)
+        externals = ensure_zlib_external(cache_root, src_root)
+        if variant in HYBRID_VARIANTS:
+            patched = apply_unified_patch(src_root, patch_file().read_text(encoding="utf-8"))
+            print(f"py313_dll_lab: applied {PATCH_FILENAME} to {', '.join(patched)}", flush=True)
+
+        pcbuild = src_root / "PCbuild"
+        externals_prop = str(externals).rstrip("\\/")
+        py_for_build = sys.executable
+        common_props = (
+            f'/p:Platform=ARM64 /p:PlatformToolset={msbuild_toolset} /p:KillPython=false /p:UseEnv=false '
+            f'/p:PythonForBuild="{py_for_build}" /p:ExternalsDir="{externals_prop}" '
+            f'/m /nologo /v:minimal'
+        )
+
+        print(f"py313_dll_lab: [1/4] generating frozen modules and pyconfig.h (msbuild={msbuild_toolset})", flush=True)
+        _run_in_vs_env(
+            vs_root,
+            [
+                f'msbuild "{pcbuild / "_freeze_module.vcxproj"}" /p:Configuration=Release {common_props}',
+                f'msbuild "{pcbuild / "pythoncore.vcxproj"}" /t:_UpdatePyconfig /p:Configuration=Release {common_props}',
+            ],
+            cwd=src_root, timeout=600, label="msbuild _freeze_module + _UpdatePyconfig",
+        )
+        gen_pyconfig_dir = pcbuild / "obj" / "313arm64_Release" / "pythoncore"
+        if not (gen_pyconfig_dir / "pyconfig.h").is_file():
+            raise FileNotFoundError(f"Generated pyconfig.h missing at {gen_pyconfig_dir / 'pyconfig.h'}")
+
+        vs_env = capture_vs_env(vs_root, cwd=build_root)
+        vs_path = next((v for k, v in vs_env.items() if k.upper() == "PATH"), "")
+        rc_exe = shutil.which("rc.exe", path=vs_path)
+        if not rc_exe:
+            raise FileNotFoundError("rc.exe not found on Visual Studio ARM64 PATH")
+        sources = parse_pythoncore_sources(src_root, externals)
+        field3 = compute_field3_value(src_root)
+        res_file = build_root / "python_nt.res"
+        rc_cmd = [
+            rc_exe, "/nologo", "/l", "0x0409", "/DNDEBUG",
+            '/DORIGINAL_FILENAME="python313.dll"',
+            f"/DFIELD3={field3}",
+            f"/I{src_root / 'PC'}",
+            f"/I{src_root / 'Include'}",
+            f"/I{gen_pyconfig_dir}",
+            f"/fo{res_file}",
+            str(src_root / "PC" / "python_nt.rc"),
+        ]
+        rc_res = subprocess.run(rc_cmd, env=vs_env, capture_output=True, encoding="utf-8", errors="replace", timeout=120)
+        if rc_res.returncode != 0 or not res_file.is_file():
+            raise RuntimeError(f"rc.exe failed (rc={rc_res.returncode}):\n{(rc_res.stdout + rc_res.stderr)[-2000:]}")
+
+        zlib_dir = Path(externals) / ZLIB_DIR_NAME
+        common_includes = [
+            src_root / "Modules" / "_hacl" / "include",
+            src_root / "Modules" / "_hacl" / "internal",
+            src_root / "Python",
+            zlib_dir,
+            src_root / "Include",
+            src_root / "Include" / "internal",
+            src_root / "Include" / "internal" / "mimalloc",
+            gen_pyconfig_dir,
+            src_root / "PC",
+        ]
+        common_defines = [
+            "WIN32",
+            "_WIN32",
+            "NDEBUG",
+            'PY3_DLLNAME=L"python3"',
+            "_USRDLL",
+            "Py_BUILD_CORE",
+            "Py_BUILD_CORE_BUILTIN",
+            "Py_ENABLE_SHARED",
+            'MS_DLL_ID="3.13-arm64"',
+            "_Py_HAVE_ZLIB",
+            "_ARM64_WINAPI_PARTITION_DESKTOP_SDK_AVAILABLE=1",
+            "HAVE_COMPUTED_GOTOS=1",
+            "_Py_USING_PGO=1",
+        ]
+        base_clang_args = [
+            "--target=aarch64-pc-windows-msvc",
+            "/nologo", "/c", "/O2", "/DNDEBUG", "/MD", "/utf-8",
+            "-march=armv8.2-a+lse",
+            "-Wno-deprecated-non-prototype",
+            "-Wno-unused-label",
+            "-Wno-pointer-sign",
+            "-Wno-incompatible-pointer-types",
+            "-Wno-incompatible-pointer-types-discards-qualifiers",
+            "-Wno-unused-function",
+            "-Wno-ignored-attributes",
+            "-Wno-visibility",
+            *[f"/I{inc}" for inc in common_includes],
+            *[f"-D{d}" for d in common_defines],
+        ]
+
+        profraw_dir = build_root / "profraw"
+        profraw_dir.mkdir(parents=True, exist_ok=True)
+        print(
+            f"py313_dll_lab: [2/4] Clang-CL {LLVM_VERSION} Stage-1 instrumented compile ({len(sources)} C files, variant={variant})",
+            flush=True,
+        )
+        stage1_args = [*base_clang_args, f"-fprofile-generate={profraw_dir}"]
+        stage1_objs = _compile_clang_sources(
+            llvm_info["clang_cl"], sources, stage1_args, build_root / "obj_s1", vs_env, "stage1-pgo-gen",
+        )
+        stage1_dll = _link_clang_dll(
+            llvm_info["lld_link"], stage1_objs, res_file,
+            build_root / "stage1" / "python313.dll",
+            build_root / "stage1" / "python313.lib",
+            extra_libs=[llvm_info["profile_lib"]],
+            vs_env=vs_env, stage_label="stage1",
+        )
+
+        print("py313_dll_lab: [3/4] PGO training Stage-1 Clang-CL python313.dll with python -I -m test --pgo", flush=True)
+        pgo_rt = copy_temp_runtime(runtime_dir, src_root, build_root / "pgo_runtime", include_test=True)
+        shutil.copy2(stage1_dll, pgo_rt / "python313.dll")
+        train_env = os.environ.copy()
+        train_env["PYTHONUTF8"] = "1"
+        train_env["PYTHONDONTWRITEBYTECODE"] = "1"
+        train_env["LLVM_PROFILE_FILE"] = str(profraw_dir / "py313_%p_%m.profraw")
+        pgo_res = subprocess.run(
+            [str(pgo_rt / "python.exe"), "-I", "-m", "test", "--pgo"],
+            cwd=str(pgo_rt), env=train_env,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=1200,
+        )
+        out_lines = [l.strip() for l in pgo_res.stdout.splitlines() if l.strip()]
+        err_lines = [l.strip() for l in pgo_res.stderr.splitlines() if l.strip()]
+        tail_lines = (out_lines + err_lines)[-3:]
+        print(
+            f"py313_dll_lab: Clang PGO test --pgo finished (rc={pgo_res.returncode}); tail: {' | '.join(tail_lines)}",
+            flush=True,
+        )
+        if pgo_res.returncode != 0:
+            raise RuntimeError(
+                f"Clang PGO python -I -m test --pgo failed (rc={pgo_res.returncode}):\n"
+                f"{(pgo_res.stdout + '\n' + pgo_res.stderr)[-4000:]}"
+            )
+        profraw_files = sorted(p for p in profraw_dir.glob("*.profraw") if p.is_file() and p.stat().st_size > 0)
+        if not profraw_files:
+            raise RuntimeError(f"Clang PGO training produced zero non-empty *.profraw files in {profraw_dir}")
+        merged_profdata = build_root / "python313.profdata"
+        merge_res = subprocess.run(
+            [str(llvm_info["llvm_profdata"]), "merge", f"-output={merged_profdata}", *[str(p) for p in profraw_files]],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=300,
+        )
+        if merge_res.returncode != 0 or not merged_profdata.is_file() or merged_profdata.stat().st_size == 0:
+            raise RuntimeError(
+                f"llvm-profdata merge failed (rc={merge_res.returncode}): "
+                f"{(merge_res.stdout + merge_res.stderr)[-2000:]}"
+            )
+        print(
+            f"py313_dll_lab: merged {len(profraw_files)} profraw file(s) into {merged_profdata.name} "
+            f"({merged_profdata.stat().st_size} bytes)",
+            flush=True,
+        )
+
+        print(
+            f"py313_dll_lab: [4/4] Clang-CL {LLVM_VERSION} Stage-2 Full-LTO + PGO + LSE + Computed Gotos compile & link",
+            flush=True,
+        )
+        stage2_args = [
+            *base_clang_args,
+            "-flto",
+            f"-fprofile-use={merged_profdata}",
+            "-Wno-profile-instr-unprofiled",
+            "-Wno-profile-instr-out-of-date",
+        ]
+        stage2_objs = _compile_clang_sources(
+            llvm_info["clang_cl"], sources, stage2_args, build_root / "obj_s2", vs_env, "stage2-pgo-lto",
+        )
+        final_dll = _link_clang_dll(
+            llvm_info["lld_link"], stage2_objs, res_file,
+            build_root / "stage2" / "python313.dll",
+            build_root / "stage2" / "python313.lib",
+            extra_libs=[],
+            vs_env=vs_env, stage_label="stage2",
+        )
+
+        dependents = verify_no_unexpected_dependents(vs_root, final_dll, cwd=build_root)
+        smoke_rt = copy_temp_runtime(runtime_dir, src_root, build_root / "smoke_runtime", include_test=True)
+        smoke_out = smoke_test_dll(smoke_rt, final_dll)
+        tm_res = subprocess.run(
+            [str(smoke_rt / "python.exe"), "-I", "-m", "test", "test_tracemalloc", "-q"],
+            cwd=str(smoke_rt),
+            env={**os.environ, "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"},
+            capture_output=True, encoding="utf-8", errors="replace", timeout=300,
+        )
+        if tm_res.returncode != 0:
+            raise RuntimeError(
+                f"Clang PGO DLL test_tracemalloc failed (rc={tm_res.returncode}):\n"
+                f"{(tm_res.stdout + '\n' + tm_res.stderr)[-3000:]}"
+            )
+        print(
+            f"py313_dll_lab: Clang-CL PGO+LTO DLL verified (dependents={dependents}; {smoke_out}; test_tracemalloc=OK)",
+            flush=True,
+        )
+
+        dll_bytes = final_dll.read_bytes()
+        dll_sha256 = hashlib.sha256(dll_bytes).hexdigest()
+        elapsed = round(time.perf_counter() - started, 3)
+        return {
+            "dll_bytes": dll_bytes,
+            "dll_sha256": dll_sha256,
+            "llvm_version": LLVM_VERSION,
+            "pgo": True,
+            "lto": True,
+            "ltcg": False,
+            "computed_gotos": True,
+            "lse": True,
+            "pgo_verified": True,
+            "pgc_count": 0,
+            "profraw_count": len(profraw_files),
+            "pgu_header": False,
+            "ltcg_header": False,
+            "dependents": dependents,
+            "build_seconds": elapsed,
+        }
+    finally:
+        shutil.rmtree(build_root, ignore_errors=True)
 
 
 def pin_pyproject_pgd_paths(src_root):
@@ -881,10 +1448,11 @@ def build_pgo_dll(variant, cache_root, runtime_dir, vs_root, toolset, src_tarbal
         shutil.rmtree(build_root, ignore_errors=True)
 
 
-def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL):
+def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL, llvm_url=LLVM_MSI_URL):
     base_expected = check_runtime(variant, runtime_dir)
     vs_root = find_vs()
-    toolset = detect_platform_toolset(vs_root)
+    msbuild_toolset = detect_platform_toolset(vs_root)
+    toolset = LLVM_TOOLSET if variant in CLANG_PGO_VARIANTS else msbuild_toolset
     expected = {**base_expected, "toolset": toolset}
     cache_root = Path(cache_root).resolve()
     key = cache_key(variant, toolset, expected["patch_sha256"])
@@ -905,9 +1473,13 @@ def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL):
                 "dll_sha256": metadata["dll_sha256"],
                 "toolset": toolset,
                 "vs_path": metadata.get("vs_path", str(vs_root)),
-                "pgo": bool(metadata.get("pgo", variant in PGO_VARIANTS)),
+                "pgo": bool(metadata.get("pgo", variant in PGO_VARIANTS or variant in CLANG_PGO_VARIANTS)),
+                "lto": bool(metadata.get("lto", variant in CLANG_PGO_VARIANTS)),
                 "ltcg": bool(metadata.get("ltcg", variant in LTCG_VARIANTS)),
+                "computed_gotos": bool(metadata.get("computed_gotos", variant in CLANG_PGO_VARIANTS)),
+                "lse": bool(metadata.get("lse", variant in CLANG_PGO_VARIANTS)),
                 "pgc_count": metadata.get("pgc_count", 0),
+                "profraw_count": metadata.get("profraw_count", 0),
                 "pgu_header": bool(metadata.get("pgu_header", False)),
                 "ltcg_header": bool(metadata.get("ltcg_header", False)),
                 "cache_hit": True,
@@ -919,9 +1491,15 @@ def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL):
             shutil.rmtree(entry_dir)
 
         tarball = ensure_source_tarball(cache_root, url=src_url)
-        built = build_pgo_dll(
-            variant, cache_root, runtime_dir, vs_root, toolset, tarball
-        )
+        if variant in CLANG_PGO_VARIANTS:
+            llvm_info = ensure_llvm_toolchain(cache_root, url=llvm_url)
+            built = build_clang_pgo_dll(
+                variant, cache_root, runtime_dir, vs_root, msbuild_toolset, tarball, llvm_info
+            )
+        else:
+            built = build_pgo_dll(
+                variant, cache_root, runtime_dir, vs_root, msbuild_toolset, tarball
+            )
 
         staging = Path(tempfile.mkdtemp(prefix=f".stage-{key}-", dir=str(cache_root)))
         try:
@@ -932,13 +1510,21 @@ def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL):
                 "vs_path": str(vs_root),
                 "dll_sha256": built["dll_sha256"],
                 "pgo": built["pgo"],
+                "lto": built.get("lto", False),
                 "ltcg": built["ltcg"],
+                "computed_gotos": built.get("computed_gotos", False),
+                "lse": built.get("lse", False),
                 "pgo_verified": built["pgo_verified"],
                 "pgc_count": built["pgc_count"],
+                "profraw_count": built.get("profraw_count", 0),
                 "pgu_header": built["pgu_header"],
                 "ltcg_header": built["ltcg_header"],
                 "build_seconds": built["build_seconds"],
             }
+            if built.get("llvm_version"):
+                metadata["llvm_version"] = built["llvm_version"]
+            if built.get("dependents") is not None:
+                metadata["dependents"] = built["dependents"]
             (staging / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
             os.replace(staging, entry_dir)
         except Exception:
@@ -948,8 +1534,9 @@ def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL):
         dll_path = entry_dir / "python313.dll"
         print(
             f"py313_dll_lab: cached {dll_path} in {built['build_seconds']:.1f}s "
-            f"(variant={variant}, toolset={toolset}, pgo={built['pgo']}, ltcg={built['ltcg']}, "
-            f"pgc_count={built['pgc_count']}, sha256={built['dll_sha256']})",
+            f"(variant={variant}, toolset={toolset}, pgo={built['pgo']}, lto={built.get('lto', False)}, "
+            f"ltcg={built['ltcg']}, pgc_count={built['pgc_count']}, profraw_count={built.get('profraw_count', 0)}, "
+            f"sha256={built['dll_sha256']})",
             flush=True,
         )
         return {
@@ -959,8 +1546,12 @@ def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL):
             "toolset": toolset,
             "vs_path": str(vs_root),
             "pgo": built["pgo"],
+            "lto": built.get("lto", False),
             "ltcg": built["ltcg"],
+            "computed_gotos": built.get("computed_gotos", False),
+            "lse": built.get("lse", False),
             "pgc_count": built["pgc_count"],
+            "profraw_count": built.get("profraw_count", 0),
             "pgu_header": built["pgu_header"],
             "ltcg_header": built["ltcg_header"],
             "cache_hit": False,
@@ -969,17 +1560,18 @@ def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Build/cache Windows ARM64 MSVC PGO python313.dll.")
+    parser = argparse.ArgumentParser(description="Build/cache Windows ARM64 MSVC PGO/LTCG or Clang-CL PGO+LTO python313.dll.")
     sub = parser.add_subparsers(dest="command", required=True)
     prep = sub.add_parser("prepare")
     prep.add_argument("--variant", required=True, choices=VALID_VARIANTS)
     prep.add_argument("--cache", required=True)
     prep.add_argument("--runtime", required=True)
     prep.add_argument("--src-url", default=PYTHON_SRC_URL)
+    prep.add_argument("--llvm-url", default=LLVM_MSI_URL)
     prep.add_argument("--json-out", default="")
     args = parser.parse_args(argv)
     if args.command == "prepare":
-        info = prepare(args.variant, args.cache, args.runtime, src_url=args.src_url)
+        info = prepare(args.variant, args.cache, args.runtime, src_url=args.src_url, llvm_url=args.llvm_url)
         if args.json_out:
             out = Path(args.json_out)
             out.parent.mkdir(parents=True, exist_ok=True)

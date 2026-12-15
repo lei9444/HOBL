@@ -383,6 +383,82 @@ class Py313DllLabTests(unittest.TestCase):
             self.assertIn("LNK4256", str(ctx.exception))
             self.assertIn("hybrid_ltcg", str(ctx.exception))
 
+    def test_clang_pgo_url_guards_dependents_cache_and_vcxproj_parser(self):
+        from urllib.request import Request
+        # Approved initial URL and redirect hosts.
+        self.assertEqual(dll_lab.validate_llvm_url(dll_lab.LLVM_MSI_URL), dll_lab.LLVM_MSI_URL)
+        for bad in (
+            "http://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/LLVM-23.1.7-woa64.msi",
+            "https://evil.example/LLVM-23.1.7-woa64.msi",
+            "https://github.com/other/repo/releases/download/v1/LLVM.msi",
+            "https://user:pass@github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/LLVM-23.1.7-woa64.msi",
+        ):
+            with self.subTest(url=bad), self.assertRaisesRegex(ValueError, "URL"):
+                dll_lab.validate_llvm_url(bad)
+        handler = dll_lab._ApprovedLlvmRedirectHandler()
+        for ok_host in ("https://objects.githubusercontent.com/abc", "https://release-assets.githubusercontent.com/abc"):
+            self.assertEqual(dll_lab.validate_llvm_url(ok_host, allow_redirect_hosts=True), ok_host)
+        with self.assertRaisesRegex(ValueError, "Unapproved"):
+            handler.redirect_request(
+                Request(dll_lab.LLVM_MSI_URL), None, 302, "", {},
+                "https://evil.example/LLVM-23.1.7-woa64.msi",
+            )
+
+        # verify_no_unexpected_dependents allows Windows/CRT DLLs and rejects clang_rt/llvm/pgort.
+        clean_out = (
+            "  Image has the following dependencies:\n\n"
+            "    VERSION.dll\n"
+            "    KERNEL32.dll\n"
+            "    VCRUNTIME140.dll\n\n"
+            "  Summary\n"
+        )
+        with patch.object(dll_lab, "_run_in_vs_env", return_value=clean_out):
+            deps = dll_lab.verify_no_unexpected_dependents(Path("vs"), Path("python313.dll"), Path("."))
+        self.assertEqual(deps, ["VERSION.dll", "KERNEL32.dll", "VCRUNTIME140.dll"])
+        dirty_out = clean_out.replace("VERSION.dll", "clang_rt.profile-aarch64.dll")
+        with patch.object(dll_lab, "_run_in_vs_env", return_value=dirty_out):
+            with self.assertRaisesRegex(RuntimeError, "unexpected runtime/profiler DLL"):
+                dll_lab.verify_no_unexpected_dependents(Path("vs"), Path("python313.dll"), Path("."))
+
+        # check_runtime pins patch_sha256 for clang_hybrid_pgo only, and cached_metadata enforces Clang PGO fields.
+        with patch.object(dll_lab.sys, "platform", "win32"), \
+                patch.object(dll_lab.sysconfig, "get_platform", return_value="win-arm64"), \
+                patch.object(dll_lab.sys, "version_info", (3, 13, 17)):
+            self.assertEqual(dll_lab.check_runtime("clang_pgo")["patch_sha256"], "")
+            self.assertEqual(dll_lab.check_runtime("clang_hybrid_pgo")["patch_sha256"], dll_lab.PATCH_SHA256)
+
+        with tempfile.TemporaryDirectory(prefix="clang-cache-") as temp:
+            entry = Path(temp) / "entry"
+            entry.mkdir()
+            dll = entry / "python313.dll"
+            dll.write_bytes(b"fake-clang-pgo-dll")
+            expected = {
+                "python_version": "3.13.17",
+                "architecture": "win-arm64",
+                "variant": "clang_hybrid_pgo",
+                "src_sha256": dll_lab.PYTHON_SRC_SHA256,
+                "patch_sha256": dll_lab.PATCH_SHA256,
+                "toolset": "clang23",
+            }
+            valid = {
+                **expected,
+                "llvm_version": dll_lab.LLVM_VERSION,
+                "dll_sha256": dll_lab.digest(dll),
+                "pgo": True,
+                "lto": True,
+                "ltcg": False,
+                "computed_gotos": True,
+                "lse": True,
+                "profraw_count": 57,
+            }
+            (entry / "metadata.json").write_text(json.dumps(valid), encoding="utf-8")
+            self.assertEqual(dll_lab.cached_metadata(entry, expected)["dll_sha256"], valid["dll_sha256"])
+            for field, bad_val in (("pgo", False), ("lto", False), ("computed_gotos", False), ("lse", False),
+                                   ("profraw_count", 0), ("llvm_version", "22.0.0"), ("dll_sha256", "0" * 64)):
+                (entry / "metadata.json").write_text(json.dumps(dict(valid, **{field: bad_val})), encoding="utf-8")
+                with self.subTest(field=field):
+                    self.assertIsNone(dll_lab.cached_metadata(entry, expected))
+
 
 if __name__ == "__main__":
     unittest.main()

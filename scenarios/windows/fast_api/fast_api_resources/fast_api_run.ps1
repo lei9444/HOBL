@@ -43,7 +43,7 @@ param(
     [ValidateSet('off', 'on')][string]$XdistFileDispatch = "on",
     [ValidateSet('off', 'on')][string]$WinDirectGit = "on",
     [ValidateSet('off', 'on')][string]$Argon2Neon = "off",
-    [ValidateSet('off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg')][string]$PythonDllBuild = "off"
+    [ValidateSet('off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg', 'clang_pgo', 'clang_hybrid_pgo')][string]$PythonDllBuild = "off"
 )
 if ($PythonJit -eq 'on' -and ($PythonVersion -notin '3.14.10', '3.15.2' -or $PythonDllClang -eq 'on')) {
     throw " ERROR - python_jit=on requires Python 3.14.10/3.15.2 without python_dll_clang."
@@ -671,6 +671,8 @@ if ($PythonDllBuild -ne 'off') {
     $pythonDllBuildToolset = [string]$dllBuildInfo.toolset
     $overrideDllLabel = if ($PythonDllBuild -like '*_ltcg') {
         "MSVC LTCG ($PythonDllBuild/$pythonDllBuildToolset)"
+    } elseif ($PythonDllBuild -like 'clang_*') {
+        "Clang-CL PGO ($PythonDllBuild/$pythonDllBuildToolset)"
     } else {
         "MSVC PGO ($PythonDllBuild/$pythonDllBuildToolset)"
     }

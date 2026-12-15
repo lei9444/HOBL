@@ -1046,9 +1046,9 @@ KAT at session start. Receipts include `argon2_neon`, `argon2_neon_sha256`,
 `argon2_neon_path`, and `argon2_sdist_sha256`. No re-prep, venv edits, or
 committed binaries are required.
 
-### Windows ARM64 MSVC PGO / LTCG `python313.dll` A/B (`stock_pgo|hybrid_pgo|stock_ltcg|hybrid_ltcg`)
+### Windows ARM64 MSVC / Clang-CL `python313.dll` A/B (`stock_pgo|hybrid_pgo|stock_ltcg|hybrid_ltcg|clang_pgo|clang_hybrid_pgo`)
 
-`fast_api:python_dll_build=off|stock_pgo|hybrid_pgo|stock_ltcg|hybrid_ltcg`
+`fast_api:python_dll_build=off|stock_pgo|hybrid_pgo|stock_ltcg|hybrid_ltcg|clang_pgo|clang_hybrid_pgo`
 (default **off**, independent of `opt_profile`, Windows ARM64 Python `3.13.17`
 with a private `workload_drive` only; mutually exclusive with
 `python_dll_clang=on`, `python_jit=on`, and `wsl=on`) builds and caches a
@@ -1067,12 +1067,18 @@ backup-and-restore path:
   built with MSVC Release `/GL + /LTCG` (verified via `dumpbin /headers` `LTCG`
   marker), enabling a compiler-fair `Hybrid_MiRaw` A/B on DUTs whose VS edition
   disables ARM64 PGO (`LNK4256`).
+- `clang_pgo` / `clang_hybrid_pgo`: unpatched vs `cpython-313-win-hybrid-mimalloc-raw.patch`
+  built with a private non-admin LLVM `23.1.7` ARM64 toolchain (`msiexec /a`,
+  pinned SHA-256) using Clang-CL + `lld-link` with Computed Gotos, ARMv8.2 LSE,
+  Full-LTO, and two-stage LLVM PGO (`python -I -m test --pgo` -> `llvm-profdata merge`).
+  Verifies zero `clang_rt`/`llvm`/`pgort` DLL dependents plus `smoke_test_dll`
+  and `test_tracemalloc`.
 
 Artifacts cache under `<WorkloadRoot>\py313-dll-cache\3.13.17-<variant>-<toolset>-<patchhash8>\`
-with lock serialization, header verification (`PGU` for PGO, `LTCG` for LTCG),
-and a `tracemalloc`/`ast`/`zlib` smoke test. Run logs and trial receipts record
-`python_dll_build`, `python_dll_build_sha256`, and `python_dll_build_toolset`.
-No re-prep or committed `.dll` binaries are required.
+(with `toolset="clang23"` for Clang variants) with lock serialization and
+smoke-test verification. Run logs and trial receipts record `python_dll_build`,
+`python_dll_build_sha256`, and `python_dll_build_toolset`. No re-prep or
+committed `.dll` binaries are required.
 
 ### Context-aware monitoring and acknowledged worker exit
 
