@@ -432,15 +432,35 @@ def verify_pgu_header(vs_root, dll_path, cwd):
     return True
 
 
-def verify_pgi_instrumented(vs_root, inst_dir, inst_dll, cwd):
+def pin_pyproject_pgd_paths(src_root):
+    props_path = Path(src_root) / "PCbuild" / "pyproject.props"
+    if not props_path.is_file():
+        raise FileNotFoundError(f"Missing CPython PCbuild/pyproject.props: {props_path}")
+    text = props_path.read_text(encoding="utf-8")
+    replacements = (
+        (
+            ">/GENPROFILE %(AdditionalOptions)<",
+            '>/GENPROFILE:PGD="$(OutDir)$(TargetName).pgd" %(AdditionalOptions)<',
+        ),
+        (
+            ">/USEPROFILE %(AdditionalOptions)<",
+            '>/USEPROFILE:PGD="$(OutDir)$(TargetName).pgd" %(AdditionalOptions)<',
+        ),
+    )
+    for old, new in replacements:
+        count = text.count(old)
+        if count != 1:
+            raise ValueError(
+                f"Expected 1 occurrence of {old!r} in {props_path}, found {count}"
+            )
+        text = text.replace(old, new, 1)
+    props_path.write_text(text, encoding="utf-8")
+    return props_path
+
+
+def verify_pgi_instrumented(vs_root, inst_dir, inst_dll, cwd, build_root=None, pgi_build_log=""):
     inst_dir = Path(inst_dir)
     inst_dll = Path(inst_dll)
-    pgd_path = inst_dir / "python313.pgd"
-    if not pgd_path.is_file():
-        entries = sorted(p.name for p in inst_dir.iterdir()) if inst_dir.is_dir() else []
-        raise FileNotFoundError(
-            f"PGInstrument did not produce {pgd_path}; inst_dir contains: {entries}"
-        )
     imports_out = _run_in_vs_env(
         vs_root,
         [f'dumpbin /imports "{inst_dll}"'],
@@ -451,6 +471,33 @@ def verify_pgi_instrumented(vs_root, inst_dir, inst_dll, cwd):
         [f'dumpbin /headers "{inst_dll}"'],
         cwd=cwd, timeout=120, label="dumpbin /headers (PGInstrument)",
     )
+    pgd_path = inst_dir / "python313.pgd"
+    if not pgd_path.is_file() and build_root is not None:
+        other_pgds = sorted(
+            (p for p in Path(build_root).rglob("*.pgd") if p.is_file()),
+            key=lambda p: (0 if p.name.lower() == "python313.pgd" else 1, str(p)),
+        )
+        if other_pgds:
+            src_pgd = other_pgds[0]
+            print(
+                f"py313_dll_lab: found PGD outside inst_dir at {src_pgd}; copying to {pgd_path}",
+                flush=True,
+            )
+            shutil.copy2(src_pgd, pgd_path)
+    if not pgd_path.is_file():
+        entries = sorted(p.name for p in inst_dir.iterdir()) if inst_dir.is_dir() else []
+        imp_lines = [l.strip() for l in imports_out.splitlines() if re.search(r"pgort|python313|\.dll", l, re.IGNORECASE)]
+        hdr_lines = [
+            l.strip() for l in headers_out.splitlines()
+            if re.search(r"\bPGI\b|\bPGU\b|\bPOGO\b|coffgrp|Debug Directories", l, re.IGNORECASE)
+        ]
+        log_tail = pgi_build_log[-2000:] if pgi_build_log else "<no build log>"
+        raise FileNotFoundError(
+            f"PGInstrument did not produce {pgd_path}; inst_dir contains: {entries}\n"
+            f"dumpbin /imports: {imp_lines[:15]}\n"
+            f"dumpbin /headers (debug): {hdr_lines[:15]}\n"
+            f"PGInstrument build log tail:\n{log_tail}"
+        )
     pgort_import = bool(re.search(r"pgort140", imports_out, re.IGNORECASE))
     pgi_header = bool(re.search(r"\bPGI\b", headers_out) or re.search(r"\bcoffgrp\b", headers_out, re.IGNORECASE))
     pgd_size = pgd_path.stat().st_size
@@ -669,8 +716,9 @@ def build_pgo_dll(variant, cache_root, runtime_dir, vs_root, toolset, src_tarbal
             cwd=src_root, timeout=600, label="msbuild _freeze_module",
         )
 
+        pin_pyproject_pgd_paths(src_root)
         print(f"py313_dll_lab: [2/4] building pythoncore PGInstrument (variant={variant}, toolset={toolset})", flush=True)
-        _run_in_vs_env(
+        pgi_build_log = _run_in_vs_env(
             vs_root,
             [f'msbuild "{pcbuild / "pythoncore.vcxproj"}" /p:Configuration=PGInstrument {common_props}'],
             cwd=src_root, timeout=900, label="msbuild pythoncore PGInstrument",
@@ -680,7 +728,10 @@ def build_pgo_dll(variant, cache_root, runtime_dir, vs_root, toolset, src_tarbal
         inst_dll = inst_dir / "python313.dll"
         if not inst_dll.is_file():
             raise FileNotFoundError(f"PGInstrument did not produce {inst_dll}")
-        pgi_info = verify_pgi_instrumented(vs_root, inst_dir, inst_dll, cwd=build_root)
+        pgi_info = verify_pgi_instrumented(
+            vs_root, inst_dir, inst_dll, cwd=build_root,
+            build_root=build_root, pgi_build_log=pgi_build_log,
+        )
 
         print("py313_dll_lab: [3/4] staging PGO runtime directly into instrumented dir and profiling", flush=True)
         stage_runtime_into_dir(runtime_dir, src_root, inst_dir)

@@ -163,12 +163,23 @@ class Py313DllLabTests(unittest.TestCase):
             inst_dll.write_bytes(b"INSTRUMENTED_DLL")
             (inst_dir / "python313.pdb").write_bytes(b"INST_PDB")
 
-            with self.assertRaisesRegex(FileNotFoundError, "python313.pgd"):
-                dll_lab.verify_pgi_instrumented(Path("vs"), inst_dir, inst_dll, root)
-
-            (inst_dir / "python313.pgd").write_bytes(b"PGD_DATA")
             with patch.object(dll_lab, "_run_in_vs_env", side_effect=["pgort140.dll\n", "coffgrp (PGI)\n"]):
-                info = dll_lab.verify_pgi_instrumented(Path("vs"), inst_dir, inst_dll, root)
+                with self.assertRaises(FileNotFoundError) as ctx:
+                    dll_lab.verify_pgi_instrumented(
+                        Path("vs"), inst_dir, inst_dll, root,
+                        build_root=root, pgi_build_log="LINK : warning LNK0001 sample",
+                    )
+            self.assertIn("python313.pgd", str(ctx.exception))
+            self.assertIn("pgort140.dll", str(ctx.exception))
+            self.assertIn("LNK0001 sample", str(ctx.exception))
+
+            # Fallback finds *.pgd elsewhere under build_root and copies it into inst_dir.
+            alt_dir = root / "obj" / "pythoncore"
+            alt_dir.mkdir(parents=True)
+            (alt_dir / "python313.pgd").write_bytes(b"PGD_DATA")
+            with patch.object(dll_lab, "_run_in_vs_env", side_effect=["pgort140.dll\n", "coffgrp (PGI)\n"]):
+                info = dll_lab.verify_pgi_instrumented(Path("vs"), inst_dir, inst_dll, root, build_root=root)
+            self.assertEqual((inst_dir / "python313.pgd").read_bytes(), b"PGD_DATA")
             self.assertTrue(info["pgort_import"])
             self.assertTrue(info["pgi_header"])
             self.assertEqual(info["pgd_size"], 8)
@@ -243,6 +254,30 @@ class Py313DllLabTests(unittest.TestCase):
             self.assertIn("python313.pgd", msg)
             self.assertIn("pgort140.dll", msg)
             self.assertIn("PGI", msg)
+
+    def test_pin_pyproject_pgd_paths_exact_replacement_and_fail_fast(self):
+        sample = (
+            "<Project>\n"
+            "  <ItemDefinitionGroup Condition=\"'$(Configuration)' == 'PGInstrument'\">\n"
+            "    <Link><AdditionalOptions>/GENPROFILE %(AdditionalOptions)</AdditionalOptions></Link>\n"
+            "  </ItemDefinitionGroup>\n"
+            "  <ItemDefinitionGroup Condition=\"'$(Configuration)' == 'PGUpdate'\">\n"
+            "    <Link><AdditionalOptions>/USEPROFILE %(AdditionalOptions)</AdditionalOptions></Link>\n"
+            "  </ItemDefinitionGroup>\n"
+            "</Project>\n"
+        )
+        with tempfile.TemporaryDirectory(prefix="pgd-pin-") as temp:
+            root = Path(temp)
+            props = root / "PCbuild" / "pyproject.props"
+            props.parent.mkdir(parents=True)
+            props.write_text(sample, encoding="utf-8")
+            dll_lab.pin_pyproject_pgd_paths(root)
+            updated = props.read_text(encoding="utf-8")
+            self.assertIn('>/GENPROFILE:PGD="$(OutDir)$(TargetName).pgd" %(AdditionalOptions)<', updated)
+            self.assertIn('>/USEPROFILE:PGD="$(OutDir)$(TargetName).pgd" %(AdditionalOptions)<', updated)
+            # Re-running must fail fast since exact strings no longer appear once.
+            with self.assertRaisesRegex(ValueError, "Expected 1 occurrence"):
+                dll_lab.pin_pyproject_pgd_paths(root)
 
 
 if __name__ == "__main__":
