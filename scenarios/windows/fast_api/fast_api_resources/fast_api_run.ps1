@@ -43,7 +43,7 @@ param(
     [ValidateSet('off', 'on')][string]$XdistFileDispatch = "on",
     [ValidateSet('off', 'on')][string]$WinDirectGit = "on",
     [ValidateSet('off', 'on')][string]$Argon2Neon = "off",
-    [ValidateSet('off', 'stock_pgo', 'hybrid_pgo')][string]$PythonDllBuild = "off"
+    [ValidateSet('off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg')][string]$PythonDllBuild = "off"
 )
 if ($PythonJit -eq 'on' -and ($PythonVersion -notin '3.14.10', '3.15.2' -or $PythonDllClang -eq 'on')) {
     throw " ERROR - python_jit=on requires Python 3.14.10/3.15.2 without python_dll_clang."
@@ -669,7 +669,11 @@ if ($PythonDllBuild -ne 'off') {
     $overrideDllPath = [string]$dllBuildInfo.dll_path
     $pythonDllBuildSha256 = [string]$dllBuildInfo.dll_sha256
     $pythonDllBuildToolset = [string]$dllBuildInfo.toolset
-    $overrideDllLabel = "MSVC PGO ($PythonDllBuild/$pythonDllBuildToolset)"
+    $overrideDllLabel = if ($PythonDllBuild -like '*_ltcg') {
+        "MSVC LTCG ($PythonDllBuild/$pythonDllBuildToolset)"
+    } else {
+        "MSVC PGO ($PythonDllBuild/$pythonDllBuildToolset)"
+    }
     "python_dll_build=$PythonDllBuild python_dll_build_toolset=$pythonDllBuildToolset python_dll_build_sha256=$pythonDllBuildSha256 path=$overrideDllPath" | log
 }
 Initialize-HoblPythonDll -State $dllState -Workload $workload -WorkloadDrive $WorkloadDrive `

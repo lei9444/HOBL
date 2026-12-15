@@ -1098,7 +1098,7 @@ if __name__ == "__main__":
     result.add_argument("--workers", required=True)
     result.add_argument("--loop", type=int, required=True)
     result.add_argument("--exit-code", type=int, required=True)
-    result.add_argument("--python-dll-build", choices=("off", "stock_pgo", "hybrid_pgo"), default="off")
+    result.add_argument("--python-dll-build", choices=("off", "stock_pgo", "hybrid_pgo", "stock_ltcg", "hybrid_ltcg"), default="off")
     result.add_argument("--python-dll-build-sha256", default="")
     result.add_argument("--python-dll-build-toolset", default="")
     for command in (prep, result):

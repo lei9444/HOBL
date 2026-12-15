@@ -279,6 +279,110 @@ class Py313DllLabTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Expected 1 occurrence"):
                 dll_lab.pin_pyproject_pgd_paths(root)
 
+    def test_ltcg_variants_header_cache_and_lnk4256_fail_fast(self):
+        # verify_ltcg_header accepts LTCG and rejects missing marker.
+        with patch.object(dll_lab, "_run_in_vs_env", return_value="6B20B263 coffgrp 400 4C544347 (LTCG)"):
+            self.assertTrue(dll_lab.verify_ltcg_header(Path("vs"), Path("python313.dll"), Path(".")))
+        with patch.object(dll_lab, "_run_in_vs_env", return_value="6B20B263 coffgrp 400 50475500 (PGU)"):
+            with self.assertRaisesRegex(RuntimeError, "LTCG"):
+                dll_lab.verify_ltcg_header(Path("vs"), Path("python313.dll"), Path("."))
+
+        # check_runtime pins patch_sha256 only for hybrid_pgo / hybrid_ltcg.
+        with patch.object(dll_lab.sys, "platform", "win32"), \
+                patch.object(dll_lab.sysconfig, "get_platform", return_value="win-arm64"), \
+                patch.object(dll_lab.sys, "version_info", (3, 13, 17)):
+            self.assertEqual(dll_lab.check_runtime("stock_ltcg")["patch_sha256"], "")
+            self.assertEqual(dll_lab.check_runtime("hybrid_ltcg")["patch_sha256"], dll_lab.PATCH_SHA256)
+
+        # LTCG cache metadata checks pgo=False, ltcg=True, ltcg_header=True and DLL digest.
+        with tempfile.TemporaryDirectory(prefix="ltcg-cache-") as temp:
+            entry = Path(temp) / "entry"
+            entry.mkdir()
+            dll = entry / "python313.dll"
+            dll.write_bytes(b"fake-ltcg-dll")
+            expected = {
+                "python_version": "3.13.17",
+                "architecture": "win-arm64",
+                "variant": "hybrid_ltcg",
+                "src_sha256": dll_lab.PYTHON_SRC_SHA256,
+                "patch_sha256": dll_lab.PATCH_SHA256,
+                "toolset": "v143",
+            }
+            valid = {
+                **expected,
+                "dll_sha256": dll_lab.digest(dll),
+                "pgo": False,
+                "ltcg": True,
+                "pgo_verified": False,
+                "pgc_count": 0,
+                "pgu_header": False,
+                "ltcg_header": True,
+            }
+            (entry / "metadata.json").write_text(json.dumps(valid), encoding="utf-8")
+            self.assertEqual(dll_lab.cached_metadata(entry, expected)["dll_sha256"], valid["dll_sha256"])
+            for field, bad_val in (("pgo", True), ("ltcg", False), ("ltcg_header", False), ("dll_sha256", "0" * 64)):
+                (entry / "metadata.json").write_text(json.dumps(dict(valid, **{field: bad_val})), encoding="utf-8")
+                with self.subTest(field=field):
+                    self.assertIsNone(dll_lab.cached_metadata(entry, expected))
+
+        # Mocked build_pgo_dll for hybrid_ltcg vs stock_ltcg and LNK4256 fail-fast on hybrid_pgo.
+        with tempfile.TemporaryDirectory(prefix="ltcg-build-") as temp:
+            root = Path(temp)
+            cache = root / "cache"
+            cache.mkdir()
+            runtime = root / "runtime"
+            runtime.mkdir()
+            (runtime / "python.exe").write_bytes(b"py")
+            (runtime / "python313.dll").write_bytes(b"stock")
+            tarball = root / "Python-3.13.17.tar.xz"
+            tarball.write_bytes(b"xz")
+
+            def fake_extract(tb, dest):
+                src = Path(dest) / "Python-3.13.17"
+                (src / "PCbuild" / "arm64").mkdir(parents=True)
+                (src / "PCbuild" / "pyproject.props").write_text(
+                    ">/GENPROFILE %(AdditionalOptions)<\n>/USEPROFILE %(AdditionalOptions)<\n",
+                    encoding="utf-8",
+                )
+                return src
+
+            for variant, expect_patch in (("stock_ltcg", False), ("hybrid_ltcg", True)):
+                calls = []
+                def fake_vs(vs_root, cmds, cwd, **kw):
+                    calls.append(cmds[0])
+                    if "pythoncore.vcxproj" in cmds[0]:
+                        (Path(cwd) / "PCbuild" / "arm64" / "python313.dll").write_bytes(b"LTCG_DLL")
+                    return "ok"
+
+                with patch.object(dll_lab, "extract_source", side_effect=fake_extract), \
+                        patch.object(dll_lab, "ensure_zlib_external", return_value=root / "ext"), \
+                        patch.object(dll_lab, "apply_unified_patch", return_value=["Objects/obmalloc.c"]) as m_patch, \
+                        patch.object(dll_lab, "_run_in_vs_env", side_effect=fake_vs), \
+                        patch.object(dll_lab, "verify_ltcg_header", return_value=True), \
+                        patch.object(dll_lab, "smoke_test_dll", return_value="SMOKE_OK"):
+                    res = dll_lab.build_pgo_dll(variant, cache, runtime, Path("vs"), "v143", tarball)
+                self.assertEqual(m_patch.called, expect_patch)
+                self.assertFalse(res["pgo"])
+                self.assertTrue(res["ltcg"])
+                self.assertTrue(res["ltcg_header"])
+                self.assertEqual(res["pgc_count"], 0)
+                self.assertTrue(any("/p:Configuration=Release" in c and "pythoncore.vcxproj" in c for c in calls))
+
+            # LNK4256 on hybrid_pgo fails fast and suggests hybrid_ltcg.
+            def fake_vs_lnk4256(vs_root, cmds, cwd, **kw):
+                if "PGInstrument" in cmds[0]:
+                    return "LINK : warning LNK4256: Profile Guided Optimization is not available in this edition"
+                return "ok"
+
+            with patch.object(dll_lab, "extract_source", side_effect=fake_extract), \
+                    patch.object(dll_lab, "ensure_zlib_external", return_value=root / "ext"), \
+                    patch.object(dll_lab, "apply_unified_patch", return_value=["Objects/obmalloc.c"]), \
+                    patch.object(dll_lab, "_run_in_vs_env", side_effect=fake_vs_lnk4256):
+                with self.assertRaises(RuntimeError) as ctx:
+                    dll_lab.build_pgo_dll("hybrid_pgo", cache, runtime, Path("vs"), "v143", tarball)
+            self.assertIn("LNK4256", str(ctx.exception))
+            self.assertIn("hybrid_ltcg", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

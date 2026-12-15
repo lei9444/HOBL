@@ -1046,24 +1046,30 @@ KAT at session start. Receipts include `argon2_neon`, `argon2_neon_sha256`,
 `argon2_neon_path`, and `argon2_sdist_sha256`. No re-prep, venv edits, or
 committed binaries are required.
 
-### Windows ARM64 MSVC PGO `python313.dll` A/B (`stock_pgo` vs `hybrid_pgo`)
+### Windows ARM64 MSVC PGO / LTCG `python313.dll` A/B (`stock_pgo|hybrid_pgo|stock_ltcg|hybrid_ltcg`)
 
-`fast_api:python_dll_build=off|stock_pgo|hybrid_pgo` (default **off**,
-independent of `opt_profile`, Windows ARM64 Python `3.13.17` with a private
-`workload_drive` only; mutually exclusive with `python_dll_clang=on`,
-`python_jit=on`, and `wsl=on`) builds and caches an MSVC PGO `python313.dll`
-outside timed Build/Test and activates it via the transactional
-`Initialize-HoblPythonDll` / `Restore-HoblPythonDll` backup-and-restore path:
+`fast_api:python_dll_build=off|stock_pgo|hybrid_pgo|stock_ltcg|hybrid_ltcg`
+(default **off**, independent of `opt_profile`, Windows ARM64 Python `3.13.17`
+with a private `workload_drive` only; mutually exclusive with
+`python_dll_clang=on`, `python_jit=on`, and `wsl=on`) builds and caches a
+compiler-matched `python313.dll` outside timed Build/Test and activates it via
+the transactional `Initialize-HoblPythonDll` / `Restore-HoblPythonDll`
+backup-and-restore path:
 
-- `stock_pgo`: unpatched CPython `3.13.17` built with MSVC `PGInstrument` ->
-  `python -I -m test --pgo` -> `PGUpdate` using the auto-detected VS ARM64
-  `PlatformToolset` (`v143` preferred, else highest installed `v14x`).
-- `hybrid_pgo`: exact same MSVC PGO pipeline with
-  `cpython-313-win-hybrid-mimalloc-raw.patch` applied (`pymalloc <=512B` plus
-  vendored `mimalloc` for `PYMEM_DOMAIN_RAW` / `>512B`).
+- `stock_pgo` / `hybrid_pgo`: unpatched vs `cpython-313-win-hybrid-mimalloc-raw.patch`
+  (`pymalloc <=512B` plus vendored `mimalloc` for `PYMEM_DOMAIN_RAW` / `>512B`)
+  built with full MSVC `PGInstrument` -> `python -I -m test --pgo` -> `PGUpdate`
+  using the auto-detected VS ARM64 `PlatformToolset` (`v143` preferred, else
+  highest installed `v14x`). Strict `PGU` verification is enforced; VS editions
+  that emit `LNK4256` (ARM64 PGO unavailable) fail fast rather than silently
+  mislabelling LTCG as PGO.
+- `stock_ltcg` / `hybrid_ltcg`: unpatched vs `cpython-313-win-hybrid-mimalloc-raw.patch`
+  built with MSVC Release `/GL + /LTCG` (verified via `dumpbin /headers` `LTCG`
+  marker), enabling a compiler-fair `Hybrid_MiRaw` A/B on DUTs whose VS edition
+  disables ARM64 PGO (`LNK4256`).
 
 Artifacts cache under `<WorkloadRoot>\py313-dll-cache\3.13.17-<variant>-<toolset>-<patchhash8>\`
-with lock serialization, `*.pgc` count and `dumpbin /headers` `PGU` verification,
+with lock serialization, header verification (`PGU` for PGO, `LTCG` for LTCG),
 and a `tracemalloc`/`ast`/`zlib` smoke test. Run logs and trial receipts record
 `python_dll_build`, `python_dll_build_sha256`, and `python_dll_build_toolset`.
 No re-prep or committed `.dll` binaries are required.

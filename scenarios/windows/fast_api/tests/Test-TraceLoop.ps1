@@ -960,7 +960,7 @@ $invalidClang = $false
 try { & $bindClang -PythonDllClang invalid | Out-Null } catch { $invalidClang = $true }
 Assert $invalidClang 'Runner accepted an invalid Clang DLL selection.'
 $bindDllBuild = [scriptblock]::Create($runnerParameters + "`n`$PythonDllBuild")
-Assert ((& $bindDllBuild) -eq 'off' -and (& $bindDllBuild -PythonDllBuild stock_pgo) -eq 'stock_pgo' -and (& $bindDllBuild -PythonDllBuild hybrid_pgo) -eq 'hybrid_pgo') 'PythonDllBuild defaults/override changed.'
+Assert ((& $bindDllBuild) -eq 'off' -and (& $bindDllBuild -PythonDllBuild stock_pgo) -eq 'stock_pgo' -and (& $bindDllBuild -PythonDllBuild hybrid_pgo) -eq 'hybrid_pgo' -and (& $bindDllBuild -PythonDllBuild stock_ltcg) -eq 'stock_ltcg' -and (& $bindDllBuild -PythonDllBuild hybrid_ltcg) -eq 'hybrid_ltcg') 'PythonDllBuild defaults/override changed.'
 $invalidDllBuild = $false
 try { & $bindDllBuild -PythonDllBuild invalid | Out-Null } catch { $invalidDllBuild = $true }
 Assert $invalidDllBuild 'Runner accepted an invalid PythonDllBuild selection.'
