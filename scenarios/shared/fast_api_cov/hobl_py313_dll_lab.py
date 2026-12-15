@@ -120,18 +120,38 @@ def detect_platform_toolset(vs_root):
     return max(candidates.items(), key=lambda item: item[1])[0]
 
 
+def _is_arm64_pe(path):
+    try:
+        with Path(path).open("rb") as handle:
+            dos = handle.read(64)
+            if len(dos) < 64 or dos[:2] != b"MZ":
+                return False
+            pe_offset = int.from_bytes(dos[60:64], "little")
+            handle.seek(pe_offset)
+            pe_hdr = handle.read(6)
+            if len(pe_hdr) < 6 or pe_hdr[:4] != b"PE\x00\x00":
+                return False
+            machine = int.from_bytes(pe_hdr[4:6], "little")
+            return machine == 0xAA64
+    except OSError:
+        return False
+
+
 def find_pgort140(vs_root, toolset):
     msvc_root = Path(vs_root) / "VC" / "Tools" / "MSVC"
     if not msvc_root.is_dir():
         raise FileNotFoundError(f"MSVC tools directory missing under {vs_root}")
     found = []
+    for candidate in msvc_root.glob("*/bin/arm64/pgort140.dll"):
+        if candidate.is_file() and "onecore" not in {p.lower() for p in candidate.parts} and _is_arm64_pe(candidate):
+            found.append(("arm64", candidate.parents[2].name, candidate))
     for host in ("Hostarm64", "Hostx64", "Hostx86"):
         for candidate in msvc_root.glob(f"*/bin/{host}/arm64/pgort140.dll"):
-            if candidate.is_file():
+            if candidate.is_file() and "onecore" not in {p.lower() for p in candidate.parts} and _is_arm64_pe(candidate):
                 found.append((host, candidate.parents[3].name, candidate))
     if not found:
         raise FileNotFoundError(f"pgort140.dll for ARM64 not found under {msvc_root}")
-    # Prefer matching MSVC major/minor family for v143 (14.3x/14.4x) vs v145 (14.5x), and Hostarm64.
+    # Prefer matching MSVC major/minor family for v143 (14.3x/14.4x) vs v145 (14.5x), then Hostarm64/arm64, then highest version.
     def sort_key(item):
         host, ver, _ = item
         parts = tuple(int(p) for p in ver.split(".") if p.isdigit())
@@ -142,7 +162,7 @@ def find_pgort140(vs_root, toolset):
             family_match = 1 if minor >= 50 else 0
         else:
             family_match = 0
-        host_pref = 2 if host == "Hostarm64" else (1 if host == "Hostx64" else 0)
+        host_pref = 2 if host in ("Hostarm64", "arm64") else (1 if host == "Hostx64" else 0)
         return (family_match, host_pref, parts)
     found.sort(key=sort_key, reverse=True)
     return found[0][2]

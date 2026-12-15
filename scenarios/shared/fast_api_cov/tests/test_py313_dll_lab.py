@@ -41,17 +41,40 @@ class Py313DllLabTests(unittest.TestCase):
             (vs / "MSBuild/Microsoft/VC/v170/Platforms/ARM64/PlatformToolsets/v143").mkdir(parents=True)
             self.assertEqual(dll_lab.detect_platform_toolset(vs), "v143")
 
+    @staticmethod
+    def _fake_pe(machine=0xAA64):
+        header = bytearray(64)
+        header[0:2] = b"MZ"
+        header[60:64] = (64).to_bytes(4, "little")
+        return bytes(header) + b"PE\x00\x00" + machine.to_bytes(2, "little")
+
     def test_find_pgort140_matches_toolset_family_and_host_preference(self):
+        arm64_pe = self._fake_pe(0xAA64)
+        x64_pe = self._fake_pe(0x8664)
         with tempfile.TemporaryDirectory(prefix="vs-pgort-") as temp:
             vs = Path(temp)
             p143_x64 = vs / "VC/Tools/MSVC/14.42.34433/bin/Hostx64/arm64/pgort140.dll"
             p143_arm = vs / "VC/Tools/MSVC/14.42.34433/bin/Hostarm64/arm64/pgort140.dll"
             p145_arm = vs / "VC/Tools/MSVC/14.52.37025/bin/Hostarm64/arm64/pgort140.dll"
+            p145_wrong_arch = vs / "VC/Tools/MSVC/14.59.99999/bin/Hostarm64/arm64/pgort140.dll"
             for p in (p143_x64, p143_arm, p145_arm):
                 p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_bytes(b"dll")
+                p.write_bytes(arm64_pe)
+            p145_wrong_arch.parent.mkdir(parents=True, exist_ok=True)
+            p145_wrong_arch.write_bytes(x64_pe)
             self.assertEqual(dll_lab.find_pgort140(vs, "v143"), p143_arm)
             self.assertEqual(dll_lab.find_pgort140(vs, "v145"), p145_arm)
+
+    def test_find_pgort140_supports_vs2022_bin_arm64_layout_without_host_dir(self):
+        arm64_pe = self._fake_pe(0xAA64)
+        with tempfile.TemporaryDirectory(prefix="vs2022-pgort-") as temp:
+            vs = Path(temp)
+            p_older = vs / "VC/Tools/MSVC/14.42.34433/bin/arm64/pgort140.dll"
+            p_newer = vs / "VC/Tools/MSVC/14.44.35207/bin/arm64/pgort140.dll"
+            for p in (p_older, p_newer):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(arm64_pe)
+            self.assertEqual(dll_lab.find_pgort140(vs, "v143"), p_newer)
 
     def test_pure_python_unified_patch_applier_exact_match_and_fail_fast(self):
         patch_text = (
