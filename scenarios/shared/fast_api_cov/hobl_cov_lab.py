@@ -980,7 +980,8 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
              cov_bulk_combine="off", pytest_no_double_gc="off", pytest_fast_ctrl_exit="off", pytest_parallel_rmrf="off",
              win_fast_platform="off", win_lazy_mimetypes="off", python_mimalloc="off",
              win_timeout_watchdog="off", win_venv_symlink="off", anyio_thread_cache="off", collect_stat_cache="off",
-             xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off", argon2_neon="off"):
+             xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off", argon2_neon="off",
+             python_dll_build="off", python_dll_build_sha256="", python_dll_build_toolset=""):
     expected = identity(overlay, cov_winabs, realpath_variant, proactor_wakeup, cov_numbits, cov_sqlite_keepopen,
                         xdist_parallel_start, xdist_early_exit, cov_buffered_lines, xdist_no_dup_cov, win_nt_finalpath, protobuf_upb,
                         cov_sysmon, xdist_fast_worker_exit, python_jit,
@@ -1063,7 +1064,9 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
     if not all(math.isfinite(value) and value >= 0 for value in times.values()):
         raise ValueError("Invalid benchmark timings")
     receipt.update(times, workers_requested=workers, loop=loop, pytest_exit_code=exit_code,
-                   run_id=overlay.parent.name, utc=datetime.now(timezone.utc).isoformat())
+                   run_id=overlay.parent.name, utc=datetime.now(timezone.utc).isoformat(),
+                   python_dll_build=python_dll_build, python_dll_build_sha256=python_dll_build_sha256,
+                   python_dll_build_toolset=python_dll_build_toolset)
     encoded = json.dumps(receipt, allow_nan=False)
     receipt_path.write_text(encoded + "\n", encoding="utf-8")
     with trials.open("a", encoding="utf-8", newline="\n") as stream:
@@ -1095,6 +1098,9 @@ if __name__ == "__main__":
     result.add_argument("--workers", required=True)
     result.add_argument("--loop", type=int, required=True)
     result.add_argument("--exit-code", type=int, required=True)
+    result.add_argument("--python-dll-build", choices=("off", "stock_pgo", "hybrid_pgo"), default="off")
+    result.add_argument("--python-dll-build-sha256", default="")
+    result.add_argument("--python-dll-build-toolset", default="")
     for command in (prep, result):
         command.add_argument("--cov-winabs", choices=("off", "on"), default="off")
         command.add_argument("--realpath-variant", choices=("off", "stock", "exact"), default="off")
@@ -1146,6 +1152,7 @@ if __name__ == "__main__":
                      args.cov_bulk_combine, args.pytest_no_double_gc, args.pytest_fast_ctrl_exit, args.pytest_parallel_rmrf,
                      args.win_fast_platform, args.win_lazy_mimetypes, args.python_mimalloc,
                      args.win_timeout_watchdog, args.win_venv_symlink, args.anyio_thread_cache, args.collect_stat_cache,
-                     args.xdist_fast_loadgroup, args.win_direct_git, args.xdist_file_dispatch, args.argon2_neon)
+                     args.xdist_fast_loadgroup, args.win_direct_git, args.xdist_file_dispatch, args.argon2_neon,
+                     args.python_dll_build, args.python_dll_build_sha256, args.python_dll_build_toolset)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f" ERROR - Coverage variant: {error}")

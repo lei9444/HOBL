@@ -64,6 +64,7 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'xdist_file_dispatch', 'on', desc="Use controller file-unit discovery with on-demand worker collection and time-adaptive sub-file splitting.", valOptions=['off', 'on'])
     Params.setDefault(module, 'win_direct_git', 'on', desc="Bypass Windows Git cmd wrapper during pytest by inserting native Git bin immediately before Git\\cmd on process PATH.", valOptions=['off', 'on'])
     Params.setDefault(module, 'argon2_neon', 'off', desc="Build and stage native Windows ARM64 NEON Argon2 CFFI binding from approved feed; independent of opt_profile.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'python_dll_build', 'off', desc="Build/cache MSVC PGO python313.dll (stock_pgo or hybrid_pgo) and temporarily swap into the private workload runtime (Windows ARM64 Python 3.13.17 + workload_drive only); independent of opt_profile.", valOptions=['off', 'stock_pgo', 'hybrid_pgo'])
     Params.setDefault(module, 'python_dll_clang', 'off', desc="Temporarily use the DUT-staged python313_clang23_full_lto_lse_pgo.dll or python314_clang23_tailcall_full_lto_lse_pgo.dll in the matching private workload runtime (Windows ARM64 3.13.17/3.14.10).", valOptions=['off', 'on'])
     Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
     Params.setDefault(module, 'ppm_tune', 'on', desc="Temporarily tune Windows AC PPM and restore original scheme/overlay values; defer to the global ppm_tune tool when enabled.", valOptions=['off', 'on'])
@@ -156,19 +157,26 @@ class FastApi(core.app_scenario.Scenario):
         self.argon2_neon = Params.get(self.module, 'argon2_neon')
         if self.argon2_neon not in ('off', 'on'):
             raise ValueError(f"{self.module}:argon2_neon must be 'off' or 'on'.")
+        self.python_dll_build = Params.get(self.module, 'python_dll_build')
+        if self.python_dll_build not in ('off', 'stock_pgo', 'hybrid_pgo'):
+            raise ValueError(f"{self.module}:python_dll_build must be 'off', 'stock_pgo' or 'hybrid_pgo'.")
         self.python_dll_clang = Params.get(self.module, 'python_dll_clang')
         if self.python_dll_clang not in ('off', 'on'):
             raise ValueError(f"{self.module}:python_dll_clang must be 'off' or 'on'.")
-        if self.python_jit == 'on' and self.python_dll_clang == 'on':
-            raise ValueError(f"{self.module}:python_jit=on cannot be combined with python_dll_clang=on.")
-        if self.wsl == 'on' and (self.python_jit == 'on' or self.python_dll_clang == 'on' or self.argon2_neon == 'on'):
-            raise ValueError(f"{self.module}:wsl=on requires python_jit=off, python_dll_clang=off and argon2_neon=off.")
+        if self.python_dll_build != 'off' and self.python_dll_clang == 'on':
+            raise ValueError(f"{self.module}:python_dll_build cannot be combined with python_dll_clang=on.")
+        if self.python_jit == 'on' and (self.python_dll_clang == 'on' or self.python_dll_build != 'off'):
+            raise ValueError(f"{self.module}:python_jit=on cannot be combined with python_dll_clang=on or python_dll_build.")
+        if self.wsl == 'on' and (self.python_jit == 'on' or self.python_dll_clang == 'on' or self.python_dll_build != 'off' or self.argon2_neon == 'on'):
+            raise ValueError(f"{self.module}:wsl=on requires python_jit=off, python_dll_clang=off, python_dll_build=off and argon2_neon=off.")
         drive = Params.get(self.module, 'workload_drive').strip()
         if self.wsl == 'on':
             logging.info("FastAPI WSL2 uses native Linux ext4, ignoring workload_drive=%s; no Windows drive probe.", drive)
             drive = ''
         if self.python_dll_clang == 'on' and (self.python_version not in ('3.13.17', '3.14.10') or not drive):
             raise ValueError(f"{self.module}:python_dll_clang requires python_version=3.13.17 or 3.14.10 and a workload_drive.")
+        if self.python_dll_build != 'off' and (self.python_version != '3.13.17' or not drive):
+            raise ValueError(f"{self.module}:python_dll_build requires python_version=3.13.17 and a workload_drive.")
         venv_name = '.venv' if self.python_version == '3.12.10' else '.venv-' + self.python_version
         selection = Params.get(self.module, 'trace_loop')
         self.scenario_managed_trace = selection != '0'
@@ -248,7 +256,7 @@ class FastApi(core.app_scenario.Scenario):
             for name in windows_only:
                 setattr(self, name, 'off')
         logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,
-                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'argon2_neon', 'python_dll_clang', 'cpu_only', 'ppm_tune', 'python_jit', 'python_mimalloc', 'wsl', 'defender_exclude')))
+                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'argon2_neon', 'python_dll_build', 'python_dll_clang', 'cpu_only', 'ppm_tune', 'python_jit', 'python_mimalloc', 'wsl', 'defender_exclude')))
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -335,7 +343,8 @@ class FastApi(core.app_scenario.Scenario):
                      "hobl_win_stdlib_lab.py", "pytest-timeout-watchdog.patch", "anyio-thread-cache.patch",
                      "hobl_thread_cache.py", "coverage-inorout-fast.patch", "pytest-collect-stat-cache.patch", "hobl_collect_cache.py",
                      "xdist-fast-loadgroup.patch", "hobl_xdist_file_dispatch.py", "xdist-file-dispatch.patch", "pytest-direct-file-collect.patch",
-                     "hobl_argon2_neon.py", "argon2-blamka-round-neon.h", "argon2-opt-neon.c"):
+                     "hobl_argon2_neon.py", "argon2-blamka-round-neon.h", "argon2-opt-neon.c",
+                     "hobl_py313_dll_lab.py", "cpython-313-win-hybrid-mimalloc-raw.patch"):
             self._upload(os.path.join("scenarios", "shared", "fast_api_cov", name), self.target, check_modified=False)
 
         if needs_prep:
@@ -533,6 +542,7 @@ class FastApi(core.app_scenario.Scenario):
                             f' -AnyioThreadCache {self.anyio_thread_cache} -CollectStatCache {self.collect_stat_cache}'
                             f' -XdistFastLoadgroup {self.xdist_fast_loadgroup} -XdistFileDispatch {self.xdist_file_dispatch} -WinDirectGit {self.win_direct_git}'
                             f' -Argon2Neon {self.argon2_neon}'
+                            f' -PythonDllBuild {self.python_dll_build}'
                             f' -PythonDllClang {self.python_dll_clang}'
                             f' -CpuOnly {self.cpu_only}'
                             f'{self.drive_arg}{trace_arg}'], timeout=3600)

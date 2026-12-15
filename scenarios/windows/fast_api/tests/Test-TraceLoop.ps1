@@ -361,6 +361,11 @@ if ($Case) {
     $WinDirectGit = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $ProtobufUpb = if ($Case -eq 'SelectedSerial') { 'off' } else { 'on' }
     $Argon2Neon = if ($Case -eq 'Selected') { 'on' } else { 'off' }
+    $PythonDllBuild = 'off'
+    $pythonDllBuildSha256 = ''
+    $pythonDllBuildToolset = ''
+    $overrideDllPath = ''
+    $overrideDllLabel = 'Clang-CL'
     $logSuffix = if ($Case -in 'Default', 'CpuDefault') { 'x64' } else { 'ARM64' }
     $env:PIP_INDEX_URL = 'https://packagefeedproxy.microsoft.io/pypi/simple'
     $LoopNum = 2
@@ -695,8 +700,40 @@ function Test-DllVersion {
             }
         }
         Assert (-not @(Get-ChildItem -LiteralPath $runtime -Filter '*.tmp').Count) 'DLL transaction leaked a partial copy.'
+        # Verify explicit -OverrideDllPath (used by python_dll_build) swaps/restores cleanly and rejects paths outside workload root.
+        $customDir = Join-Path $root 'py313-dll-cache\3.13.17-hybrid_pgo-v145-3d5cd8df'
+        New-Item -ItemType Directory -Path $customDir -Force | Out-Null
+        $customDll = Join-Path $customDir $DllName
+        [IO.File]::WriteAllText($customDll, 'hybrid-pgo')
+        $customHash = Get-HoblPythonDllHash $customDll
+        $cState = @{ RestoreRequired = $false; Lock = $null }
+        try {
+            Initialize-HoblPythonDll -State $cState -Workload $workload -WorkloadDrive $drive `
+                -PythonVersion $RuntimeVersion -Architecture 'ARM64' -Selection on `
+                -OverrideDllPath $customDll -OverrideLabel 'MSVC PGO (hybrid_pgo/v145)'
+            Assert ((Get-HoblPythonDllHash $runtimeDll) -eq $customHash) 'Explicit OverrideDllPath did not activate.'
+            Assert ((Get-HoblPythonDllHash $backupDll) -eq $stockHash) 'Explicit OverrideDllPath did not preserve stock backup.'
+        } finally {
+            try { Restore-HoblPythonDll $cState } finally { if ($cState.Lock) { $cState.Lock.Dispose() } }
+        }
+        Assert ((Get-HoblPythonDllHash $runtimeDll) -eq $stockHash -and -not (Test-Path -LiteralPath $backupDll)) 'Explicit OverrideDllPath did not restore stock DLL.'
+        $outside = Join-Path ([IO.Path]::GetTempPath()) "outside-$DllName"
+        [IO.File]::WriteAllText($outside, 'outside')
+        $outsideRejected = $false
+        $oState = @{ RestoreRequired = $false; Lock = $null }
+        try {
+            Initialize-HoblPythonDll -State $oState -Workload $workload -WorkloadDrive $drive `
+                -PythonVersion $RuntimeVersion -Architecture 'ARM64' -Selection on `
+                -OverrideDllPath $outside -OverrideLabel 'MSVC PGO'
+        } catch { $outsideRejected = $true }
+        finally {
+            if ($oState.Lock) { $oState.Lock.Dispose() }
+            Remove-Item -LiteralPath $outside -Force -ErrorAction SilentlyContinue
+        }
+        Assert $outsideRejected 'OverrideDllPath outside the private workload root was not refused.'
         Assert (($messages -join "`n").Contains("Recovering stock $DllName")) 'Recovery was not logged.'
         Assert (($messages -join "`n").Contains("Activated Clang-CL $DllName")) 'Activation was not logged.'
+        Assert (($messages -join "`n").Contains("Activated MSVC PGO (hybrid_pgo/v145) $DllName")) 'MSVC PGO override activation was not logged.'
         Assert (($messages -join "`n").Contains("Restored stock $DllName")) 'Restoration was not logged.'
         Write-Host "PASS: $RuntimeVersion $DllName activation, restore, interrupted recovery and lock/reparse refusal."
     } finally {
@@ -922,6 +959,11 @@ Assert ((& $bindClang) -eq 'off' -and (& $bindClang -PythonDllClang on) -eq 'on'
 $invalidClang = $false
 try { & $bindClang -PythonDllClang invalid | Out-Null } catch { $invalidClang = $true }
 Assert $invalidClang 'Runner accepted an invalid Clang DLL selection.'
+$bindDllBuild = [scriptblock]::Create($runnerParameters + "`n`$PythonDllBuild")
+Assert ((& $bindDllBuild) -eq 'off' -and (& $bindDllBuild -PythonDllBuild stock_pgo) -eq 'stock_pgo' -and (& $bindDllBuild -PythonDllBuild hybrid_pgo) -eq 'hybrid_pgo') 'PythonDllBuild defaults/override changed.'
+$invalidDllBuild = $false
+try { & $bindDllBuild -PythonDllBuild invalid | Out-Null } catch { $invalidDllBuild = $true }
+Assert $invalidDllBuild 'Runner accepted an invalid PythonDllBuild selection.'
 $bindCpu = [scriptblock]::Create($runnerParameters + "`n`$CpuOnly")
 Assert ((& $bindCpu) -eq 'off' -and (& $bindCpu -CpuOnly on) -eq 'on') 'CPU-only defaults/override changed.'
 $invalidCpu = $false

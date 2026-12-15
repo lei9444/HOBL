@@ -1,0 +1,97 @@
+--- a/Include/internal/pycore_pymem_init.h
++++ b/Include/internal/pycore_pymem_init.h
+@@ -16,7 +16,15 @@
+ extern void * _PyMem_RawCalloc(void *, size_t, size_t);
+ extern void * _PyMem_RawRealloc(void *, void *, size_t);
+ extern void _PyMem_RawFree(void *, void *);
++#if defined(MS_WINDOWS) && defined(WITH_MIMALLOC) && defined(WITH_PYMALLOC) && !defined(Py_GIL_DISABLED)
++extern void * _PyMem_MiRawMalloc(void *, size_t);
++extern void * _PyMem_MiRawCalloc(void *, size_t, size_t);
++extern void * _PyMem_MiRawRealloc(void *, void *, size_t);
++extern void _PyMem_MiRawFree(void *, void *);
++#define PYRAW_ALLOC {NULL, _PyMem_MiRawMalloc, _PyMem_MiRawCalloc, _PyMem_MiRawRealloc, _PyMem_MiRawFree}
++#else
+ #define PYRAW_ALLOC {NULL, _PyMem_RawMalloc, _PyMem_RawCalloc, _PyMem_RawRealloc, _PyMem_RawFree}
++#endif
+ 
+ #ifdef Py_GIL_DISABLED
+ // Py_GIL_DISABLED requires mimalloc
+--- a/Objects/obmalloc.c
++++ b/Objects/obmalloc.c
+@@ -325,6 +325,41 @@
+ 
+ 
+ #ifdef WITH_MIMALLOC
++void *
++_PyMem_MiRawMalloc(void *Py_UNUSED(ctx), size_t size)
++{
++    if (size == 0) {
++        size = 1;
++    }
++    return mi_malloc(size);
++}
++
++void *
++_PyMem_MiRawCalloc(void *Py_UNUSED(ctx), size_t nelem, size_t elsize)
++{
++    if (nelem == 0 || elsize == 0) {
++        nelem = 1;
++        elsize = 1;
++    }
++    return mi_calloc(nelem, elsize);
++}
++
++void *
++_PyMem_MiRawRealloc(void *Py_UNUSED(ctx), void *ptr, size_t size)
++{
++    if (size == 0) {
++        size = 1;
++    }
++    return mi_realloc(ptr, size);
++}
++
++void
++_PyMem_MiRawFree(void *Py_UNUSED(ctx), void *ptr)
++{
++    mi_free(ptr);
++}
++
++#  define MIMALLOC_RAW_ALLOC {NULL, _PyMem_MiRawMalloc, _PyMem_MiRawCalloc, _PyMem_MiRawRealloc, _PyMem_MiRawFree}
+ #  define MIMALLOC_ALLOC {NULL, _PyMem_MiMalloc, _PyMem_MiCalloc, _PyMem_MiRealloc, _PyMem_MiFree}
+ #  define MIMALLOC_OBJALLOC {NULL, _PyObject_MiMalloc, _PyObject_MiCalloc, _PyObject_MiRealloc, _PyObject_MiFree}
+ #endif
+@@ -347,7 +382,11 @@
+ #  define PYMEM_ALLOC MIMALLOC_ALLOC
+ #  define PYOBJ_ALLOC MIMALLOC_OBJALLOC
+ #elif defined(WITH_PYMALLOC)
+-#  define PYRAW_ALLOC MALLOC_ALLOC
++#  if defined(MS_WINDOWS) && defined(WITH_MIMALLOC)
++#    define PYRAW_ALLOC MIMALLOC_RAW_ALLOC
++#  else
++#    define PYRAW_ALLOC MALLOC_ALLOC
++#  endif
+ #  define PYMEM_ALLOC PYMALLOC_ALLOC
+ #  define PYOBJ_ALLOC PYMALLOC_ALLOC
+ #else
+@@ -609,8 +648,8 @@
+     case PYMEM_ALLOCATOR_PYMALLOC:
+     case PYMEM_ALLOCATOR_PYMALLOC_DEBUG:
+     {
+-        PyMemAllocatorEx malloc_alloc = MALLOC_ALLOC;
+-        set_allocator_unlocked(PYMEM_DOMAIN_RAW, &malloc_alloc);
++        PyMemAllocatorEx raw_alloc = PYRAW_ALLOC;
++        set_allocator_unlocked(PYMEM_DOMAIN_RAW, &raw_alloc);
+ 
+         PyMemAllocatorEx pymalloc = PYMALLOC_ALLOC;
+         set_allocator_unlocked(PYMEM_DOMAIN_MEM, &pymalloc);
+@@ -707,7 +746,9 @@
+         return "malloc";
+     }
+ #ifdef WITH_PYMALLOC
+-    if (pymemallocator_eq(&_PyMem_Raw, &malloc_alloc) &&
++    PyMemAllocatorEx raw_alloc = PYRAW_ALLOC;
++    if ((pymemallocator_eq(&_PyMem_Raw, &raw_alloc) ||
++         pymemallocator_eq(&_PyMem_Raw, &malloc_alloc)) &&
+         pymemallocator_eq(&_PyMem, &pymalloc) &&
+         pymemallocator_eq(&_PyObject, &pymalloc))
+     {

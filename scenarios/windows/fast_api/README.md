@@ -1046,6 +1046,28 @@ KAT at session start. Receipts include `argon2_neon`, `argon2_neon_sha256`,
 `argon2_neon_path`, and `argon2_sdist_sha256`. No re-prep, venv edits, or
 committed binaries are required.
 
+### Windows ARM64 MSVC PGO `python313.dll` A/B (`stock_pgo` vs `hybrid_pgo`)
+
+`fast_api:python_dll_build=off|stock_pgo|hybrid_pgo` (default **off**,
+independent of `opt_profile`, Windows ARM64 Python `3.13.17` with a private
+`workload_drive` only; mutually exclusive with `python_dll_clang=on`,
+`python_jit=on`, and `wsl=on`) builds and caches an MSVC PGO `python313.dll`
+outside timed Build/Test and activates it via the transactional
+`Initialize-HoblPythonDll` / `Restore-HoblPythonDll` backup-and-restore path:
+
+- `stock_pgo`: unpatched CPython `3.13.17` built with MSVC `PGInstrument` ->
+  `python -I -m test --pgo` -> `PGUpdate` using the auto-detected VS ARM64
+  `PlatformToolset` (`v143` preferred, else highest installed `v14x`).
+- `hybrid_pgo`: exact same MSVC PGO pipeline with
+  `cpython-313-win-hybrid-mimalloc-raw.patch` applied (`pymalloc <=512B` plus
+  vendored `mimalloc` for `PYMEM_DOMAIN_RAW` / `>512B`).
+
+Artifacts cache under `<WorkloadRoot>\py313-dll-cache\3.13.17-<variant>-<toolset>-<patchhash8>\`
+with lock serialization, `*.pgc` count and `dumpbin /headers` `PGU` verification,
+and a `tracemalloc`/`ast`/`zlib` smoke test. Run logs and trial receipts record
+`python_dll_build`, `python_dll_build_sha256`, and `python_dll_build_toolset`.
+No re-prep or committed `.dll` binaries are required.
+
 ### Context-aware monitoring and acknowledged worker exit
 
 Both platforms default `cov_sysmon=on` and `xdist_fast_worker_exit=on`; change

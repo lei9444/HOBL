@@ -42,10 +42,14 @@ param(
     [ValidateSet('off', 'on')][string]$XdistFastLoadgroup = "on",
     [ValidateSet('off', 'on')][string]$XdistFileDispatch = "on",
     [ValidateSet('off', 'on')][string]$WinDirectGit = "on",
-    [ValidateSet('off', 'on')][string]$Argon2Neon = "off"
+    [ValidateSet('off', 'on')][string]$Argon2Neon = "off",
+    [ValidateSet('off', 'stock_pgo', 'hybrid_pgo')][string]$PythonDllBuild = "off"
 )
 if ($PythonJit -eq 'on' -and ($PythonVersion -notin '3.14.10', '3.15.2' -or $PythonDllClang -eq 'on')) {
     throw " ERROR - python_jit=on requires Python 3.14.10/3.15.2 without python_dll_clang."
+}
+if ($PythonDllBuild -ne 'off' -and ($PythonDllClang -eq 'on' -or $PythonJit -eq 'on' -or $PythonVersion -ne '3.13.17' -or -not $WorkloadDrive)) {
+    throw " ERROR - python_dll_build=$PythonDllBuild requires Python 3.13.17, a private workload drive, python_dll_clang=off and python_jit=off."
 }
 # Require PowerShell > 7
 $required = [version]"7.0"
@@ -255,7 +259,9 @@ function Restore-HoblPythonDll {
 
 function Initialize-HoblPythonDll {
     param([hashtable]$State, [hashtable]$Workload, [string]$WorkloadDrive,
-          [string]$PythonVersion, [string]$Architecture, [ValidateSet('off', 'on')][string]$Selection)
+          [string]$PythonVersion, [string]$Architecture, [ValidateSet('off', 'on')][string]$Selection,
+          [string]$OverrideDllPath = '', [string]$OverrideLabel = 'Clang-CL')
+    if (-not $OverrideLabel) { $OverrideLabel = 'Clang-CL' }
     $dllNames = @{
         '3.13.17' = @{ Runtime = 'python313.dll'; Override = 'python313_clang23_full_lto_lse_pgo.dll' }
         '3.14.10' = @{ Runtime = 'python314.dll'; Override = 'python314_clang23_tailcall_full_lto_lse_pgo.dll' }
@@ -277,7 +283,21 @@ function Initialize-HoblPythonDll {
     }
     $null = Get-HoblPythonDllFile (Join-Path $runtime '.hobl-runtime')
     $dllName = $dllNames[$PythonVersion].Runtime
-    $overrideDll = Join-Path $root $dllNames[$PythonVersion].Override
+    if ($OverrideDllPath) {
+        $overrideDll = [IO.Path]::GetFullPath($OverrideDllPath)
+        $rootPrefix = $root.TrimEnd('\') + '\'
+        if (-not $overrideDll.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+            throw " ERROR - Refusing override Python DLL outside the private workload root: $overrideDll"
+        }
+        for ($dirPath = Split-Path -Parent $overrideDll; $dirPath; $dirPath = Split-Path -Parent $dirPath) {
+            $dirInfo = Get-Item -LiteralPath $dirPath -Force -ErrorAction Stop
+            if ($dirInfo -isnot [IO.DirectoryInfo] -or ($dirInfo.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw " ERROR - Refusing a reparse point in the override Python DLL path: $($dirInfo.FullName)"
+            }
+        }
+    } else {
+        $overrideDll = Join-Path $root $dllNames[$PythonVersion].Override
+    }
     $runtimeDll = Join-Path $runtime $dllName
     $backupDll = Join-Path $runtime "$dllName.stock.bak"
     $State.Runtime = $runtimeDll
@@ -301,18 +321,18 @@ function Initialize-HoblPythonDll {
         "Preserving existing stock Python DLL backup: $backupDll (SHA-256: $($State.StockHash))" | log
     } else {
         if ($runtimeHash -eq $overrideHash) {
-            throw " ERROR - Runtime DLL already matches the Clang DLL without a stock backup; refusing to back it up."
+            throw " ERROR - Runtime DLL already matches the $OverrideLabel DLL without a stock backup; refusing to back it up."
         }
         Copy-HoblPythonDllVerified -Source $runtimeDll -Destination $backupDll -ExpectedHash $runtimeHash
         $State.StockHash = $runtimeHash
         $State.RestoreRequired = $true
     }
     if ($Selection -eq 'off') {
-        "Recovering stock $dllName from a previously interrupted Clang run: $backupDll" | log
+        "Recovering stock $dllName from a previously interrupted override run: $backupDll" | log
         Restore-HoblPythonDll $State
     } else {
         Copy-HoblPythonDllVerified -Source $overrideDll -Destination $runtimeDll -ExpectedHash $overrideHash -Overwrite
-        "Activated Clang-CL $dllName from $overrideDll (SHA-256: $overrideHash); stock backup: $backupDll" | log
+        "Activated $OverrideLabel $dllName from $overrideDll (SHA-256: $overrideHash); stock backup: $backupDll" | log
     }
 }
 
@@ -629,8 +649,33 @@ $testExitCode = $null
 $savedPythonJit = [Environment]::GetEnvironmentVariable('PYTHON_JIT', 'Process')
 try {
 $env:PYTHON_JIT = if ($PythonJit -eq 'on') { '1' } else { '0' }
+$pythonDllBuildSha256 = ''
+$pythonDllBuildToolset = ''
+$overrideDllPath = ''
+$overrideDllLabel = 'Clang-CL'
+if ($PythonDllBuild -ne 'off') {
+    if ($logSuffix -ne 'ARM64' -or $PythonVersion -ne '3.13.17' -or -not $WorkloadDrive) {
+        throw " ERROR - python_dll_build=$PythonDllBuild requires Windows ARM64, Python 3.13.17 and a private workload drive."
+    }
+    $py313DllCache = Join-Path (Split-Path -Parent $workload.Venv) "py313-dll-cache"
+    $dllBuildJson = Join-Path $LOG_DIR "py313_dll_build.json"
+    $runtimePython = Join-Path $workload.Runtime "python.exe"
+    & $runtimePython -I -B "$PSScriptRoot\hobl_py313_dll_lab.py" prepare `
+        --variant $PythonDllBuild --cache $py313DllCache --runtime $workload.Runtime --json-out $dllBuildJson 2>&1 | log
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $dllBuildJson -PathType Leaf)) {
+        throw " ERROR - Failed to prepare python_dll_build=$PythonDllBuild."
+    }
+    $dllBuildInfo = Get-Content -LiteralPath $dllBuildJson -Raw -ErrorAction Stop | ConvertFrom-Json
+    $overrideDllPath = [string]$dllBuildInfo.dll_path
+    $pythonDllBuildSha256 = [string]$dllBuildInfo.dll_sha256
+    $pythonDllBuildToolset = [string]$dllBuildInfo.toolset
+    $overrideDllLabel = "MSVC PGO ($PythonDllBuild/$pythonDllBuildToolset)"
+    "python_dll_build=$PythonDllBuild python_dll_build_toolset=$pythonDllBuildToolset python_dll_build_sha256=$pythonDllBuildSha256 path=$overrideDllPath" | log
+}
 Initialize-HoblPythonDll -State $dllState -Workload $workload -WorkloadDrive $WorkloadDrive `
-    -PythonVersion $PythonVersion -Architecture $logSuffix -Selection $PythonDllClang
+    -PythonVersion $PythonVersion -Architecture $logSuffix `
+    -Selection $(if ($PythonDllBuild -and $PythonDllBuild -ne 'off') { 'on' } else { $PythonDllClang }) `
+    -OverrideDllPath $overrideDllPath -OverrideLabel $overrideDllLabel
 Initialize-HoblVenvLauncher -State $venvLinkState -Workload $workload -PythonVersion $PythonVersion -Selection $WinVenvSymlink
 $reprep = "Remove this configuration's FastAPI marker (see hobl.log) from $scriptDrive\hobl_bin\prep_status on the DUT and re-run."
 if ($CpuOnly -eq 'off' -and -not (Test-Path -LiteralPath $workload.Checkout -PathType Container)) {
@@ -896,6 +941,7 @@ test_time,$testTime
         --xdist-fast-loadgroup $XdistFastLoadgroup.ToLowerInvariant() --xdist-file-dispatch $XdistFileDispatch.ToLowerInvariant() --win-direct-git $WinDirectGit.ToLowerInvariant() `
         --python-jit $PythonJit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb --argon2-neon $effectiveArgon2Neon `
+        --python-dll-build $PythonDllBuild --python-dll-build-sha256 $pythonDllBuildSha256 --python-dll-build-toolset $pythonDllBuildToolset `
         --trials (Join-Path $latestLogDir "fast_api_cov_trials.jsonl") `
         --receipt (Join-Path $LOG_DIR "fast_api_cov_receipt.json") --workers $Workers --loop $LoopNum --exit-code $testExitCode 2>&1 | log
     if ($LASTEXITCODE -ne 0) {
