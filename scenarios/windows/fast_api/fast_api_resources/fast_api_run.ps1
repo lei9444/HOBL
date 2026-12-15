@@ -41,7 +41,8 @@ param(
     [ValidateSet('off', 'on')][string]$CollectStatCache = "on",
     [ValidateSet('off', 'on')][string]$XdistFastLoadgroup = "on",
     [ValidateSet('off', 'on')][string]$XdistFileDispatch = "on",
-    [ValidateSet('off', 'on')][string]$WinDirectGit = "on"
+    [ValidateSet('off', 'on')][string]$WinDirectGit = "on",
+    [ValidateSet('off', 'on')][string]$Argon2Neon = "off"
 )
 if ($PythonJit -eq 'on' -and ($PythonVersion -notin '3.14.10', '3.15.2' -or $PythonDllClang -eq 'on')) {
     throw " ERROR - python_jit=on requires Python 3.14.10/3.15.2 without python_dll_clang."
@@ -749,10 +750,16 @@ foreach ($name in 'UV_INDEX', 'UV_EXTRA_INDEX_URL', 'UV_INDEX_URL', 'UV_FIND_LIN
 
 $labRoot = Join-Path (Split-Path -Parent $workload.Venv) ("cov-lab-" + [guid]::NewGuid().ToString("N"))
 $protobufCache = Join-Path (Split-Path -Parent $workload.Venv) "protobuf-upb-cache"
+$argon2Cache = Join-Path (Split-Path -Parent $workload.Venv) "argon2-neon-cache"
 $effectiveProtobufUpb = $ProtobufUpb.ToLowerInvariant()
+$effectiveArgon2Neon = $Argon2Neon.ToLowerInvariant()
 if ($logSuffix -ne "ARM64") {
     $effectiveProtobufUpb = "off"
     "Protobuf ARM64 overlay disabled on $logSuffix; retaining the installed win_amd64 protobuf wheel." | log
+    if ($effectiveArgon2Neon -eq "on") {
+        $effectiveArgon2Neon = "off"
+        "Argon2 NEON ARM64 overlay disabled on $logSuffix; retaining the installed win_amd64 argon2 wheel." | log
+    }
 }
 $overlay = Join-Path $labRoot $CovVariant.ToLowerInvariant()
 $coverageHelper = Join-Path $PSScriptRoot "hobl_cov_lab.py"
@@ -776,7 +783,8 @@ try {
         --anyio-thread-cache $AnyioThreadCache.ToLowerInvariant() --collect-stat-cache $CollectStatCache.ToLowerInvariant() `
         --xdist-fast-loadgroup $XdistFastLoadgroup.ToLowerInvariant() --xdist-file-dispatch $XdistFileDispatch.ToLowerInvariant() --win-direct-git $WinDirectGit.ToLowerInvariant() `
         --python-jit $PythonJit.ToLowerInvariant() `
-        --protobuf-upb $effectiveProtobufUpb --protobuf-cache $protobufCache --protobuf-index-url $env:PIP_INDEX_URL 2>&1 | log
+        --protobuf-upb $effectiveProtobufUpb --protobuf-cache $protobufCache --protobuf-index-url $env:PIP_INDEX_URL `
+        --argon2-neon $effectiveArgon2Neon --argon2-cache $argon2Cache --argon2-index-url $env:PIP_INDEX_URL 2>&1 | log
     if ($LASTEXITCODE -ne 0) { throw " ERROR - Could not prepare coverage variant '$CovVariant'; refusing to run." }
     $effectiveMimalloc = (Get-Content -LiteralPath (Join-Path $overlay 'settings.json') -Raw -ErrorAction Stop | ConvertFrom-Json).python_mimalloc_effective
     if ($effectiveMimalloc -notin 'on', 'off') { throw " ERROR - Invalid prepared mimalloc selection." }
@@ -887,7 +895,7 @@ test_time,$testTime
         --anyio-thread-cache $AnyioThreadCache.ToLowerInvariant() --collect-stat-cache $CollectStatCache.ToLowerInvariant() `
         --xdist-fast-loadgroup $XdistFastLoadgroup.ToLowerInvariant() --xdist-file-dispatch $XdistFileDispatch.ToLowerInvariant() --win-direct-git $WinDirectGit.ToLowerInvariant() `
         --python-jit $PythonJit.ToLowerInvariant() `
-        --protobuf-upb $effectiveProtobufUpb `
+        --protobuf-upb $effectiveProtobufUpb --argon2-neon $effectiveArgon2Neon `
         --trials (Join-Path $latestLogDir "fast_api_cov_trials.jsonl") `
         --receipt (Join-Path $LOG_DIR "fast_api_cov_receipt.json") --workers $Workers --loop $LoopNum --exit-code $testExitCode 2>&1 | log
     if ($LASTEXITCODE -ne 0) {

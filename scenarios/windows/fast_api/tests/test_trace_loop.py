@@ -472,6 +472,7 @@ class TraceLoopTests(unittest.TestCase):
             {'wsl': 'on', 'wsl_distro': '-Ubuntu'}, {'wsl': 'on', 'wsl_distro': 'a' * 65},
             {'wsl': 'on', 'wsl_distro': 'Ubuntu 24'}, {'wsl': 'on', 'wsl_distro': 'Ubuntu\n'},
             {'wsl': 'on', 'python_dll_clang': 'on', 'workload_drive': 'devdrive'},
+            {'wsl': 'on', 'argon2_neon': 'on'},
             {'wsl': 'on', 'python_jit': 'on', 'python_version': '3.15.2'},
         ]
         original = self.values.copy()
@@ -805,7 +806,7 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
                     self.assertEqual({name: getattr(self.scenario, name) for name in all_on}, expected)
                     profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
                     logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
-                    self.assertEqual(logged, {**expected, 'python_dll_clang': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'python_jit': 'off', 'python_mimalloc': 'off', 'wsl': 'off', 'defender_exclude': 'off'})
+                    self.assertEqual(logged, {**expected, 'argon2_neon': 'off', 'python_dll_clang': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'python_jit': 'off', 'python_mimalloc': 'off', 'wsl': 'off', 'defender_exclude': 'off'})
                     self.assertEqual({name: self.values['fast_api', name] for name in all_on}, individual)
                     self.scenario.checkPrepStatus.assert_called_once_with(['fast_api13_py3_13_17'])
                     self.scenario.runTest()
@@ -818,6 +819,34 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
                             self.assertIsNotNone(match, command)
                             self.assertEqual(match[1], value)
                         self.assertNotIn('-OptProfile', command)
+
+    def test_argon2_neon_is_independent_of_presets_and_uploads_sources(self):
+        s = self.scenario
+        self.assertEqual(self.values['fast_api', 'argon2_neon'], 'off')
+        for profile in ('custom', 'all', 'windows_only', 'stock'):
+            for selection in ('off', 'on'):
+                with self.subTest(profile=profile, selection=selection):
+                    self.values.update({('fast_api', 'opt_profile'): profile, ('fast_api', 'argon2_neon'): selection})
+                    s._call.reset_mock()
+                    s._upload.reset_mock()
+                    with self.assertLogs(level='INFO') as captured:
+                        s.setUp()
+                    self.assertEqual(s.argon2_neon, selection)
+                    self.assertTrue(any(f'argon2_neon={selection}' in row and f'opt_profile={profile};' in row
+                                        for row in captured.output))
+                    uploaded = {Path(call.args[0]).name for call in s._upload.call_args_list}
+                    for name in ('hobl_argon2_neon.py', 'argon2-blamka-round-neon.h', 'argon2-opt-neon.c'):
+                        self.assertIn(name, uploaded)
+                    s.runTest()
+                    self.assertTrue(all(f'-Argon2Neon {selection}' in cmd for cmd in self.commands('fast_api_run.ps1')))
+        for invalid in ('', 'ON', 'invalid', 'off -Other'):
+            self.values['fast_api', 'argon2_neon'] = invalid
+            s._call.reset_mock()
+            s._upload.reset_mock()
+            with self.assertRaisesRegex(ValueError, 'argon2_neon'):
+                s.setUp()
+            s._call.assert_not_called()
+            s._upload.assert_not_called()
 
     def test_clang_dll_toggle_is_independent_of_every_profile(self):
         s = self.scenario

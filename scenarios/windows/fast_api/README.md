@@ -1029,6 +1029,23 @@ wall time on the DUT, separating cold setup from repeated measured loops.
 Local native builds and worker/telemetry coverage parity are not a Lab speedup
 measurement.
 
+### Windows ARM64 native Argon2 NEON
+
+`fast_api:argon2_neon=off|on` (default **off**, independent of `opt_profile`,
+Windows ARM64 only; rejected with `wsl=on` and disabled on x64) builds a
+private NEON-accelerated `_argon2_cffi_bindings._ffi` extension from the
+approved proxy's `argon2-cffi-bindings==25.1.0` source archive (pinned SHA-256
+`b957f3e6ea4d55d820e40ff76f450952807013d361a65d7f28acc0acbf29229d`) plus the
+verbatim `argon2-blamka-round-neon.h` and `argon2-opt-neon.c` sources.
+
+Compilation runs **outside timed Build/Test and selected ETL capture** using
+VS ARM64 tools discovered via `vswhere`, caching into `<WorkloadRoot>\argon2-neon-cache\25.1.0-<abi>-win_arm64`
+with lock serialization and SHA-256 metadata attestation. Controller and workers
+verify `_argon2_cffi_bindings._ffi.__file__`, binary SHA-256, and an Argon2id
+KAT at session start. Receipts include `argon2_neon`, `argon2_neon_sha256`,
+`argon2_neon_path`, and `argon2_sdist_sha256`. No re-prep, venv edits, or
+committed binaries are required.
+
 ### Context-aware monitoring and acknowledged worker exit
 
 Both platforms default `cov_sysmon=on` and `xdist_fast_worker_exit=on`; change

@@ -400,7 +400,8 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
             cov_bulk_combine="off", pytest_no_double_gc="off", pytest_fast_ctrl_exit="off", pytest_parallel_rmrf="off",
             win_fast_platform="off", win_lazy_mimetypes="off", python_mimalloc="off",
             win_timeout_watchdog="off", win_venv_symlink="off", anyio_thread_cache="off", collect_stat_cache="off",
-            xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off"):
+            xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off",
+            argon2_neon="off", argon2_cache=None, argon2_index_url=None):
     if overlay.name not in VARIANTS:
         raise ValueError(f"Unknown coverage lab variant: {overlay.name}")
     if (cov_winabs not in ("off", "on") or realpath_variant not in ("off", "stock", "exact")
@@ -413,12 +414,14 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
             or any(value not in ("off", "on") for value in (cov_bulk_combine, pytest_no_double_gc, pytest_fast_ctrl_exit, pytest_parallel_rmrf,
                                                             win_fast_platform, win_lazy_mimetypes, python_mimalloc,
                                                             win_timeout_watchdog, win_venv_symlink, anyio_thread_cache, collect_stat_cache,
-                                                            xdist_fast_loadgroup, win_direct_git, xdist_file_dispatch))):
+                                                            xdist_fast_loadgroup, win_direct_git, xdist_file_dispatch, argon2_neon))):
         raise ValueError("Invalid Windows path optimization selection")
     if (cov_winabs != "off" or realpath_variant != "off" or proactor_wakeup != "off" or win_nt_finalpath != "off") and sys.platform != "win32":
         raise ValueError("Path optimizations require Windows")
     if protobuf_upb == "on":
         load_helper("hobl_protobuf_upb").check_runtime()
+    if argon2_neon == "on":
+        load_helper("hobl_argon2_neon").check_runtime(check_sources=True)
     if pytest_parallel_rmrf == "on" and sys.platform != "win32":
         raise ValueError("Parallel pytest removal requires native Windows")
     if "on" in (win_fast_platform, win_lazy_mimetypes) and sys.platform != "win32":
@@ -588,6 +591,9 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
     if protobuf_upb == "on":
         load_helper("hobl_protobuf_upb").prepare(overlay, protobuf_cache, protobuf_index_url)
         shutil.copyfile(Path(__file__).with_name("hobl_protobuf_upb.py"), overlay / "hobl_protobuf_upb.py")
+    if argon2_neon == "on":
+        load_helper("hobl_argon2_neon").prepare(overlay, argon2_cache, argon2_index_url)
+        shutil.copyfile(Path(__file__).with_name("hobl_argon2_neon.py"), overlay / "hobl_argon2_neon.py")
     (overlay / "settings.json").write_text(json.dumps(
         {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup,
          "cov_numbits": cov_numbits, "cov_sqlite_keepopen": cov_sqlite_keepopen,
@@ -598,7 +604,8 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
          "python_jit": python_jit, "cov_bulk_combine": cov_bulk_combine, **pytest_settings,
          "win_fast_platform": win_fast_platform, "win_lazy_mimetypes": win_lazy_mimetypes,
          "python_mimalloc": python_mimalloc, "python_mimalloc_effective": effective_mimalloc, **thread_settings,
-         "xdist_fast_loadgroup": xdist_fast_loadgroup, "win_direct_git": win_direct_git}), encoding="utf-8")
+         "xdist_fast_loadgroup": xdist_fast_loadgroup, "win_direct_git": win_direct_git,
+         "argon2_neon": argon2_neon}), encoding="utf-8")
     if "on" in (win_fast_platform, win_lazy_mimetypes, python_mimalloc,
                 win_timeout_watchdog, win_venv_symlink, anyio_thread_cache, collect_stat_cache,
                 xdist_fast_loadgroup, win_direct_git, xdist_file_dispatch):
@@ -624,7 +631,7 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
              pytest_fast_ctrl_exit="off", pytest_parallel_rmrf="off",
              win_fast_platform="off", win_lazy_mimetypes="off", python_mimalloc="off", python_mimalloc_effective=None,
              win_timeout_watchdog="off", win_venv_symlink="off", anyio_thread_cache="off", collect_stat_cache="off",
-             xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off"):
+             xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off", argon2_neon="off"):
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
     effective_mimalloc = settings.get("python_mimalloc_effective")
     if python_mimalloc_effective is not None and python_mimalloc_effective != effective_mimalloc:
@@ -645,7 +652,7 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
                     "win_timeout_watchdog": win_timeout_watchdog, "win_venv_symlink": win_venv_symlink,
                     "anyio_thread_cache": anyio_thread_cache, "collect_stat_cache": collect_stat_cache,
                     "xdist_fast_loadgroup": xdist_fast_loadgroup, "win_direct_git": win_direct_git,
-                    "xdist_file_dispatch": xdist_file_dispatch}:
+                    "xdist_file_dispatch": xdist_file_dispatch, "argon2_neon": argon2_neon}:
         raise ValueError("Overlay path settings do not match requested variants")
     report, reader = VARIANTS[overlay.name]
     engine = overlay / "pytest_cov" / "engine.py"
@@ -728,6 +735,11 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
         result.update(load_helper("hobl_protobuf_upb").identity(overlay))
     elif (overlay / "google").exists():
         raise ValueError("Disabled protobuf overlay must not contain a google namespace")
+    result["argon2_neon"] = argon2_neon
+    if argon2_neon == "on":
+        result.update(load_helper("hobl_argon2_neon").identity(overlay))
+    elif (overlay / "_argon2_cffi_bindings").exists():
+        raise ValueError("Disabled Argon2 NEON overlay must not contain _argon2_cffi_bindings")
     if win_nt_finalpath == "on":
         helper = overlay / "_hobl_finalpath_lab.py"
         result.update(finalpath_path=str(helper), finalpath_sha256=check_source(helper, FINALPATH_SHA256))
@@ -842,6 +854,10 @@ def pytest_sessionstart(session):
         load_helper("hobl_protobuf_upb").verify_loaded(overlay)
     elif (overlay / "google").exists():
         raise RuntimeError("Disabled protobuf overlay must not contain a google namespace")
+    if settings["argon2_neon"] == "on":
+        load_helper("hobl_argon2_neon").verify_loaded(overlay)
+    elif (overlay / "_argon2_cffi_bindings").exists():
+        raise RuntimeError("Disabled Argon2 NEON overlay must not contain _argon2_cffi_bindings")
     for name, (relative, _, hashes) in PYTEST_PATCHES.items():
         expected = overlay / relative
         if expected.exists():
@@ -964,7 +980,7 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
              cov_bulk_combine="off", pytest_no_double_gc="off", pytest_fast_ctrl_exit="off", pytest_parallel_rmrf="off",
              win_fast_platform="off", win_lazy_mimetypes="off", python_mimalloc="off",
              win_timeout_watchdog="off", win_venv_symlink="off", anyio_thread_cache="off", collect_stat_cache="off",
-             xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off"):
+             xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off", argon2_neon="off"):
     expected = identity(overlay, cov_winabs, realpath_variant, proactor_wakeup, cov_numbits, cov_sqlite_keepopen,
                         xdist_parallel_start, xdist_early_exit, cov_buffered_lines, xdist_no_dup_cov, win_nt_finalpath, protobuf_upb,
                         cov_sysmon, xdist_fast_worker_exit, python_jit,
@@ -973,7 +989,7 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
                         win_timeout_watchdog=win_timeout_watchdog, win_venv_symlink=win_venv_symlink,
                         anyio_thread_cache=anyio_thread_cache, collect_stat_cache=collect_stat_cache,
                         xdist_fast_loadgroup=xdist_fast_loadgroup, win_direct_git=win_direct_git,
-                        xdist_file_dispatch=xdist_file_dispatch)
+                        xdist_file_dispatch=xdist_file_dispatch, argon2_neon=argon2_neon)
     path = overlay / "loaded.json"
     if not path.is_file():
         raise ValueError("The pytest controller did not attest the requested coverage variant; see the test log")
@@ -1069,6 +1085,8 @@ if __name__ == "__main__":
     prep.add_argument("overlay", type=Path)
     prep.add_argument("--protobuf-cache", type=Path)
     prep.add_argument("--protobuf-index-url", default=os.environ.get("PIP_INDEX_URL") or "https://packagefeedproxy.microsoft.io/pypi/simple")
+    prep.add_argument("--argon2-cache", type=Path)
+    prep.add_argument("--argon2-index-url", default=os.environ.get("PIP_INDEX_URL") or "https://packagefeedproxy.microsoft.io/pypi/simple")
     result = commands.add_parser("finalize")
     result.add_argument("overlay", type=Path)
     result.add_argument("--metrics", type=Path, required=True)
@@ -1106,6 +1124,7 @@ if __name__ == "__main__":
         command.add_argument("--xdist-fast-loadgroup", choices=("off", "on"), default="off")
         command.add_argument("--win-direct-git", choices=("off", "on"), default="off")
         command.add_argument("--xdist-file-dispatch", choices=("off", "on"), default="off")
+        command.add_argument("--argon2-neon", choices=("off", "on"), default="off")
     args = parser.parse_args()
     try:
         if args.action == "prepare":
@@ -1116,7 +1135,8 @@ if __name__ == "__main__":
                     args.cov_bulk_combine, args.pytest_no_double_gc, args.pytest_fast_ctrl_exit, args.pytest_parallel_rmrf,
                     args.win_fast_platform, args.win_lazy_mimetypes, args.python_mimalloc,
                     args.win_timeout_watchdog, args.win_venv_symlink, args.anyio_thread_cache, args.collect_stat_cache,
-                    args.xdist_fast_loadgroup, args.win_direct_git, args.xdist_file_dispatch)
+                    args.xdist_fast_loadgroup, args.win_direct_git, args.xdist_file_dispatch,
+                    args.argon2_neon, args.argon2_cache, args.argon2_index_url)
         else:
             finalize(args.overlay.resolve(), args.metrics, args.trials, args.receipt,
                      args.workers, args.loop, args.exit_code, args.cov_winabs, args.realpath_variant, args.proactor_wakeup,
@@ -1126,6 +1146,6 @@ if __name__ == "__main__":
                      args.cov_bulk_combine, args.pytest_no_double_gc, args.pytest_fast_ctrl_exit, args.pytest_parallel_rmrf,
                      args.win_fast_platform, args.win_lazy_mimetypes, args.python_mimalloc,
                      args.win_timeout_watchdog, args.win_venv_symlink, args.anyio_thread_cache, args.collect_stat_cache,
-                     args.xdist_fast_loadgroup, args.win_direct_git, args.xdist_file_dispatch)
+                     args.xdist_fast_loadgroup, args.win_direct_git, args.xdist_file_dispatch, args.argon2_neon)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f" ERROR - Coverage variant: {error}")

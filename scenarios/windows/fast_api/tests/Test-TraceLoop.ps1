@@ -189,6 +189,7 @@ if ($Case) {
                 $args[[array]::IndexOf($args, '--xdist-no-dup-cov') + 1] -ne $XdistNoDupCov -or
                 $args[[array]::IndexOf($args, '--win-nt-finalpath') + 1] -ne $WinNtFinalpath -or
                 $args[[array]::IndexOf($args, '--protobuf-upb') + 1] -ne $(if ($logSuffix -eq 'ARM64') { $ProtobufUpb } else { 'off' }) -or
+                $args[[array]::IndexOf($args, '--argon2-neon') + 1] -ne $(if ($logSuffix -eq 'ARM64') { $Argon2Neon } else { 'off' }) -or
                 $args[[array]::IndexOf($args, '--cov-sysmon') + 1] -ne $CovSysmon -or
                 $args[[array]::IndexOf($args, '--xdist-fast-worker-exit') + 1] -ne $XdistFastWorkerExit -or
                 $args[[array]::IndexOf($args, '--cov-bulk-combine') + 1] -ne $CovBulkCombine -or
@@ -217,6 +218,11 @@ if ($Case) {
                 if ($cache -ne (Join-Path $workloadRoot 'protobuf-upb-cache') -or
                     $args[[array]::IndexOf($args, '--protobuf-index-url') + 1] -ne $env:PIP_INDEX_URL) {
                     throw 'Protobuf cache/index were not passed outside the per-run overlay.'
+                }
+                $argon2CacheArg = $args[[array]::IndexOf($args, '--argon2-cache') + 1]
+                if ($argon2CacheArg -ne (Join-Path $workloadRoot 'argon2-neon-cache') -or
+                    $args[[array]::IndexOf($args, '--argon2-index-url') + 1] -ne $env:PIP_INDEX_URL) {
+                    throw 'Argon2 cache/index were not passed outside the per-run overlay.'
                 }
                 New-Item -ItemType Directory -Path $cache -Force | Out-Null
                 Set-Content -LiteralPath (Join-Path $cache 'sentinel.txt') -Value 'preserve cache'
@@ -354,6 +360,7 @@ if ($Case) {
     $XdistFileDispatch = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $WinDirectGit = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $ProtobufUpb = if ($Case -eq 'SelectedSerial') { 'off' } else { 'on' }
+    $Argon2Neon = if ($Case -eq 'Selected') { 'on' } else { 'off' }
     $logSuffix = if ($Case -in 'Default', 'CpuDefault') { 'x64' } else { 'ARM64' }
     $env:PIP_INDEX_URL = 'https://packagefeedproxy.microsoft.io/pypi/simple'
     $LoopNum = 2
@@ -796,9 +803,9 @@ $bindSysmon = [scriptblock]::Create($runnerParameters + "`n`$CovSysmon")
 Assert ((& $bindSysmon) -eq 'on' -and (& $bindSysmon -CovSysmon off) -eq 'off') 'Sysmon defaults/override changed.'
 $bindFastExit = [scriptblock]::Create($runnerParameters + "`n`$XdistFastWorkerExit")
 Assert ((& $bindFastExit) -eq 'on' -and (& $bindFastExit -XdistFastWorkerExit off) -eq 'off') 'Fast worker exit defaults/override changed.'
-foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf', 'WinFastPlatform', 'WinLazyMimetypes', 'PythonMimalloc', 'WinTimeoutWatchdog', 'WinVenvSymlink', 'AnyioThreadCache', 'CollectStatCache', 'XdistFastLoadgroup', 'XdistFileDispatch', 'WinDirectGit') {
+foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf', 'WinFastPlatform', 'WinLazyMimetypes', 'PythonMimalloc', 'WinTimeoutWatchdog', 'WinVenvSymlink', 'AnyioThreadCache', 'CollectStatCache', 'XdistFastLoadgroup', 'XdistFileDispatch', 'WinDirectGit', 'Argon2Neon') {
     $binding = [scriptblock]::Create($runnerParameters + "`n`$$name")
-    $default = if ($name -eq 'PythonMimalloc') { 'off' } else { 'on' }
+    $default = if ($name -in 'PythonMimalloc', 'Argon2Neon') { 'off' } else { 'on' }
     $override = if ($default -eq 'off') { 'on' } else { 'off' }
     $arguments = @{}; $arguments[$name] = $override
     Assert ((& $binding) -eq $default -and (& $binding @arguments) -eq $override) "$name runner binding/default incorrect."

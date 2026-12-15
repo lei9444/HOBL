@@ -1138,6 +1138,32 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
             with self.assertRaisesRegex(ValueError, "Windows ARM64"):
                 lab.prepare(self.root / "combined", protobuf_upb="on")
 
+    def test_argon2_neon_guard_and_real_pytest_receipt_attestation(self):
+        overlay = self.make_overlay("stock", "argon2-off")
+        (overlay / "_argon2_cffi_bindings").mkdir()
+        with self.assertRaisesRegex(ValueError, "Disabled Argon2 NEON"):
+            lab.identity(overlay)
+        with self.assertRaisesRegex(ValueError, "Invalid"):
+            lab.prepare(self.root / "combined", argon2_neon="invalid")
+        with patch.object(sysconfig, "get_platform", return_value="win-amd64"):
+            with self.assertRaisesRegex(ValueError, "Windows ARM64"):
+                lab.prepare(self.root / "combined", argon2_neon="on")
+        if not (sys.platform == "win32" and sysconfig.get_platform() == "win-arm64"):
+            return
+        try:
+            from importlib.metadata import distribution
+            if distribution("argon2-cffi-bindings").version != "25.1.0":
+                return
+        except Exception:
+            return
+        cache = self.root / "argon2-cache"
+        active = self.make_overlay("stock", "argon2-on", argon2_neon="on", argon2_cache=cache)
+        receipt, _ = self.small_trial(active, workers="2", argon2_neon="on")
+        self.assertEqual(receipt["argon2_neon"], "on")
+        self.assertEqual(receipt["argon2_sdist_sha256"], "b957f3e6ea4d55d820e40ff76f450952807013d361a65d7f28acc0acbf29229d")
+        self.assertEqual(receipt["argon2_neon_path"], str(active / "_argon2_cffi_bindings" / "_ffi.pyd"))
+        self.assertEqual(receipt["argon2_neon_sha256"], hashlib.sha256((active / "_argon2_cffi_bindings" / "_ffi.pyd").read_bytes()).hexdigest())
+
     def test_native_overlay_runtime_guards_reject_unverified_versions(self):
         import hobl_realpath_lab as realpath
         import hobl_proactor_lab as proactor
