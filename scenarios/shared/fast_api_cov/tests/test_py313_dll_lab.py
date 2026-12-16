@@ -88,7 +88,7 @@ class Py313DllLabTests(unittest.TestCase):
         self.assertEqual(dll_lab.cache_key("clang_hybrid_pgo", "clang23", dll_lab.PATCH_SHA256),
                          f"3.13.17-clang_hybrid_pgo-clang23-{dll_lab.PATCH_SHA256[:8]}")
         self.assertEqual(dll_lab.cache_key("clang_hybrid_pgo_ng", "clang23", dll_lab.PATCH_SHA256),
-                         f"3.13.17-clang_hybrid_pgo_ng-clang23-{dll_lab.PATCH_SHA256[:8]}")
+                         f"3.13.17-clang_hybrid_pgo_ng-{dll_lab.NG_CACHE_TAG}-clang23-{dll_lab.PATCH_SHA256[:8]}")
         self.assertNotEqual(
             dll_lab.cache_key("clang_hybrid_pgo", "clang23", dll_lab.PATCH_SHA256),
             dll_lab.cache_key("clang_hybrid_pgo_ng", "clang23", dll_lab.PATCH_SHA256),
@@ -226,14 +226,43 @@ class Py313DllLabTests(unittest.TestCase):
                 "opt_flag": "/clang:-O3",
                 "zlib_impl": f"zlib-ng-{dll_lab.ZLIB_NG_VERSION}",
                 "zlib_ng_sha256": dll_lab.ZLIB_NG_SHA256,
+                "ng_cache_tag": dll_lab.NG_CACHE_TAG,
+                "vp_counters": dll_lab.NG_VP_COUNTERS_PER_SITE,
             }
             (entry / "metadata.json").write_text(json.dumps(valid), encoding="utf-8")
             self.assertIsNotNone(dll_lab.cached_metadata(entry, expected))
             for field, bad_val in (("zlib_impl", "zlib-1.3.1"), ("zlib_ng_sha256", "0" * 64),
+                                   ("ng_cache_tag", "ng1"), ("vp_counters", "8"),
                                    ("arch_flag", ""), ("opt_flag", "")):
                 (entry / "metadata.json").write_text(json.dumps(dict(valid, **{field: bad_val})), encoding="utf-8")
                 with self.subTest(field=field):
                     self.assertIsNone(dll_lab.cached_metadata(entry, expected))
+
+    def test_probe_clang_ng_flags_vp_counters_and_fallback(self):
+        with tempfile.TemporaryDirectory(prefix="ng-probe-") as temp:
+            wd = Path(temp)
+
+            def fake_run_ok(cmd, **kwargs):
+                for arg in cmd:
+                    if arg.startswith("/Fo"):
+                        Path(arg[3:]).write_bytes(b"obj")
+                return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+            with patch.object(dll_lab.subprocess, "run", side_effect=fake_run_ok):
+                arch, opt, omit_fp, vp = dll_lab.probe_clang_ng_flags(Path("clang-cl.exe"), {}, wd)
+            self.assertEqual(arch, "-mcpu=native")
+            self.assertEqual(opt, "/clang:-O3")
+            self.assertEqual(omit_fp, "-fomit-frame-pointer")
+            self.assertEqual(vp, ["-mllvm", f"-vp-counters-per-site={dll_lab.NG_VP_COUNTERS_PER_SITE}"])
+
+            def fake_run_no_vp(cmd, **kwargs):
+                if "-vp-counters-per-site=8" in cmd:
+                    return type("R", (), {"returncode": 1, "stdout": "", "stderr": "unsupported"})()
+                return fake_run_ok(cmd, **kwargs)
+
+            with patch.object(dll_lab.subprocess, "run", side_effect=fake_run_no_vp):
+                _, _, _, vp_fallback = dll_lab.probe_clang_ng_flags(Path("clang-cl.exe"), {}, wd)
+            self.assertEqual(vp_fallback, [])
 
 
 if __name__ == "__main__":

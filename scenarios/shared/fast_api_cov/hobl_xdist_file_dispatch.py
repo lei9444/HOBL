@@ -30,6 +30,13 @@ _DIRECT_GROUP_RE = re.compile(
 _SLOW_HINT_RE = re.compile(
     rb"\b(?:subprocess|Popen|move_on_after|sleep|timeout\s*=|argon2|bcrypt|pwdlib|ProcessPoolExecutor)\b"
 )
+_FROM_IMPORT_RE = re.compile(
+    rb"^[ \t]*from[ \t]+([A-Za-z_][A-Za-z0-9_.]*)[ \t]+import[ \t]+([A-Za-z_][A-Za-z0-9_,\t ]*)"
+)
+_IMPORT_RE = re.compile(rb"^[ \t]*import[ \t]+([A-Za-z_][A-Za-z0-9_.]*)")
+_IMPORT_MODULE_RE = re.compile(
+    rb"import_module\([ \t]*[fFrRuU]?['\"]([A-Za-z_][A-Za-z0-9_.]*)(\.|\{)?"
+)
 
 
 def _is_venv_dir(path: Path) -> bool:
@@ -183,14 +190,30 @@ def _discover_file_units_fast(config: Any) -> list[tuple[tuple[str, ...], bool]]
 
     aliases: dict[bytes, str] = {}
     file_bytes_cache: dict[str, bytes] = {}
+    if len(all_py_files) > 64:
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _read_py(path: str) -> tuple[str, bytes | None]:
+            try:
+                with open(path, "rb") as f:
+                    return path, f.read()
+            except OSError:
+                return path, None
+
+        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as ex:
+            for pyf, data in ex.map(_read_py, all_py_files):
+                if data is not None:
+                    file_bytes_cache[pyf] = data
+    else:
+        for pyf in all_py_files:
+            try:
+                with open(pyf, "rb") as f:
+                    file_bytes_cache[pyf] = f.read()
+            except OSError:
+                continue
     for pyf in all_py_files:
-        try:
-            with open(pyf, "rb") as f:
-                data = f.read()
-        except OSError:
-            continue
-        file_bytes_cache[pyf] = data
-        if b"xdist_group" in data:
+        data = file_bytes_cache.get(pyf)
+        if data is not None and b"xdist_group" in data:
             for m in _ALIAS_DEF_RE.finditer(data):
                 aliases[m.group(1)] = m.group(2).decode("utf-8", "replace")
 
@@ -259,9 +282,179 @@ def _discover_file_units_fast(config: Any) -> list[tuple[tuple[str, ...], bool]]
     for pyf, data in file_bytes_cache.items():
         if pyf not in seen_test and _SLOW_HINT_RE.search(data):
             slow_dirs.add(os.path.dirname(pyf))
+
+    # Import-aware slow-hint propagation (repo-agnostic, memoized, O(1) filter on local roots).
+    search_roots: list[tuple[str, set[str]]] = []
+    for sr in (rootpath, base) if rootpath != base else (rootpath,):
+        try:
+            entries = set(os.listdir(sr))
+        except OSError:
+            entries = set()
+        if entries:
+            search_roots.append((sr, entries))
+
+    path_kind: dict[str, int] = {}
+    dir_py_cache: dict[str, list[tuple[bytes, str]]] = {}
+
+    def _get_kind(path: str) -> int:
+        k = path_kind.get(path)
+        if k is not None:
+            return k
+        if os.path.isfile(path):
+            k = 1
+        elif os.path.isdir(path):
+            k = 2
+        else:
+            k = 0
+        path_kind[path] = k
+        return k
+
+    def _dir_py_entries(path: str) -> list[tuple[bytes, str]]:
+        cached = dir_py_cache.get(path)
+        if cached is not None:
+            return cached
+        res: list[tuple[bytes, str]] = []
+        try:
+            with os.scandir(path) as it:
+                for entry in it:
+                    if entry.name.endswith(".py") and entry.name != "__init__.py" and entry.is_file(follow_symlinks=True):
+                        stem = entry.name[:-3].encode("ascii", "ignore")
+                        res.append((stem, entry.path))
+        except OSError:
+            pass
+        dir_py_cache[path] = res
+        return res
+
+    def _collect_import_targets(data: bytes) -> list[str]:
+        if not data or not search_roots or b"import" not in data:
+            return []
+        cands: list[str] = []
+        for line in data.splitlines():
+            if b"import" not in line:
+                continue
+            m = _FROM_IMPORT_RE.match(line)
+            if m:
+                mod = m.group(1).decode("ascii", "ignore").rstrip(".")
+                if not mod:
+                    continue
+                parts = mod.split(".")
+                top, top_py = parts[0], parts[0] + ".py"
+                syms = [x.strip().decode("ascii", "ignore") for x in m.group(2).split(b",")]
+                for sr, entries in search_roots:
+                    if top not in entries and top_py not in entries:
+                        continue
+                    target = os.path.join(sr, *parts)
+                    if _get_kind(target + ".py") == 1:
+                        cands.append(target + ".py")
+                    elif _get_kind(target) == 2:
+                        init_py = os.path.join(target, "__init__.py")
+                        if _get_kind(init_py) == 1:
+                            cands.append(init_py)
+                        for sym in syms:
+                            if not sym:
+                                continue
+                            sub_py = os.path.join(target, sym + ".py")
+                            if _get_kind(sub_py) == 1:
+                                cands.append(sub_py)
+                            else:
+                                sub_init = os.path.join(target, sym, "__init__.py")
+                                if _get_kind(sub_init) == 1:
+                                    cands.append(sub_init)
+                continue
+            m = _IMPORT_RE.match(line)
+            if m:
+                mod = m.group(1).decode("ascii", "ignore").rstrip(".")
+                if not mod:
+                    continue
+                parts = mod.split(".")
+                top, top_py = parts[0], parts[0] + ".py"
+                for sr, entries in search_roots:
+                    if top not in entries and top_py not in entries:
+                        continue
+                    target = os.path.join(sr, *parts)
+                    if _get_kind(target + ".py") == 1:
+                        cands.append(target + ".py")
+                    elif _get_kind(target) == 2:
+                        init_py = os.path.join(target, "__init__.py")
+                        if _get_kind(init_py) == 1:
+                            cands.append(init_py)
+                continue
+            if b"import_module" in line:
+                m = _IMPORT_MODULE_RE.search(line)
+                if m:
+                    mod = m.group(1).decode("ascii", "ignore").rstrip(".")
+                    if not mod:
+                        continue
+                    dyn = bool(m.group(2)) or m.group(1).endswith(b".")
+                    parts = mod.split(".")
+                    top, top_py = parts[0], parts[0] + ".py"
+                    for sr, entries in search_roots:
+                        if top not in entries and top_py not in entries:
+                            continue
+                        target = os.path.join(sr, *parts)
+                        if _get_kind(target + ".py") == 1:
+                            cands.append(target + ".py")
+                        elif _get_kind(target) == 2:
+                            if dyn:
+                                py_entries = _dir_py_entries(target)
+                                matched = [
+                                    fp for stem, fp in py_entries
+                                    if stem and ((b'"' + stem + b'"') in data or (b"'" + stem + b"'") in data)
+                                ]
+                                if matched:
+                                    cands.extend(matched)
+                                else:
+                                    cands.extend(fp for _, fp in py_entries)
+                            else:
+                                init_py = os.path.join(target, "__init__.py")
+                                if _get_kind(init_py) == 1:
+                                    cands.append(init_py)
+        return cands
+
+    direct_slow: list[bool] = []
+    tf_import_cands: dict[int, list[str]] = {}
+    all_import_cands: set[str] = set()
+    for idx, tf in enumerate(test_files):
+        data = file_bytes_cache.get(tf, b"")
+        if _SLOW_HINT_RE.search(data) or os.path.dirname(tf) in slow_dirs:
+            direct_slow.append(True)
+        else:
+            direct_slow.append(False)
+            cands = _collect_import_targets(data)
+            if cands:
+                tf_import_cands[idx] = cands
+                all_import_cands.update(cands)
+
+    ext_file_slow: dict[str, bool] = {}
+    to_read: list[str] = []
+    for cand in all_import_cands:
+        raw = file_bytes_cache.get(cand)
+        if raw is not None:
+            ext_file_slow[cand] = bool(_SLOW_HINT_RE.search(raw))
+        else:
+            to_read.append(cand)
+
+    if to_read:
+        def _read_and_check(path: str) -> tuple[str, bool]:
+            try:
+                with open(path, "rb") as fh:
+                    return path, bool(_SLOW_HINT_RE.search(fh.read()))
+            except OSError:
+                return path, False
+
+        if len(to_read) > 16:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 4)) as ex:
+                for path, is_s in ex.map(_read_and_check, to_read):
+                    ext_file_slow[path] = is_s
+        else:
+            for path in to_read:
+                _, is_s = _read_and_check(path)
+                ext_file_slow[path] = is_s
+
     slow_flags = [
-        1 if (_SLOW_HINT_RE.search(file_bytes_cache.get(tf, b"")) or os.path.dirname(tf) in slow_dirs) else 0
-        for tf in test_files
+        1 if (direct_slow[idx] or any(ext_file_slow.get(c, False) for c in tf_import_cands.get(idx, ()))) else 0
+        for idx in range(len(test_files))
     ]
 
     units_with_weight: list[tuple[int, int, int, tuple[str, ...]]] = []

@@ -33,6 +33,8 @@ ZLIB_NG_VERSION = "2.3.3"
 ZLIB_NG_URL = "https://github.com/zlib-ng/zlib-ng/releases/download/2.3.3/zlib-ng-win-arm64-compat.zip"
 ZLIB_NG_SHA256 = "8e844859591d27fd1d7ddf6c20ea8eadfc41c48f5abde0de9480d87cc852a859"
 ZLIB_NG_DIR_NAME = "zlib-ng-2.3.3-arm64-compat"
+NG_CACHE_TAG = "ng2"
+NG_VP_COUNTERS_PER_SITE = 8
 LLVM_VERSION = "23.1.7"
 LLVM_TOOLSET = "clang23"
 LLVM_MSI_URL = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/LLVM-23.1.7-woa64.msi"
@@ -141,6 +143,8 @@ def detect_platform_toolset(vs_root):
 
 def cache_key(variant, toolset, patch_hash):
     patch_tag = patch_hash[:8] if patch_hash else "00000000"
+    if variant in NG_VARIANTS:
+        return f"{PYTHON_VERSION}-{variant}-{NG_CACHE_TAG}-{toolset}-{patch_tag}"
     return f"{PYTHON_VERSION}-{variant}-{toolset}-{patch_tag}"
 
 
@@ -167,6 +171,8 @@ def cached_metadata(directory, expected):
     if expected.get("variant") in NG_VARIANTS:
         if (metadata.get("zlib_impl") != f"zlib-ng-{ZLIB_NG_VERSION}"
                 or metadata.get("zlib_ng_sha256") != ZLIB_NG_SHA256
+                or metadata.get("ng_cache_tag") != NG_CACHE_TAG
+                or not isinstance(metadata.get("vp_counters"), int)
                 or not isinstance(metadata.get("arch_flag"), str) or not metadata["arch_flag"]
                 or not isinstance(metadata.get("opt_flag"), str) or not metadata["opt_flag"]):
             return None
@@ -797,9 +803,14 @@ def probe_clang_ng_flags(clang_cl, vs_env, work_dir):
             break
 
     omit_fp = "-fomit-frame-pointer" if try_flags([opt_flag, arch_flag, "-fomit-frame-pointer"]) else ""
+    vp_flags = (
+        ["-mllvm", f"-vp-counters-per-site={NG_VP_COUNTERS_PER_SITE}"]
+        if try_flags([opt_flag, arch_flag, f"-fprofile-generate={work_dir}", "-mllvm", f"-vp-counters-per-site={NG_VP_COUNTERS_PER_SITE}"])
+        else []
+    )
     probe_c.unlink(missing_ok=True)
     probe_obj.unlink(missing_ok=True)
-    return arch_flag, opt_flag, omit_fp
+    return arch_flag, opt_flag, omit_fp, vp_flags
 
 
 _NG_PGO_TRAIN_SCRIPT = r'''
@@ -810,7 +821,7 @@ except ImportError:
     _tokenize = None
 
 t0 = time.perf_counter()
-deadline = t0 + 11.0
+deadline = t0 + 25.0
 
 # 1. ast.parse + compile + _tokenize.TokenizerIter on stdlib modules
 lib_dir = pathlib.Path(ast.__file__).resolve().parent
@@ -920,9 +931,9 @@ finally:
     sys.monitoring.register_callback(tool_id, sys.monitoring.events.LINE, None)
     sys.monitoring.free_tool_id(tool_id)
 
-# Fill remaining budget up to ~11s with balanced mix so PGO counters are well-weighted
+# Run 150 balanced rounds (~3.5s on N1X) so PGO hot-path counters are well-weighted
 rounds = 0
-while time.perf_counter() < deadline and rounds < 30:
+while time.perf_counter() < deadline and rounds < 150:
     for name, src in sources[:8]:
         tree = ast.parse(src, filename=name)
         compile(tree, name, "exec", dont_inherit=True)
@@ -1097,10 +1108,11 @@ def build_clang_pgo_dll(variant, cache_root, runtime_dir, vs_root, msbuild_tools
             "_Py_USING_PGO=1",
         ]
         if is_ng:
-            arch_flag, opt_flag, omit_fp = probe_clang_ng_flags(llvm_info["clang_cl"], vs_env, build_root)
+            arch_flag, opt_flag, omit_fp, vp_flags = probe_clang_ng_flags(llvm_info["clang_cl"], vs_env, build_root)
+            vp_counters = NG_VP_COUNTERS_PER_SITE if vp_flags else 0
             print(
                 f"py313_dll_lab: probed NG flags: arch={arch_flag} opt={opt_flag} omit_fp={omit_fp or 'none'} "
-                f"zlib=zlib-ng-{ZLIB_NG_VERSION}",
+                f"vp_counters={vp_counters} zlib=zlib-ng-{ZLIB_NG_VERSION}",
                 flush=True,
             )
             extra_ng_flags = [opt_flag, arch_flag] + ([omit_fp] if omit_fp else [])
@@ -1109,6 +1121,8 @@ def build_clang_pgo_dll(variant, cache_root, runtime_dir, vs_root, msbuild_tools
         else:
             arch_flag = "-march=armv8.2-a+lse"
             opt_flag = "/O2"
+            vp_flags = []
+            vp_counters = 0
             extra_ng_flags = [opt_flag, arch_flag]
             zlib_extra_libs = []
             zlib_impl = ZLIB_DIR_NAME
@@ -1135,7 +1149,7 @@ def build_clang_pgo_dll(variant, cache_root, runtime_dir, vs_root, msbuild_tools
             f"py313_dll_lab: [2/4] Clang-CL {LLVM_VERSION} Stage-1 instrumented compile ({len(sources)} C files, variant={variant})",
             flush=True,
         )
-        stage1_args = [*base_clang_args, f"-fprofile-generate={profraw_dir}"]
+        stage1_args = [*base_clang_args, f"-fprofile-generate={profraw_dir}", *vp_flags]
         stage1_objs = _compile_clang_sources(
             llvm_info["clang_cl"], sources, stage1_args, build_root / "obj_s1", vs_env, "stage1-pgo-gen",
         )
@@ -1271,6 +1285,8 @@ def build_clang_pgo_dll(variant, cache_root, runtime_dir, vs_root, msbuild_tools
         }
         if is_ng:
             result["zlib_ng_sha256"] = ZLIB_NG_SHA256
+            result["ng_cache_tag"] = NG_CACHE_TAG
+            result["vp_counters"] = vp_counters
         return result
     finally:
         shutil.rmtree(build_root, ignore_errors=True)
@@ -1411,6 +1427,10 @@ def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL, llvm_url=L
             }
             if "zlib_ng_sha256" in built:
                 metadata["zlib_ng_sha256"] = built["zlib_ng_sha256"]
+            if "ng_cache_tag" in built:
+                metadata["ng_cache_tag"] = built["ng_cache_tag"]
+            if "vp_counters" in built:
+                metadata["vp_counters"] = built["vp_counters"]
             (staging / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
             os.replace(staging, entry_dir)
         except Exception:

@@ -254,6 +254,46 @@ class XdistFastDiscoverTests(unittest.TestCase):
             self.assertEqual(on_units[0], (("tests/test_a.py", "tests/test_b.py"), False))
             self.assertEqual(on_units[1], (("tests/sub/test_c.py",), True))
 
+    def test_fast_discover_propagates_slow_hints_from_local_imports_without_false_positives(self):
+        with tempfile.TemporaryDirectory(prefix="hobl-fast-imp-") as td:
+            root = Path(td)
+            tests = root / "tests"
+            pkg = root / "app_pkg" / "auth"
+            tests.mkdir(parents=True)
+            pkg.mkdir(parents=True)
+            (pkg / "hasher.py").write_text("from pwdlib import PasswordHash\n", encoding="utf-8")
+            (pkg / "light.py").write_text("def ok(): return 1\n", encoding="utf-8")
+            (tests / "test_static_from.py").write_text(
+                "from app_pkg.auth import hasher\ndef test_1(): pass\n", encoding="utf-8"
+            )
+            (tests / "test_dynamic_hit.py").write_text(
+                "import importlib\nPARAMS = ['hasher']\n"
+                "def get_mod(p): return importlib.import_module(f'app_pkg.auth.{p}')\n"
+                "def test_2(): pass\n",
+                encoding="utf-8",
+            )
+            (tests / "test_dynamic_miss.py").write_text(
+                "import importlib\nPARAMS = ['light']\n"
+                "def get_mod(p): return importlib.import_module(f'app_pkg.auth.{p}')\n"
+                "def test_3(): pass\n",
+                encoding="utf-8",
+            )
+            (tests / "test_plain.py").write_text(
+                "from app_pkg.auth import light\ndef test_4(): pass\n", encoding="utf-8"
+            )
+            cfg = self._make_config(root, ["tests"])
+            with patch.dict(os.environ, {"HOBL_XDIST_FAST_DISCOVER": "off"}):
+                off_units = self.fd.discover_file_units_with_hints(cfg)
+            with patch.dict(os.environ, {"HOBL_XDIST_FAST_DISCOVER": "on"}):
+                on_units = self.fd.discover_file_units_with_hints(cfg)
+            self.assertTrue(all(not slow for _, slow in off_units))
+            self.assertEqual({u for u, _ in on_units}, {u for u, _ in off_units})
+            by_unit = dict(on_units)
+            self.assertTrue(by_unit[("tests/test_static_from.py",)])
+            self.assertTrue(by_unit[("tests/test_dynamic_hit.py",)])
+            self.assertFalse(by_unit[("tests/test_dynamic_miss.py",)])
+            self.assertFalse(by_unit[("tests/test_plain.py",)])
+
     @unittest.skipUnless(FASTAPI_LOCAL.is_dir(), "Requires local G:\\HOBL\\FastAPI checkout")
     def test_fast_discover_matches_stock_on_local_fastapi_repo(self):
         cfg = self._make_config(FASTAPI_LOCAL, ["tests"])
@@ -261,8 +301,19 @@ class XdistFastDiscoverTests(unittest.TestCase):
             off_units = self.fd.discover_file_units_with_hints(cfg)
         with patch.dict(os.environ, {"HOBL_XDIST_FAST_DISCOVER": "on"}):
             on_units = self.fd.discover_file_units_with_hints(cfg)
-        self.assertEqual(on_units, off_units)
+        self.assertEqual({u for u, _ in on_units}, {u for u, _ in off_units})
         self.assertGreater(len(on_units), 200)
+        tut5 = [(i, s) for i, (u, s) in enumerate(on_units) if "tests/test_tutorial/test_security/test_tutorial005.py" in u]
+        self.assertTrue(tut5 and tut5[0][1] and tut5[0][0] < 25, tut5)
+        fastapi_uv = Path(r"G:\HOBL\fastapi-0.162.5-uv\FastAPI")
+        if fastapi_uv.is_dir():
+            cfg_uv = self._make_config(fastapi_uv, ["tests"])
+            with patch.dict(os.environ, {"HOBL_XDIST_FAST_DISCOVER": "on"}):
+                uv_units = self.fd.discover_file_units_with_hints(cfg_uv)
+            for target in ("tests/test_tutorial/test_security/test_tutorial004.py",
+                           "tests/test_tutorial/test_security/test_tutorial005.py"):
+                pos_slow = [(i, s) for i, (u, s) in enumerate(uv_units) if target in u]
+                self.assertTrue(pos_slow and pos_slow[0][1] and pos_slow[0][0] < 25, (target, pos_slow))
 
     @unittest.skipUnless(_has_xdist_380(), "Requires pytest-xdist 3.8.0")
     def test_dsession_overlaps_discovery_with_setup_nodes_and_handles_empty_units(self):
