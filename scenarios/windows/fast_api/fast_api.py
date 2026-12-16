@@ -63,6 +63,8 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'xdist_fast_loadgroup', 'on', desc="Optimize xdist loadscope/loadgroup with O(1) index and pending tracking while preserving stock 1-by-1 scheduling.", valOptions=['off', 'on'])
     Params.setDefault(module, 'xdist_file_dispatch', 'on', desc="Use controller file-unit discovery with on-demand worker collection and time-adaptive sub-file splitting.", valOptions=['off', 'on'])
     Params.setDefault(module, 'win_direct_git', 'on', desc="Bypass Windows Git cmd wrapper during pytest by inserting native Git bin immediately before Git\\cmd on process PATH.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'socketserver_wakeup', 'off', desc="Wake socketserver.BaseServer.serve_forever immediately on shutdown() instead of waiting for poll_interval (off, on); independent of opt_profile.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'xdist_slow_interleave', 'off', desc="Propagate slow hints from referenced local packages (e.g. docs_src) and interleave slow slices with normal file units (off, on); independent of opt_profile.", valOptions=['off', 'on'])
     Params.setDefault(module, 'argon2_neon', 'off', desc="Build and stage native Windows ARM64 NEON Argon2 CFFI binding from approved feed; independent of opt_profile.", valOptions=['off', 'on'])
     Params.setDefault(module, 'python_dll_build', 'off', desc="Build/cache MSVC PGO/LTCG or Clang-CL 23 PGO+LTO python313.dll (stock_pgo, hybrid_pgo, stock_ltcg, hybrid_ltcg, clang_pgo or clang_hybrid_pgo) and temporarily swap into the private workload runtime (Windows ARM64 Python 3.13.17 + workload_drive only); independent of opt_profile.", valOptions=['off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg', 'clang_pgo', 'clang_hybrid_pgo'])
     Params.setDefault(module, 'python_dll_clang', 'off', desc="Temporarily use the DUT-staged python313_clang23_full_lto_lse_pgo.dll or python314_clang23_tailcall_full_lto_lse_pgo.dll in the matching private workload runtime (Windows ARM64 3.13.17/3.14.10).", valOptions=['off', 'on'])
@@ -158,6 +160,12 @@ class FastApi(core.app_scenario.Scenario):
         self.argon2_neon = Params.get(self.module, 'argon2_neon')
         if self.argon2_neon not in ('off', 'on'):
             raise ValueError(f"{self.module}:argon2_neon must be 'off' or 'on'.")
+        self.socketserver_wakeup = Params.get(self.module, 'socketserver_wakeup')
+        if self.socketserver_wakeup not in ('off', 'on'):
+            raise ValueError(f"{self.module}:socketserver_wakeup must be 'off' or 'on'.")
+        self.xdist_slow_interleave = Params.get(self.module, 'xdist_slow_interleave')
+        if self.xdist_slow_interleave not in ('off', 'on'):
+            raise ValueError(f"{self.module}:xdist_slow_interleave must be 'off' or 'on'.")
         self.python_dll_build = Params.get(self.module, 'python_dll_build')
         if self.python_dll_build not in ('off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg', 'clang_pgo', 'clang_hybrid_pgo'):
             raise ValueError(f"{self.module}:python_dll_build must be 'off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg', 'clang_pgo' or 'clang_hybrid_pgo'.")
@@ -259,8 +267,10 @@ class FastApi(core.app_scenario.Scenario):
         if self.wsl == 'on':
             for name in windows_only:
                 setattr(self, name, 'off')
+        if self.xdist_slow_interleave == 'on' and self.xdist_file_dispatch != 'on':
+            raise ValueError(f"{self.module}:xdist_slow_interleave=on requires xdist_file_dispatch=on.")
         logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,
-                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'argon2_neon', 'python_dll_build', 'python_dll_clang', 'exec_priority', 'cpu_only', 'ppm_tune', 'python_jit', 'python_mimalloc', 'wsl', 'defender_exclude')))
+                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'socketserver_wakeup', 'xdist_slow_interleave', 'argon2_neon', 'python_dll_build', 'python_dll_clang', 'exec_priority', 'cpu_only', 'ppm_tune', 'python_jit', 'python_mimalloc', 'wsl', 'defender_exclude')))
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -524,6 +534,7 @@ class FastApi(core.app_scenario.Scenario):
                                 f' -PythonMimalloc {self.python_mimalloc}'
                                 f' -AnyioThreadCache {self.anyio_thread_cache} -CollectStatCache {self.collect_stat_cache}'
                                 f' -XdistFastLoadgroup {self.xdist_fast_loadgroup} -XdistFileDispatch {self.xdist_file_dispatch}'
+                                f' -SocketserverWakeup {self.socketserver_wakeup} -XdistSlowInterleave {self.xdist_slow_interleave}'
                                 f'{self.wsl_arg}{trace_arg}'], timeout=3600)
                 else:
                     self._call(["pwsh", f'-File "{self.target}\\{self.module}_run.ps1" -startTime {start_time}'
@@ -545,6 +556,7 @@ class FastApi(core.app_scenario.Scenario):
                             f' -WinTimeoutWatchdog {self.win_timeout_watchdog} -WinVenvSymlink {self.win_venv_symlink}'
                             f' -AnyioThreadCache {self.anyio_thread_cache} -CollectStatCache {self.collect_stat_cache}'
                             f' -XdistFastLoadgroup {self.xdist_fast_loadgroup} -XdistFileDispatch {self.xdist_file_dispatch} -WinDirectGit {self.win_direct_git}'
+                            f' -SocketserverWakeup {self.socketserver_wakeup} -XdistSlowInterleave {self.xdist_slow_interleave}'
                             f' -Argon2Neon {self.argon2_neon}'
                             f' -PythonDllBuild {self.python_dll_build}'
                             f' -PythonDllClang {self.python_dll_clang}'

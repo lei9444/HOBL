@@ -334,6 +334,99 @@ class FileDispatchTests(unittest.TestCase):
         self.assertFalse([kw for name, kw in events if name == "file_unit_split"])
         self.assertEqual((sugar, kept), (4, 4))
 
+    def test_slow_interleave_referenced_package_propagation_and_off_invariance(self):
+        with tempfile.TemporaryDirectory(prefix="hobl-fd-refpkg-") as tmp:
+            root = Path(tmp)
+            tests = root / "tests"
+            docs_sec = root / "docs_src" / "security"
+            docs_fast = root / "docs_src" / "fast_pkg"
+            for d in (tests, docs_sec, docs_fast):
+                d.mkdir(parents=True)
+            (docs_sec / "tutorial004.py").write_text("from pwdlib import PasswordHash\n", encoding="utf-8")
+            (docs_fast / "tutorial001.py").write_text("x = 1\n", encoding="utf-8")
+            (tests / "test_sec_dynamic.py").write_text(
+                'import importlib\nmod = importlib.import_module(f"docs_src.security.{param}")\n',
+                encoding="utf-8",
+            )
+            (tests / "test_sec_from.py").write_text(
+                "from docs_src.security import tutorial004\ndef test_a(): pass\n",
+                encoding="utf-8",
+            )
+            (tests / "test_fast_big.py").write_text(
+                "from docs_src.fast_pkg import tutorial001\n# " + ("x" * 2000) + "\ndef test_b(): pass\n",
+                encoding="utf-8",
+            )
+            cfg = _FakeConfig(root, ["tests"])
+
+            # With HOBL_XDIST_SLOW_INTERLEAVE=off, referenced local packages are NOT scanned.
+            with patch.dict(os.environ, {"HOBL_XDIST_SLOW_INTERLEAVE": "off"}):
+                off_hinted = dict(discover_file_units_with_hints(cfg))
+            self.assertFalse(off_hinted[("tests/test_sec_dynamic.py",)])
+            self.assertFalse(off_hinted[("tests/test_sec_from.py",)])
+            self.assertFalse(off_hinted[("tests/test_fast_big.py",)])
+
+            # With HOBL_XDIST_SLOW_INTERLEAVE=on, both dynamic import_module and from-import tests are flagged slow!
+            with patch.dict(os.environ, {"HOBL_XDIST_SLOW_INTERLEAVE": "on"}):
+                on_list = discover_file_units_with_hints(cfg)
+            on_hinted = dict(on_list)
+            self.assertTrue(on_hinted[("tests/test_sec_dynamic.py",)])
+            self.assertTrue(on_hinted[("tests/test_sec_from.py",)])
+            self.assertFalse(on_hinted[("tests/test_fast_big.py",)])
+            # Slow-hinted referenced-package files are ranked ahead of larger fast files.
+            self.assertEqual(on_list[-1][0], ("tests/test_fast_big.py",))
+
+    def test_slow_interleave_caps_concurrent_slow_work_and_drains_all_workers_at_tail(self):
+        units = [((f"slow_{i}.py",), True) for i in range(6)] + [((f"fast_{i}.py",), False) for i in range(10)]
+        # 6 workers -> slow cap = max(2, 6 // 2) = 3 while normal fast units remain.
+        with patch.dict(os.environ, {"HOBL_XDIST_SLOW_INTERLEAVE": "on"}):
+            sched = FileUnitScheduling(None, None, units)
+        nodes = [_FakeNode(f"gw{i}") for i in range(6)]
+        for n in nodes:
+            sched.add_node(n)
+        # Active slow workers must never exceed 3 while fast units remain; remaining workers run fast units.
+        slow_workers = [n for n in nodes if any(c[1]["pre_split"] for c in n.commands)]
+        fast_workers = [n for n in nodes if not any(c[1]["pre_split"] for c in n.commands)]
+        self.assertLessEqual(len(slow_workers), 3)
+        self.assertGreaterEqual(len(fast_workers), 3)
+        self.assertTrue(all(len(n.commands) >= 1 for n in nodes))
+
+        # Enqueue 4 slow slices while fast units still exist in _workqueue (or after draining them).
+        sched.enqueue_slices("slow_0.py", [(1, 2), (2, 3), (3, 4), (4, 5)])
+        # Complete all fast units on fast workers so _workqueue has NO normal units left.
+        for n in fast_workers:
+            while sched._node2pending[n]:
+                uid = next(iter(sched._node2pending[n]))
+                sched.mark_file_unit_complete(n, uid)
+                # Stop once node picks up a slow/sliced unit (meaning normal work is exhausted or capped lifted).
+                if any(p[1] is not None or p[3] for p in sched._node2pending[n].values()):
+                    break
+        # Once normal units are gone, ALL 6 workers are allowed to run slow/sliced units concurrently (no tail throttling!).
+        self.assertFalse(sched._has_normal_work())
+        active_slow = sum(
+            1 for pend in sched._node2pending.values()
+            if any(p[1] is not None or p[3] for p in pend.values())
+        )
+        self.assertEqual(active_slow, 6)
+
+        # Drain everything cleanly to shutdown.
+        guard = 0
+        while not sched.tests_finished and guard < 100:
+            guard += 1
+            for n in nodes:
+                if sched._node2pending[n]:
+                    uid = next(iter(sched._node2pending[n]))
+                    sched.mark_file_unit_complete(n, uid)
+        self.assertTrue(sched.tests_finished)
+        self.assertTrue(all(n.shutting_down for n in nodes))
+
+        # With HOBL_XDIST_SLOW_INTERLEAVE=off, all 6 workers immediately take the 6 slow units (existing behavior).
+        with patch.dict(os.environ, {"HOBL_XDIST_SLOW_INTERLEAVE": "off"}):
+            sched_off = FileUnitScheduling(None, None, units)
+        nodes_off = [_FakeNode(f"gw{i}") for i in range(6)]
+        for n in nodes_off:
+            sched_off.add_node(n)
+        self.assertEqual(sum(1 for n in nodes_off if n.commands[0][1]["pre_split"]), 6)
+
 
 if __name__ == "__main__":
     unittest.main()

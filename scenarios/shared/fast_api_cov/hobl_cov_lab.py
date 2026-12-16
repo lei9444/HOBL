@@ -106,7 +106,7 @@ LOADSCOPE_SHA256 = {
     "stock": "1eb3b1031d74b120e0537593a7cfcedc9ca8142d41eda0eb22c3df6dc8dc0951",
     "fast_loadgroup": "2490988ce5c6e6d6ca8daf8360a931ad5bfebdeb2e4033c57e386c58cea1f16e",
 }
-FILE_DISPATCH_HELPER_SHA256 = "9d8381775b6f57974d4c89490c6860989202bd86a18173f3f74e4a69b6d19040"
+FILE_DISPATCH_HELPER_SHA256 = "959d6182eae5fe16528c5638ff78bd5a4e69f4f430d4fc9765466edf2bfa88e3"
 PYTEST_MAIN_SHA256 = {
     "stock": "8ee2725057ff1811e2ae9ebdf1befb7518195f8f333f9f8ca024d76a4b80780e",
     "direct_collect": "8d390bfc92baf30af2dd56bf4acbd6362a7a6ae269fb26d1304864eb83605557",
@@ -387,6 +387,187 @@ def xdist_session_variant(early_exit, no_dup_cov, file_dispatch="off"):
     return "+".join(parts) or "stock"
 
 
+_SOCKETSERVER_INIT_ANCHOR = (
+    "        self.__is_shut_down = threading.Event()\n"
+    "        self.__shutdown_request = False\n"
+)
+_SOCKETSERVER_INIT_PATCHED = (
+    "        self.__is_shut_down = threading.Event()\n"
+    "        self.__shutdown_request = False\n"
+    "        self.__wakeup_lock = threading.Lock()\n"
+    "        self.__wakeup_writer = None\n"
+)
+_SOCKETSERVER_LOOP_ANCHOR = """\
+        self.__is_shut_down.clear()
+        try:
+            # XXX: Consider using another file descriptor or connecting to the
+            # socket to wake this up instead of polling. Polling reduces our
+            # responsiveness to a shutdown request and wastes cpu at all other
+            # times.
+            with _ServerSelector() as selector:
+                selector.register(self, selectors.EVENT_READ)
+
+                while not self.__shutdown_request:
+                    ready = selector.select(poll_interval)
+                    # bpo-35017: shutdown() called during select(), exit immediately.
+                    if self.__shutdown_request:
+                        break
+                    if ready:
+                        self._handle_request_noblock()
+
+                    self.service_actions()
+        finally:
+            self.__shutdown_request = False
+            self.__is_shut_down.set()
+
+    def shutdown(self):
+        \"\"\"Stops the serve_forever loop.
+
+        Blocks until the loop has finished. This must be called while
+        serve_forever() is running in another thread, or it will
+        deadlock.
+        \"\"\"
+        self.__shutdown_request = True
+        self.__is_shut_down.wait()
+"""
+_SOCKETSERVER_LOOP_PATCHED = """\
+        self.__is_shut_down.clear()
+        if not hasattr(self, '_BaseServer__wakeup_lock'):
+            self.__wakeup_lock = threading.Lock()
+            self.__wakeup_writer = None
+        wakeup_r = None
+        wakeup_w = None
+        try:
+            try:
+                if os.name != 'nt':
+                    wakeup_r, wakeup_w = os.pipe()
+                    os.set_blocking(wakeup_r, False)
+                    os.set_blocking(wakeup_w, False)
+                else:
+                    wakeup_r, wakeup_w = socket.socketpair()
+                    wakeup_r.setblocking(False)
+                    wakeup_w.setblocking(False)
+            except OSError:
+                for fd in (wakeup_r, wakeup_w):
+                    if fd is not None:
+                        try:
+                            if isinstance(fd, int):
+                                os.close(fd)
+                            else:
+                                fd.close()
+                        except OSError:
+                            pass
+                wakeup_r = None
+                wakeup_w = None
+            with _ServerSelector() as selector:
+                selector.register(self, selectors.EVENT_READ)
+                if wakeup_r is not None:
+                    selector.register(wakeup_r, selectors.EVENT_READ)
+                with self.__wakeup_lock:
+                    self.__wakeup_writer = wakeup_w
+                    already_shut_down = self.__shutdown_request
+
+                while not already_shut_down and not self.__shutdown_request:
+                    ready = selector.select(poll_interval)
+                    # bpo-35017: shutdown() called during select(), exit immediately.
+                    if self.__shutdown_request:
+                        break
+                    if wakeup_r is not None and any(key.fileobj == wakeup_r for key, _ in ready):
+                        try:
+                            if isinstance(wakeup_r, int):
+                                os.read(wakeup_r, 64)
+                            else:
+                                wakeup_r.recv(64)
+                        except OSError:
+                            pass
+                    if ready and (wakeup_r is None or any(key.fileobj is self for key, _ in ready)):
+                        self._handle_request_noblock()
+
+                    self.service_actions()
+        finally:
+            with self.__wakeup_lock:
+                self.__wakeup_writer = None
+            for fd in (wakeup_r, wakeup_w):
+                if fd is not None:
+                    try:
+                        if isinstance(fd, int):
+                            os.close(fd)
+                        else:
+                            fd.close()
+                    except OSError:
+                        pass
+            self.__shutdown_request = False
+            self.__is_shut_down.set()
+
+    def shutdown(self):
+        \"\"\"Stops the serve_forever loop.
+
+        Blocks until the loop has finished. This must be called while
+        serve_forever() is running in another thread, or it will
+        deadlock.
+        \"\"\"
+        lock = getattr(self, '_BaseServer__wakeup_lock', None)
+        if lock is not None:
+            with lock:
+                self.__shutdown_request = True
+                w = self.__wakeup_writer
+                if w is not None:
+                    try:
+                        if isinstance(w, int):
+                            os.write(w, b"\\x00")
+                        else:
+                            w.send(b"\\x00")
+                    except OSError:
+                        pass
+        else:
+            self.__shutdown_request = True
+        self.__is_shut_down.wait()
+"""
+
+
+def _stdlib_socketserver_path():
+    import sysconfig
+    path = Path(sysconfig.get_path("stdlib")) / "socketserver.py"
+    if not path.is_file():
+        raise FileNotFoundError(f"Stdlib socketserver.py not found at {path}")
+    return path
+
+
+def patch_socketserver_source(text):
+    normalized = text.replace("\r\n", "\n")
+    for label, anchor, replacement in (
+        ("BaseServer.__init__", _SOCKETSERVER_INIT_ANCHOR, _SOCKETSERVER_INIT_PATCHED),
+        ("BaseServer.serve_forever/shutdown", _SOCKETSERVER_LOOP_ANCHOR, _SOCKETSERVER_LOOP_PATCHED),
+    ):
+        count = normalized.count(anchor)
+        if count != 1:
+            raise ValueError(f"Expected 1 occurrence of {label} anchor in stdlib socketserver.py, found {count}")
+        normalized = normalized.replace(anchor, replacement, 1)
+    return normalized
+
+
+def expected_socketserver_bytes():
+    source = _stdlib_socketserver_path().read_text(encoding="utf-8")
+    return patch_socketserver_source(source).encode("utf-8")
+
+
+def prepare_socketserver(overlay):
+    data = expected_socketserver_bytes()
+    target = overlay / "socketserver.py"
+    target.write_bytes(data)
+    if not compileall.compile_file(target, quiet=1, force=True):
+        raise RuntimeError(f"Cannot precompile patched socketserver.py: {target}")
+    return hashlib.sha256(data).hexdigest()
+
+
+def verify_socketserver_overlay(overlay):
+    target = overlay / "socketserver.py"
+    if not target.is_file():
+        raise ValueError(f"Patched socketserver.py missing from overlay: {target}")
+    expected_lf = hashlib.sha256(expected_socketserver_bytes()).hexdigest()
+    return check_source(target, expected_lf)
+
+
 def xdist_remote_variant(fast_exit, file_dispatch="off"):
     parts = ((["fast_exit"] if fast_exit == "on" else [])
              + (["file_dispatch"] if file_dispatch == "on" else []))
@@ -401,7 +582,8 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
             win_fast_platform="off", win_lazy_mimetypes="off", python_mimalloc="off",
             win_timeout_watchdog="off", win_venv_symlink="off", anyio_thread_cache="off", collect_stat_cache="off",
             xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off",
-            argon2_neon="off", argon2_cache=None, argon2_index_url=None):
+            argon2_neon="off", argon2_cache=None, argon2_index_url=None,
+            socketserver_wakeup="off", xdist_slow_interleave="off"):
     if overlay.name not in VARIANTS:
         raise ValueError(f"Unknown coverage lab variant: {overlay.name}")
     if (cov_winabs not in ("off", "on") or realpath_variant not in ("off", "stock", "exact")
@@ -414,8 +596,11 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
             or any(value not in ("off", "on") for value in (cov_bulk_combine, pytest_no_double_gc, pytest_fast_ctrl_exit, pytest_parallel_rmrf,
                                                             win_fast_platform, win_lazy_mimetypes, python_mimalloc,
                                                             win_timeout_watchdog, win_venv_symlink, anyio_thread_cache, collect_stat_cache,
-                                                            xdist_fast_loadgroup, win_direct_git, xdist_file_dispatch, argon2_neon))):
+                                                            xdist_fast_loadgroup, win_direct_git, xdist_file_dispatch, argon2_neon,
+                                                            socketserver_wakeup, xdist_slow_interleave))):
         raise ValueError("Invalid Windows path optimization selection")
+    if xdist_slow_interleave == "on" and xdist_file_dispatch != "on":
+        raise ValueError("xdist_slow_interleave=on requires xdist_file_dispatch=on")
     if (cov_winabs != "off" or realpath_variant != "off" or proactor_wakeup != "off" or win_nt_finalpath != "off") and sys.platform != "win32":
         raise ValueError("Path optimizations require Windows")
     if protobuf_upb == "on":
@@ -594,6 +779,8 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
     if argon2_neon == "on":
         load_helper("hobl_argon2_neon").prepare(overlay, argon2_cache, argon2_index_url)
         shutil.copyfile(Path(__file__).with_name("hobl_argon2_neon.py"), overlay / "hobl_argon2_neon.py")
+    if socketserver_wakeup == "on":
+        prepare_socketserver(overlay)
     (overlay / "settings.json").write_text(json.dumps(
         {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup,
          "cov_numbits": cov_numbits, "cov_sqlite_keepopen": cov_sqlite_keepopen,
@@ -605,7 +792,8 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
          "win_fast_platform": win_fast_platform, "win_lazy_mimetypes": win_lazy_mimetypes,
          "python_mimalloc": python_mimalloc, "python_mimalloc_effective": effective_mimalloc, **thread_settings,
          "xdist_fast_loadgroup": xdist_fast_loadgroup, "win_direct_git": win_direct_git,
-         "argon2_neon": argon2_neon}), encoding="utf-8")
+         "argon2_neon": argon2_neon,
+         "socketserver_wakeup": socketserver_wakeup, "xdist_slow_interleave": xdist_slow_interleave}), encoding="utf-8")
     if "on" in (win_fast_platform, win_lazy_mimetypes, python_mimalloc,
                 win_timeout_watchdog, win_venv_symlink, anyio_thread_cache, collect_stat_cache,
                 xdist_fast_loadgroup, win_direct_git, xdist_file_dispatch):
@@ -631,7 +819,8 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
              pytest_fast_ctrl_exit="off", pytest_parallel_rmrf="off",
              win_fast_platform="off", win_lazy_mimetypes="off", python_mimalloc="off", python_mimalloc_effective=None,
              win_timeout_watchdog="off", win_venv_symlink="off", anyio_thread_cache="off", collect_stat_cache="off",
-             xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off", argon2_neon="off"):
+             xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off", argon2_neon="off",
+             socketserver_wakeup="off", xdist_slow_interleave="off"):
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
     effective_mimalloc = settings.get("python_mimalloc_effective")
     if python_mimalloc_effective is not None and python_mimalloc_effective != effective_mimalloc:
@@ -652,7 +841,8 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
                     "win_timeout_watchdog": win_timeout_watchdog, "win_venv_symlink": win_venv_symlink,
                     "anyio_thread_cache": anyio_thread_cache, "collect_stat_cache": collect_stat_cache,
                     "xdist_fast_loadgroup": xdist_fast_loadgroup, "win_direct_git": win_direct_git,
-                    "xdist_file_dispatch": xdist_file_dispatch, "argon2_neon": argon2_neon}:
+                    "xdist_file_dispatch": xdist_file_dispatch, "argon2_neon": argon2_neon,
+                    "socketserver_wakeup": socketserver_wakeup, "xdist_slow_interleave": xdist_slow_interleave}:
         raise ValueError("Overlay path settings do not match requested variants")
     report, reader = VARIANTS[overlay.name]
     engine = overlay / "pytest_cov" / "engine.py"
@@ -740,6 +930,15 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
         result.update(load_helper("hobl_argon2_neon").identity(overlay))
     elif (overlay / "_argon2_cffi_bindings").exists():
         raise ValueError("Disabled Argon2 NEON overlay must not contain _argon2_cffi_bindings")
+    result["socketserver_wakeup"] = socketserver_wakeup
+    if socketserver_wakeup == "on":
+        result.update(
+            socketserver_path=str(overlay / "socketserver.py"),
+            socketserver_sha256=verify_socketserver_overlay(overlay),
+        )
+    elif (overlay / "socketserver.py").exists():
+        raise ValueError("Disabled socketserver_wakeup overlay must not contain socketserver.py")
+    result["xdist_slow_interleave"] = xdist_slow_interleave
     if win_nt_finalpath == "on":
         helper = overlay / "_hobl_finalpath_lab.py"
         result.update(finalpath_path=str(helper), finalpath_sha256=check_source(helper, FINALPATH_SHA256))
@@ -991,6 +1190,16 @@ def pytest_sessionstart(session):
         load_helper("hobl_argon2_neon").verify_loaded(overlay)
     elif (overlay / "_argon2_cffi_bindings").exists():
         raise RuntimeError("Disabled Argon2 NEON overlay must not contain _argon2_cffi_bindings")
+    if settings["socketserver_wakeup"] == "on":
+        verify_socketserver_overlay(overlay)
+        loaded_ss = sys.modules.get("socketserver")
+        if loaded_ss is not None and Path(loaded_ss.__file__).resolve(strict=True) != overlay / "socketserver.py":
+            raise RuntimeError(f"pytest loaded {loaded_ss.__file__}, not the patched socketserver overlay")
+    elif (overlay / "socketserver.py").exists():
+        raise RuntimeError("Disabled socketserver_wakeup overlay must not contain socketserver.py")
+    if settings["xdist_slow_interleave"] == "on":
+        if os.environ.get("HOBL_XDIST_SLOW_INTERLEAVE", "off").lower() != "on":
+            raise RuntimeError("xdist_slow_interleave=on requires HOBL_XDIST_SLOW_INTERLEAVE=on in pytest environment")
     for name, (relative, _, hashes) in PYTEST_PATCHES.items():
         expected = overlay / relative
         if expected.exists():
@@ -1118,7 +1327,8 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
              win_fast_platform="off", win_lazy_mimetypes="off", python_mimalloc="off",
              win_timeout_watchdog="off", win_venv_symlink="off", anyio_thread_cache="off", collect_stat_cache="off",
              xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off", argon2_neon="off",
-             python_dll_build="off", python_dll_build_sha256="", python_dll_build_toolset=""):
+             python_dll_build="off", python_dll_build_sha256="", python_dll_build_toolset="",
+             socketserver_wakeup="off", xdist_slow_interleave="off"):
     expected = identity(overlay, cov_winabs, realpath_variant, proactor_wakeup, cov_numbits, cov_sqlite_keepopen,
                         xdist_parallel_start, xdist_early_exit, cov_buffered_lines, xdist_no_dup_cov, win_nt_finalpath, protobuf_upb,
                         cov_sysmon, xdist_fast_worker_exit, python_jit,
@@ -1127,7 +1337,8 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
                         win_timeout_watchdog=win_timeout_watchdog, win_venv_symlink=win_venv_symlink,
                         anyio_thread_cache=anyio_thread_cache, collect_stat_cache=collect_stat_cache,
                         xdist_fast_loadgroup=xdist_fast_loadgroup, win_direct_git=win_direct_git,
-                        xdist_file_dispatch=xdist_file_dispatch, argon2_neon=argon2_neon)
+                        xdist_file_dispatch=xdist_file_dispatch, argon2_neon=argon2_neon,
+                        socketserver_wakeup=socketserver_wakeup, xdist_slow_interleave=xdist_slow_interleave)
     path = overlay / "loaded.json"
     if not path.is_file():
         raise ValueError("The pytest controller did not attest the requested coverage variant; see the test log")
@@ -1285,6 +1496,8 @@ if __name__ == "__main__":
         command.add_argument("--win-direct-git", choices=("off", "on"), default="off")
         command.add_argument("--xdist-file-dispatch", choices=("off", "on"), default="off")
         command.add_argument("--argon2-neon", choices=("off", "on"), default="off")
+        command.add_argument("--socketserver-wakeup", choices=("off", "on"), default="off")
+        command.add_argument("--xdist-slow-interleave", choices=("off", "on"), default="off")
     args = parser.parse_args()
     try:
         if args.action == "prepare":
@@ -1296,7 +1509,8 @@ if __name__ == "__main__":
                     args.win_fast_platform, args.win_lazy_mimetypes, args.python_mimalloc,
                     args.win_timeout_watchdog, args.win_venv_symlink, args.anyio_thread_cache, args.collect_stat_cache,
                     args.xdist_fast_loadgroup, args.win_direct_git, args.xdist_file_dispatch,
-                    args.argon2_neon, args.argon2_cache, args.argon2_index_url)
+                    args.argon2_neon, args.argon2_cache, args.argon2_index_url,
+                    args.socketserver_wakeup, args.xdist_slow_interleave)
         else:
             finalize(args.overlay.resolve(), args.metrics, args.trials, args.receipt,
                      args.workers, args.loop, args.exit_code, args.cov_winabs, args.realpath_variant, args.proactor_wakeup,
@@ -1307,6 +1521,7 @@ if __name__ == "__main__":
                      args.win_fast_platform, args.win_lazy_mimetypes, args.python_mimalloc,
                      args.win_timeout_watchdog, args.win_venv_symlink, args.anyio_thread_cache, args.collect_stat_cache,
                      args.xdist_fast_loadgroup, args.win_direct_git, args.xdist_file_dispatch, args.argon2_neon,
-                     args.python_dll_build, args.python_dll_build_sha256, args.python_dll_build_toolset)
+                     args.python_dll_build, args.python_dll_build_sha256, args.python_dll_build_toolset,
+                     args.socketserver_wakeup, args.xdist_slow_interleave)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f" ERROR - Coverage variant: {error}")

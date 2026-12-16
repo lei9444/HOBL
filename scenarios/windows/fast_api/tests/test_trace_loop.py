@@ -808,7 +808,7 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
                     self.assertEqual({name: getattr(self.scenario, name) for name in all_on}, expected)
                     profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
                     logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
-                    self.assertEqual(logged, {**expected, 'argon2_neon': 'off', 'python_dll_build': 'off', 'python_dll_clang': 'off', 'exec_priority': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'python_jit': 'off', 'python_mimalloc': 'off', 'wsl': 'off', 'defender_exclude': 'off'})
+                    self.assertEqual(logged, {**expected, 'socketserver_wakeup': 'off', 'xdist_slow_interleave': 'off', 'argon2_neon': 'off', 'python_dll_build': 'off', 'python_dll_clang': 'off', 'exec_priority': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'python_jit': 'off', 'python_mimalloc': 'off', 'wsl': 'off', 'defender_exclude': 'off'})
                     self.assertEqual({name: self.values['fast_api', name] for name in all_on}, individual)
                     self.scenario.checkPrepStatus.assert_called_once_with(['fast_api13_py3_13_17'])
                     self.scenario.runTest()
@@ -893,6 +893,40 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
                     s.setUp()
                 s._call.assert_not_called()
                 s._upload.assert_not_called()
+
+    def test_socketserver_wakeup_and_slow_interleave_independent_validation_and_forwarding(self):
+        s = self.scenario
+        self.assertEqual(self.values['fast_api', 'socketserver_wakeup'], 'off')
+        self.assertEqual(self.values['fast_api', 'xdist_slow_interleave'], 'off')
+        for profile in ('custom', 'all', 'windows_only', 'stock'):
+            for ss in ('off', 'on'):
+                with self.subTest(profile=profile, ss=ss):
+                    self.values.update({
+                        ('fast_api', 'opt_profile'): profile,
+                        ('fast_api', 'socketserver_wakeup'): ss,
+                        ('fast_api', 'xdist_slow_interleave'): 'off',
+                    })
+                    s._call.reset_mock()
+                    with self.assertLogs(level='INFO') as captured:
+                        s.setUp()
+                    self.assertEqual(s.socketserver_wakeup, ss)
+                    self.assertTrue(any(f'socketserver_wakeup={ss}' in row for row in captured.output))
+                    s.runTest()
+                    self.assertTrue(all(f'-SocketserverWakeup {ss}' in cmd and '-XdistSlowInterleave off' in cmd
+                                        for cmd in self.commands('fast_api_run.ps1')))
+        # xdist_slow_interleave=on succeeds with xdist_file_dispatch=on and rejects xdist_file_dispatch=off (or stock profile).
+        self.values.update({('fast_api', 'opt_profile'): 'all', ('fast_api', 'xdist_slow_interleave'): 'on'})
+        s._call.reset_mock()
+        s.setUp()
+        s.runTest()
+        self.assertTrue(all('-XdistSlowInterleave on' in cmd for cmd in self.commands('fast_api_run.ps1')))
+        for profile, fd in (('stock', 'on'), ('custom', 'off')):
+            self.values.update({('fast_api', 'opt_profile'): profile, ('fast_api', 'xdist_file_dispatch'): fd,
+                                ('fast_api', 'xdist_slow_interleave'): 'on'})
+            s._call.reset_mock()
+            with self.assertRaisesRegex(ValueError, 'xdist_slow_interleave'):
+                s.setUp()
+            s._call.assert_not_called()
 
     def test_exec_priority_validation_forwarding_and_rpc_priority(self):
         s = self.scenario

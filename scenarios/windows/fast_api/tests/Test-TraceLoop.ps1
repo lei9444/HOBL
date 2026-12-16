@@ -205,6 +205,8 @@ if ($Case) {
                 $args[[array]::IndexOf($args, '--collect-stat-cache') + 1] -ne $CollectStatCache -or
                 $args[[array]::IndexOf($args, '--xdist-fast-loadgroup') + 1] -ne $XdistFastLoadgroup -or
                 $args[[array]::IndexOf($args, '--xdist-file-dispatch') + 1] -ne $XdistFileDispatch -or
+                $args[[array]::IndexOf($args, '--socketserver-wakeup') + 1] -ne $SocketserverWakeup -or
+                $args[[array]::IndexOf($args, '--xdist-slow-interleave') + 1] -ne $XdistSlowInterleave -or
                 $args[[array]::IndexOf($args, '--win-direct-git') + 1] -ne $WinDirectGit -or
                 $args[[array]::IndexOf($args, '--python-jit') + 1] -ne $PythonJit) {
                 throw 'Path variant options not passed to overlay preparation/finalization.'
@@ -358,6 +360,8 @@ if ($Case) {
     $CollectStatCache = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $XdistFastLoadgroup = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $XdistFileDispatch = if ($Case -eq 'Default') { 'off' } else { 'on' }
+    $SocketserverWakeup = if ($Case -eq 'Selected') { 'on' } else { 'off' }
+    $XdistSlowInterleave = if ($Case -eq 'Selected') { 'on' } else { 'off' }
     $WinDirectGit = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $ProtobufUpb = if ($Case -eq 'SelectedSerial') { 'off' } else { 'on' }
     $Argon2Neon = if ($Case -eq 'Selected') { 'on' } else { 'off' }
@@ -840,9 +844,9 @@ $bindSysmon = [scriptblock]::Create($runnerParameters + "`n`$CovSysmon")
 Assert ((& $bindSysmon) -eq 'on' -and (& $bindSysmon -CovSysmon off) -eq 'off') 'Sysmon defaults/override changed.'
 $bindFastExit = [scriptblock]::Create($runnerParameters + "`n`$XdistFastWorkerExit")
 Assert ((& $bindFastExit) -eq 'on' -and (& $bindFastExit -XdistFastWorkerExit off) -eq 'off') 'Fast worker exit defaults/override changed.'
-foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf', 'WinFastPlatform', 'WinLazyMimetypes', 'PythonMimalloc', 'WinTimeoutWatchdog', 'WinVenvSymlink', 'AnyioThreadCache', 'CollectStatCache', 'XdistFastLoadgroup', 'XdistFileDispatch', 'WinDirectGit', 'Argon2Neon') {
+foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf', 'WinFastPlatform', 'WinLazyMimetypes', 'PythonMimalloc', 'WinTimeoutWatchdog', 'WinVenvSymlink', 'AnyioThreadCache', 'CollectStatCache', 'XdistFastLoadgroup', 'XdistFileDispatch', 'WinDirectGit', 'Argon2Neon', 'SocketserverWakeup', 'XdistSlowInterleave') {
     $binding = [scriptblock]::Create($runnerParameters + "`n`$$name")
-    $default = if ($name -in 'PythonMimalloc', 'Argon2Neon') { 'off' } else { 'on' }
+    $default = if ($name -in 'PythonMimalloc', 'Argon2Neon', 'SocketserverWakeup', 'XdistSlowInterleave') { 'off' } else { 'on' }
     $override = if ($default -eq 'off') { 'on' } else { 'off' }
     $arguments = @{}; $arguments[$name] = $override
     Assert ((& $binding) -eq $default -and (& $binding @arguments) -eq $override) "$name runner binding/default incorrect."

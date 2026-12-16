@@ -239,7 +239,7 @@ class CoverageOverlayTests(unittest.TestCase):
         result = subprocess.run([sys.executable, "-B", ROOT / "tests" / "file_dispatch_fixture.py", "-v"],
                                 env={**os.environ, "PYTHONPATH": str(overlay)}, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Ran 5 tests", result.stderr)
+        self.assertIn("Ran 7 tests", result.stderr)
 
         # End-to-end real xdist -n 2 --dist loadgroup parity across conftest autouse, ancestor xdist_group alias,
         # direct-file collection skipping sibling uncollectable file, and coverage context parity.
@@ -1163,6 +1163,25 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
         self.assertEqual(receipt["argon2_sdist_sha256"], "b957f3e6ea4d55d820e40ff76f450952807013d361a65d7f28acc0acbf29229d")
         self.assertEqual(receipt["argon2_neon_path"], str(active / "_argon2_cffi_bindings" / "_ffi.pyd"))
         self.assertEqual(receipt["argon2_neon_sha256"], hashlib.sha256((active / "_argon2_cffi_bindings" / "_ffi.pyd").read_bytes()).hexdigest())
+
+    def test_socketserver_wakeup_and_xdist_slow_interleave_guards_and_receipts(self):
+        with self.assertRaisesRegex(ValueError, "xdist_slow_interleave=on requires xdist_file_dispatch=on"):
+            self.make_overlay("stock", "bad-interleave", xdist_file_dispatch="off", xdist_slow_interleave="on")
+        off_overlay = self.make_overlay("stock", "ss-off")
+        (off_overlay / "socketserver.py").write_text("# stray\n", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Disabled socketserver_wakeup"):
+            lab.identity(off_overlay)
+
+        overlay = self.make_overlay("combined", "ss-interleave-on",
+                                    xdist_file_dispatch="on", socketserver_wakeup="on", xdist_slow_interleave="on")
+        with patch.dict(os.environ, {"HOBL_XDIST_SLOW_INTERLEAVE": "on"}):
+            receipt, _ = self.small_trial(overlay, workers="2",
+                                          xdist_file_dispatch="on", socketserver_wakeup="on", xdist_slow_interleave="on")
+        self.assertEqual(receipt["socketserver_wakeup"], "on")
+        self.assertEqual(receipt["socketserver_path"], str(overlay / "socketserver.py"))
+        self.assertEqual(receipt["socketserver_sha256"],
+                         hashlib.sha256((overlay / "socketserver.py").read_bytes()).hexdigest())
+        self.assertEqual(receipt["xdist_slow_interleave"], "on")
 
     def test_native_overlay_runtime_guards_reject_unverified_versions(self):
         import hobl_realpath_lab as realpath

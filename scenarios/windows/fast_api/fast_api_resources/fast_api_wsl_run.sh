@@ -3,8 +3,8 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 set -euo pipefail
 root= version= receipt= results= workers=auto loop=1 cpu_only=off variant=combined
-start_time= distro=
-options=(--cov-bulk-combine on --pytest-no-double-gc on --pytest-fast-ctrl-exit on --python-mimalloc off --anyio-thread-cache on --collect-stat-cache on --xdist-fast-loadgroup on --xdist-file-dispatch on)
+start_time= distro= xdist_slow_interleave=off
+options=(--cov-bulk-combine on --pytest-no-double-gc on --pytest-fast-ctrl-exit on --python-mimalloc off --anyio-thread-cache on --collect-stat-cache on --xdist-fast-loadgroup on --xdist-file-dispatch on --socketserver-wakeup off --xdist-slow-interleave off)
 while (($#)); do
     [[ $# -ge 2 ]] || { echo " ERROR - Missing option value"; exit 1; }
     case "$1" in
@@ -18,8 +18,9 @@ while (($#)); do
         --cov-variant) variant=$2 ;;
         --start-time) start_time=$2 ;;
         --distro) distro=$2 ;;
-        --cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit|--cov-bulk-combine|--pytest-no-double-gc|--pytest-fast-ctrl-exit|--python-mimalloc|--anyio-thread-cache|--collect-stat-cache|--xdist-fast-loadgroup|--xdist-file-dispatch)
+        --cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit|--cov-bulk-combine|--pytest-no-double-gc|--pytest-fast-ctrl-exit|--python-mimalloc|--anyio-thread-cache|--collect-stat-cache|--xdist-fast-loadgroup|--xdist-file-dispatch|--socketserver-wakeup|--xdist-slow-interleave)
             [[ $2 == on || $2 == off ]] || { echo " ERROR - Invalid optimization selection"; exit 1; }
+            if [[ $1 == --xdist-slow-interleave ]]; then xdist_slow_interleave=$2; fi
             options+=("$1" "$2") ;;
         *) echo " ERROR - Unknown WSL option: $1"; exit 1 ;;
     esac
@@ -105,7 +106,7 @@ TIME
     dist=loadgroup
     [[ $workers =~ ^0+$ ]] && dist=no
     control phase.run_test.start
-    ( export PYTHONMALLOC="$pytest_allocator"; measure "$log_dir/fast_api_test.log" "$log_dir/fast_api_test_time.log" \
+    ( export PYTHONMALLOC="$pytest_allocator" HOBL_XDIST_SLOW_INTERLEAVE="$xdist_slow_interleave"; measure "$log_dir/fast_api_test.log" "$log_dir/fast_api_test_time.log" \
         "$python" -m pytest -n "$workers" --dist "$dist" --cov --cov-context=test --cov-report=term tests scripts/tests ) || test_status=$?
     control phase.run_test.end
     control TRACE_STOP

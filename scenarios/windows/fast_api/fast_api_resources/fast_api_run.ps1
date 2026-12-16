@@ -44,8 +44,13 @@ param(
     [ValidateSet('off', 'on')][string]$WinDirectGit = "on",
     [ValidateSet('off', 'on')][string]$Argon2Neon = "off",
     [ValidateSet('off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg', 'clang_pgo', 'clang_hybrid_pgo')][string]$PythonDllBuild = "off",
-    [ValidateSet('off', 'high', 'foreground', 'foreground_high')][string]$ExecPriority = "off"
+    [ValidateSet('off', 'high', 'foreground', 'foreground_high')][string]$ExecPriority = "off",
+    [ValidateSet('off', 'on')][string]$SocketserverWakeup = "off",
+    [ValidateSet('off', 'on')][string]$XdistSlowInterleave = "off"
 )
+if ($XdistSlowInterleave -eq 'on' -and $XdistFileDispatch -ne 'on') {
+    throw " ERROR - xdist_slow_interleave=on requires xdist_file_dispatch=on."
+}
 if ($PythonJit -eq 'on' -and ($PythonVersion -notin '3.14.10', '3.15.2' -or $PythonDllClang -eq 'on')) {
     throw " ERROR - python_jit=on requires Python 3.14.10/3.15.2 without python_dll_clang."
 }
@@ -1003,7 +1008,8 @@ try {
         --xdist-fast-loadgroup $XdistFastLoadgroup.ToLowerInvariant() --xdist-file-dispatch $XdistFileDispatch.ToLowerInvariant() --win-direct-git $WinDirectGit.ToLowerInvariant() `
         --python-jit $PythonJit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb --protobuf-cache $protobufCache --protobuf-index-url $env:PIP_INDEX_URL `
-        --argon2-neon $effectiveArgon2Neon --argon2-cache $argon2Cache --argon2-index-url $env:PIP_INDEX_URL 2>&1 | log
+        --argon2-neon $effectiveArgon2Neon --argon2-cache $argon2Cache --argon2-index-url $env:PIP_INDEX_URL `
+        --socketserver-wakeup $SocketserverWakeup.ToLowerInvariant() --xdist-slow-interleave $XdistSlowInterleave.ToLowerInvariant() 2>&1 | log
     if ($LASTEXITCODE -ne 0) { throw " ERROR - Could not prepare coverage variant '$CovVariant'; refusing to run." }
     $effectiveMimalloc = (Get-Content -LiteralPath (Join-Path $overlay 'settings.json') -Raw -ErrorAction Stop | ConvertFrom-Json).python_mimalloc_effective
     if ($effectiveMimalloc -notin 'on', 'off') { throw " ERROR - Invalid prepared mimalloc selection." }
@@ -1042,10 +1048,12 @@ try {
         # pytest-cov needs --dist no to record per-test contexts when there are no workers.
         $distribution = if ($Workers -match '^0+$') { "no" } else { "loadgroup" }
         $savedPythonMalloc = [Environment]::GetEnvironmentVariable('PYTHONMALLOC', 'Process')
+        $savedSlowInterleave = [Environment]::GetEnvironmentVariable('HOBL_XDIST_SLOW_INTERLEAVE', 'Process')
         $directGitState = @{ RestoreRequired = $false; SavedPath = $null; Effective = 'off'; ResolvedGit = ''; Mode = 'disabled' }
         $testPhaseStarted = $false
         try {
             $env:PYTHONMALLOC = if ($effectiveMimalloc -eq 'on') { 'mimalloc' } else { 'default' }
+            $env:HOBL_XDIST_SLOW_INTERLEAVE = $XdistSlowInterleave.ToLowerInvariant()
             Initialize-HoblDirectGit -State $directGitState -Selection $WinDirectGit -Architecture $logSuffix
             Write-RunPhaseMarker "phase.run_test.start"
             $testPhaseStarted = $true
@@ -1057,7 +1065,10 @@ try {
             try { if ($testPhaseStarted) { Write-RunPhaseMarker "phase.run_test.end" } }
             finally {
                 try { Restore-HoblDirectGit -State $directGitState }
-                finally { [Environment]::SetEnvironmentVariable('PYTHONMALLOC', $savedPythonMalloc, 'Process') }
+                finally {
+                    [Environment]::SetEnvironmentVariable('PYTHONMALLOC', $savedPythonMalloc, 'Process')
+                    [Environment]::SetEnvironmentVariable('HOBL_XDIST_SLOW_INTERLEAVE', $savedSlowInterleave, 'Process')
+                }
             }
         }
     } finally {
@@ -1115,6 +1126,7 @@ test_time,$testTime
         --xdist-fast-loadgroup $XdistFastLoadgroup.ToLowerInvariant() --xdist-file-dispatch $XdistFileDispatch.ToLowerInvariant() --win-direct-git $WinDirectGit.ToLowerInvariant() `
         --python-jit $PythonJit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb --argon2-neon $effectiveArgon2Neon `
+        --socketserver-wakeup $SocketserverWakeup.ToLowerInvariant() --xdist-slow-interleave $XdistSlowInterleave.ToLowerInvariant() `
         --python-dll-build $PythonDllBuild --python-dll-build-sha256 $pythonDllBuildSha256 --python-dll-build-toolset $pythonDllBuildToolset `
         --trials (Join-Path $latestLogDir "fast_api_cov_trials.jsonl") `
         --receipt (Join-Path $LOG_DIR "fast_api_cov_receipt.json") --workers $Workers --loop $LoopNum --exit-code $testExitCode 2>&1 | log

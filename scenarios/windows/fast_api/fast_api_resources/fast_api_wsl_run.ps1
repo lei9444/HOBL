@@ -26,6 +26,8 @@ param(
     [ValidateSet('off', 'on')][string]$CollectStatCache = 'on',
     [ValidateSet('off', 'on')][string]$XdistFastLoadgroup = 'on',
     [ValidateSet('off', 'on')][string]$XdistFileDispatch = 'on',
+    [ValidateSet('off', 'on')][string]$SocketserverWakeup = 'off',
+    [ValidateSet('off', 'on')][string]$XdistSlowInterleave = 'off',
     [string]$TraceConfig = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -67,7 +69,8 @@ $arguments = @('-d', $context.Distro, '-u', $context.User, '--exec', 'bash', "$(
     '--cov-bulk-combine', $CovBulkCombine, '--pytest-no-double-gc', $PytestNoDoubleGc,
     '--pytest-fast-ctrl-exit', $PytestFastCtrlExit, '--python-mimalloc', $PythonMimalloc,
     '--anyio-thread-cache', $AnyioThreadCache, '--collect-stat-cache', $CollectStatCache,
-    '--xdist-fast-loadgroup', $XdistFastLoadgroup, '--xdist-file-dispatch', $XdistFileDispatch)
+    '--xdist-fast-loadgroup', $XdistFastLoadgroup, '--xdist-file-dispatch', $XdistFileDispatch,
+    '--socketserver-wakeup', $SocketserverWakeup, '--xdist-slow-interleave', $XdistSlowInterleave)
 $state = @{ Started = $false; Stopped = $false; ExitCode = 1 }
 $callback = {
     param($line, $process)

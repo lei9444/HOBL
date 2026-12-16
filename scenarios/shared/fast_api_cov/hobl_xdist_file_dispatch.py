@@ -30,6 +30,17 @@ _DIRECT_GROUP_RE = re.compile(
 _SLOW_HINT_RE = re.compile(
     rb"\b(?:subprocess|Popen|move_on_after|sleep|timeout\s*=|argon2|bcrypt|pwdlib|ProcessPoolExecutor)\b"
 )
+_IMPORT_MODULE_PKG_RE = re.compile(
+    rb"""\bimport_module\s*\(\s*[fFrRuUbB]*['"]([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)(?:\.|['"])"""
+)
+_FROM_IMPORT_PKG_RE = re.compile(
+    rb"""^\s*(?:from|import)\s+([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\b""",
+    re.MULTILINE,
+)
+
+
+def _slow_interleave_enabled() -> bool:
+    return os.environ.get("HOBL_XDIST_SLOW_INTERLEAVE", "off").lower() == "on"
 
 
 def _is_venv_dir(path: Path) -> bool:
@@ -231,12 +242,94 @@ def discover_file_units_with_hints(config: Any) -> list[tuple[tuple[str, ...], b
             rel_paths.append(str(tf))
 
     # Propagate slow hints from non-test helper .py files in the same directory.
+    interleave = _slow_interleave_enabled()
+    ref_pkg_cache: dict[tuple[str, str], bool] = {}
+    local_top_dirs: dict[str, Path] = {}
+    if interleave:
+        try:
+            with os.scandir(rootpath) as it:
+                for entry in it:
+                    if entry.is_dir(follow_symlinks=True) and entry.name.isidentifier():
+                        ep = Path(entry.path)
+                        if not is_ignored(ep, True):
+                            local_top_dirs[entry.name] = ep
+        except OSError:
+            pass
+
+    def _pkg_dir_has_slow_hint(pkg_dir: Path) -> bool:
+        stack = [pkg_dir]
+        visited: set[Path] = set()
+        while stack:
+            cur = stack.pop()
+            try:
+                rcur = cur.resolve()
+            except OSError:
+                continue
+            if rcur in visited or is_ignored(cur, True):
+                continue
+            visited.add(rcur)
+            try:
+                with os.scandir(cur) as it:
+                    for entry in it:
+                        ep = Path(entry.path)
+                        if entry.is_dir(follow_symlinks=True):
+                            stack.append(ep)
+                        elif entry.is_file(follow_symlinks=True) and entry.name.endswith(".py"):
+                            try:
+                                if _SLOW_HINT_RE.search(ep.read_bytes()):
+                                    return True
+                            except OSError:
+                                pass
+            except OSError:
+                pass
+        return False
+
+    def _ref_pkg_is_slow(top: str, sub: str) -> bool:
+        key = (top, sub)
+        cached = ref_pkg_cache.get(key)
+        if cached is not None:
+            return cached
+        top_dir = local_top_dirs.get(top)
+        if top_dir is None:
+            ref_pkg_cache[key] = False
+            return False
+        sub_dir = top_dir / sub
+        result = False
+        if sub_dir.is_dir():
+            result = _pkg_dir_has_slow_hint(sub_dir)
+        else:
+            sub_file = top_dir / f"{sub}.py"
+            if sub_file.is_file():
+                try:
+                    result = bool(_SLOW_HINT_RE.search(sub_file.read_bytes()))
+                except OSError:
+                    result = False
+        ref_pkg_cache[key] = result
+        return result
+
+    def _has_slow_referenced_pkg(data: bytes) -> bool:
+        if not interleave or not local_top_dirs or not data:
+            return False
+        for regex in (_IMPORT_MODULE_PKG_RE, _FROM_IMPORT_PKG_RE):
+            for match in regex.finditer(data):
+                top = match.group(1).decode("utf-8", "replace")
+                if top not in local_top_dirs:
+                    continue
+                sub = match.group(2).decode("utf-8", "replace")
+                if _ref_pkg_is_slow(top, sub):
+                    return True
+        return False
+
     slow_dirs: set[Path] = set()
     for pyf, data in file_bytes_cache.items():
-        if pyf not in seen_test and _SLOW_HINT_RE.search(data):
+        if pyf not in seen_test and (_SLOW_HINT_RE.search(data) or _has_slow_referenced_pkg(data)):
             slow_dirs.add(pyf.parent.resolve())
     slow_flags = [
-        1 if (_SLOW_HINT_RE.search(file_bytes_cache.get(tf, b"")) or tf.parent.resolve() in slow_dirs) else 0
+        1 if (
+            _SLOW_HINT_RE.search(file_bytes_cache.get(tf, b""))
+            or tf.parent.resolve() in slow_dirs
+            or _has_slow_referenced_pkg(file_bytes_cache.get(tf, b""))
+        ) else 0
         for tf in test_files
     ]
 
@@ -281,6 +374,7 @@ class FileUnitScheduling:
             self._next_uid += 1
         self._node2pending: dict[Any, dict[int, tuple[list[str], int | None, int | None, bool]]] = {}
         self._nodes: list[Any] = []
+        self._interleave = _slow_interleave_enabled()
 
     @property
     def nodes(self) -> list[Any]:
@@ -321,11 +415,74 @@ class FileUnitScheduling:
         for node in self._nodes:
             self._reschedule(node)
 
+    @staticmethod
+    def _is_slow_exec_pending(pend: dict[int, tuple[list[str], int | None, int | None, bool]]) -> bool:
+        return any(p[1] is not None or p[3] for p in pend.values())
+
+    def _active_slow_nodes(self) -> int:
+        return sum(1 for pend in self._node2pending.values() if self._is_slow_exec_pending(pend))
+
+    def _slow_cap(self) -> int:
+        return max(2, len(self._nodes) // 2)
+
+    def _has_normal_work(self) -> bool:
+        return any(not item[4] and len(item[1]) == 1 for item in self._workqueue)
+
+    def _pop_normal_work(self) -> tuple[int, list[str], int | None, int | None, bool] | None:
+        for idx, item in enumerate(self._workqueue):
+            if not item[4] and len(item[1]) == 1:
+                del self._workqueue[idx]
+                return item
+        return None
+
     def _reschedule(self, node: Any) -> None:
         if getattr(node, "shutting_down", False):
             return
         pend = self._node2pending.get(node)
         if pend is None:
+            return
+        if self._interleave:
+            # Do not queue additional work behind an active slow/sliced or multi-file unit.
+            if any(p[1] is not None or p[3] or len(p[0]) > 1 for p in pend.values()):
+                return
+            has_normal = self._has_normal_work()
+            slow_capped = has_normal and (self._active_slow_nodes() >= self._slow_cap())
+            if self._slow_queue and len(pend) == 0 and not slow_capped:
+                uid, paths, sl_start, sl_end = self._slow_queue.popleft()
+                pend[uid] = (paths, sl_start, sl_end, False)
+                node.sendcommand("runfiles", unit_id=uid, paths=paths, sl_start=sl_start, sl_end=sl_end, pre_split=False)
+                return
+            target_depth = 1 if self._slow_queue else 2
+            while len(pend) < target_depth and self._workqueue:
+                has_normal = self._has_normal_work()
+                slow_capped = has_normal and (self._active_slow_nodes() >= self._slow_cap())
+                _, next_paths, _, _, next_slow = self._workqueue[0]
+                is_heavy = next_slow or len(next_paths) > 1
+                if slow_capped and next_slow:
+                    item = self._pop_normal_work()
+                    if item is None:
+                        break
+                    uid, paths, sl_start, sl_end, is_slow = item
+                    pend[uid] = (paths, sl_start, sl_end, is_slow)
+                    node.sendcommand("runfiles", unit_id=uid, paths=paths, sl_start=sl_start, sl_end=sl_end, pre_split=False)
+                    continue
+                if is_heavy and len(pend) > 0:
+                    if has_normal:
+                        item = self._pop_normal_work()
+                        if item is None:
+                            break
+                        uid, paths, sl_start, sl_end, is_slow = item
+                        pend[uid] = (paths, sl_start, sl_end, is_slow)
+                        node.sendcommand("runfiles", unit_id=uid, paths=paths, sl_start=sl_start, sl_end=sl_end, pre_split=False)
+                        continue
+                    break
+                uid, paths, sl_start, sl_end, is_slow = self._workqueue.popleft()
+                pend[uid] = (paths, sl_start, sl_end, is_slow)
+                node.sendcommand("runfiles", unit_id=uid, paths=paths, sl_start=sl_start, sl_end=sl_end, pre_split=bool(is_slow))
+                if is_heavy:
+                    break
+            if not self._slow_queue and not self._workqueue and not pend:
+                node.shutdown()
             return
         # Slow split slices: dispatch only to idle workers so one worker never hoards 2 slow slices.
         if self._slow_queue and len(pend) == 0:
