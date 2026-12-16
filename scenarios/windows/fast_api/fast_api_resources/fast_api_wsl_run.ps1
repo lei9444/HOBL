@@ -26,6 +26,8 @@ param(
     [ValidateSet('off', 'on')][string]$XdistFastLoadgroup = 'on',
     [ValidateSet('off', 'on')][string]$XdistFileDispatch = 'on',
     [ValidateSet('off', 'on')][string]$SocketserverWakeup = 'off',
+    [ValidateSet('off', 'on')][string]$XdistFastDiscover = 'off',
+    [ValidateSet('off', 'on')][string]$CovFastParser = 'off',
     [string]$TraceConfig = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -68,7 +70,8 @@ $arguments = @('-d', $context.Distro, '-u', $context.User, '--exec', 'bash', "$(
     '--pytest-fast-ctrl-exit', $PytestFastCtrlExit,
     '--anyio-thread-cache', $AnyioThreadCache, '--collect-stat-cache', $CollectStatCache,
     '--xdist-fast-loadgroup', $XdistFastLoadgroup, '--xdist-file-dispatch', $XdistFileDispatch,
-    '--socketserver-wakeup', $SocketserverWakeup)
+    '--socketserver-wakeup', $SocketserverWakeup,
+    '--xdist-fast-discover', $XdistFastDiscover, '--cov-fast-parser', $CovFastParser)
 $state = @{ Started = $false; Stopped = $false; ExitCode = 1 }
 $callback = {
     param($line, $process)

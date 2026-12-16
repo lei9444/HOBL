@@ -62,7 +62,9 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'xdist_file_dispatch', 'on', desc="Use controller file-unit discovery with on-demand worker collection and time-adaptive sub-file splitting.", valOptions=['off', 'on'])
     Params.setDefault(module, 'win_direct_git', 'on', desc="Bypass Windows Git cmd wrapper during pytest by inserting native Git bin immediately before Git\\cmd on process PATH.", valOptions=['off', 'on'])
     Params.setDefault(module, 'socketserver_wakeup', 'off', desc="Wake socketserver.BaseServer.serve_forever immediately on shutdown() instead of waiting for poll_interval (off, on); independent of opt_profile.", valOptions=['off', 'on'])
-    Params.setDefault(module, 'argon2_neon', 'off', desc="Build and stage native Windows ARM64 NEON Argon2 CFFI binding from approved feed; independent of opt_profile.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'xdist_fast_discover', 'off', desc="Fast os.scandir file discovery overlapped with xdist worker startup (off, on); independent of opt_profile.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'cov_fast_parser', 'off', desc="Use Python 3.12+ _tokenize.TokenizerIter single-pass fast PythonParser in coverage.py (off, on); independent of opt_profile.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'argon2_neon', 'off', desc="Build and stage native Windows ARM64 NEON Argon2 CFFI binding from approved feed (off, on, pool); independent of opt_profile.", valOptions=['off', 'on', 'pool'])
     Params.setDefault(module, 'python_dll_build', 'off', desc="Build/cache Clang-CL 23 PGO+LTO python313.dll (clang_pgo or clang_hybrid_pgo) and temporarily swap into the private workload runtime (Windows ARM64 Python 3.13.17 + workload_drive only); independent of opt_profile.", valOptions=['off', 'clang_pgo', 'clang_hybrid_pgo'])
     Params.setDefault(module, 'exec_priority', 'off', desc="Windows process priority/foreground mode for Build/Test (off, high, foreground, foreground_high); independent of opt_profile.", valOptions=['off', 'high', 'foreground', 'foreground_high'])
     Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
@@ -147,18 +149,24 @@ class FastApi(core.app_scenario.Scenario):
         if self.python_version not in ('3.12.10', '3.13.17'):
             raise ValueError(f"{self.module}:python_version must be '3.12.10' or '3.13.17'.")
         self.argon2_neon = Params.get(self.module, 'argon2_neon')
-        if self.argon2_neon not in ('off', 'on'):
-            raise ValueError(f"{self.module}:argon2_neon must be 'off' or 'on'.")
+        if self.argon2_neon not in ('off', 'on', 'pool'):
+            raise ValueError(f"{self.module}:argon2_neon must be 'off', 'on' or 'pool'.")
         self.socketserver_wakeup = Params.get(self.module, 'socketserver_wakeup')
         if self.socketserver_wakeup not in ('off', 'on'):
             raise ValueError(f"{self.module}:socketserver_wakeup must be 'off' or 'on'.")
+        self.xdist_fast_discover = Params.get(self.module, 'xdist_fast_discover')
+        if self.xdist_fast_discover not in ('off', 'on'):
+            raise ValueError(f"{self.module}:xdist_fast_discover must be 'off' or 'on'.")
+        self.cov_fast_parser = Params.get(self.module, 'cov_fast_parser')
+        if self.cov_fast_parser not in ('off', 'on'):
+            raise ValueError(f"{self.module}:cov_fast_parser must be 'off' or 'on'.")
         self.python_dll_build = Params.get(self.module, 'python_dll_build')
         if self.python_dll_build not in ('off', 'clang_pgo', 'clang_hybrid_pgo'):
             raise ValueError(f"{self.module}:python_dll_build must be 'off', 'clang_pgo' or 'clang_hybrid_pgo'.")
         self.exec_priority = Params.get(self.module, 'exec_priority')
         if self.exec_priority not in ('off', 'high', 'foreground', 'foreground_high'):
             raise ValueError(f"{self.module}:exec_priority must be 'off', 'high', 'foreground', or 'foreground_high'.")
-        if self.wsl == 'on' and (self.python_dll_build != 'off' or self.argon2_neon == 'on' or self.exec_priority != 'off'):
+        if self.wsl == 'on' and (self.python_dll_build != 'off' or self.argon2_neon != 'off' or self.exec_priority != 'off'):
             raise ValueError(f"{self.module}:wsl=on requires python_dll_build=off, argon2_neon=off and exec_priority=off.")
         drive = Params.get(self.module, 'workload_drive').strip()
         if self.wsl == 'on':
@@ -245,7 +253,7 @@ class FastApi(core.app_scenario.Scenario):
             for name in windows_only:
                 setattr(self, name, 'off')
         logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,
-                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'socketserver_wakeup', 'argon2_neon', 'python_dll_build', 'exec_priority', 'cpu_only', 'ppm_tune', 'wsl', 'defender_exclude')))
+                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'socketserver_wakeup', 'xdist_fast_discover', 'cov_fast_parser', 'argon2_neon', 'python_dll_build', 'exec_priority', 'cpu_only', 'ppm_tune', 'wsl', 'defender_exclude')))
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -332,6 +340,7 @@ class FastApi(core.app_scenario.Scenario):
                      "hobl_win_stdlib_lab.py", "pytest-timeout-watchdog.patch", "anyio-thread-cache.patch",
                      "hobl_thread_cache.py", "coverage-inorout-fast.patch", "pytest-collect-stat-cache.patch", "hobl_collect_cache.py",
                      "xdist-fast-loadgroup.patch", "hobl_xdist_file_dispatch.py", "xdist-file-dispatch.patch", "pytest-direct-file-collect.patch",
+                     "coverage-parser-fast.patch",
                      "hobl_argon2_neon.py", "argon2-blamka-round-neon.h", "argon2-opt-neon.c",
                      "hobl_py313_dll_lab.py", "cpython-313-win-hybrid-mimalloc-raw.patch"):
             self._upload(os.path.join("scenarios", "shared", "fast_api_cov", name), self.target, check_modified=False)
@@ -427,7 +436,8 @@ class FastApi(core.app_scenario.Scenario):
                      'pytest-cov-early-exit.patch', 'coverage-bulk-combine.patch', 'pytest-cov-inc-combine.patch',
                      'pytest-no-double-gc.patch', 'pytest-fast-ctrl-exit.patch', 'anyio-thread-cache.patch',
                      'hobl_thread_cache.py', 'coverage-inorout-fast.patch', 'pytest-collect-stat-cache.patch', 'hobl_collect_cache.py',
-                     'xdist-fast-loadgroup.patch', 'hobl_xdist_file_dispatch.py', 'xdist-file-dispatch.patch', 'pytest-direct-file-collect.patch'):
+                     'xdist-fast-loadgroup.patch', 'hobl_xdist_file_dispatch.py', 'xdist-file-dispatch.patch', 'pytest-direct-file-collect.patch',
+                     'coverage-parser-fast.patch'):
             self._upload(os.path.join('scenarios', 'shared', 'fast_api_cov', name), self.target, check_modified=False)
         needs_prep = self.checkPrepStatus([self.module + suffix])
         command = (f'-NoProfile -File "{self.target}\\fast_api_wsl_prep.ps1"'
@@ -509,6 +519,7 @@ class FastApi(core.app_scenario.Scenario):
                                 f' -AnyioThreadCache {self.anyio_thread_cache} -CollectStatCache {self.collect_stat_cache}'
                                 f' -XdistFastLoadgroup {self.xdist_fast_loadgroup} -XdistFileDispatch {self.xdist_file_dispatch}'
                                 f' -SocketserverWakeup {self.socketserver_wakeup}'
+                                f' -XdistFastDiscover {self.xdist_fast_discover} -CovFastParser {self.cov_fast_parser}'
                                 f'{self.wsl_arg}{trace_arg}'], timeout=3600)
                 else:
                     self._call(["pwsh", f'-File "{self.target}\\{self.module}_run.ps1" -startTime {start_time}'
@@ -529,6 +540,7 @@ class FastApi(core.app_scenario.Scenario):
                             f' -AnyioThreadCache {self.anyio_thread_cache} -CollectStatCache {self.collect_stat_cache}'
                             f' -XdistFastLoadgroup {self.xdist_fast_loadgroup} -XdistFileDispatch {self.xdist_file_dispatch} -WinDirectGit {self.win_direct_git}'
                             f' -SocketserverWakeup {self.socketserver_wakeup}'
+                            f' -XdistFastDiscover {self.xdist_fast_discover} -CovFastParser {self.cov_fast_parser}'
                             f' -Argon2Neon {self.argon2_neon}'
                             f' -PythonDllBuild {self.python_dll_build}'
                             f' -ExecPriority {self.exec_priority}'

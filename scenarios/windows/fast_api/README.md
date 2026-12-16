@@ -44,7 +44,9 @@ Independent opt-in/environment switches (`socketserver_wakeup`, `argon2_neon`, `
 ### Independent opt-in switches (default `off`)
 
 - `socketserver_wakeup=off|on`: stages a patched stdlib `socketserver.py` into the overlay so `BaseServer.shutdown()` wakes `serve_forever()` immediately via `socketpair`/`pipe` instead of waiting for `poll_interval`.
-- `argon2_neon=off|on` (Windows ARM64): builds and caches a NEON-accelerated `_argon2_cffi_bindings._ffi.pyd` from the approved proxy's pinned `25.1.0` sdist, verified by SHA-256 + Argon2id KAT.
+- `xdist_fast_discover=off|on`: eliminates per-file `Path.resolve()` in `hobl_xdist_file_dispatch` and overlaps discovery on a background thread with xdist worker startup.
+- `cov_fast_parser=off|on`: uses Python 3.12+ `_tokenize.TokenizerIter` single-pass tokenization, direct AST-to-bytecode compilation, and cached regexes in `coverage/parser.py`.
+- `argon2_neon=off|on|pool` (Windows ARM64): builds and caches a NEON-accelerated `_argon2_cffi_bindings._ffi.pyd` from the approved proxy's pinned `25.1.0` sdist (`pool` adds a Win32 persistent thread pool + 1-slot zeroed memory cache in `core.c`), verified by SHA-256 + Argon2id KAT.
 - `python_dll_build=off|clang_pgo|clang_hybrid_pgo` (Windows ARM64, Python `3.13.17`, requires `workload_drive`): provisions private non-admin LLVM `23.1.7`, builds and caches a Clang-CL 23 Computed-Gotos + Full-LTO + ARMv8.2 LSE + 2-stage LLVM PGO `python313.dll` (`clang_hybrid_pgo` adds `cpython-313-win-hybrid-mimalloc-raw.patch`) under `<WorkloadRoot>\py313-dll-cache\3.13.17-<variant>-clang23-<patchhash8>\`, and swaps it transactionally with stock backup/restore.
 - `exec_priority=off|high|foreground|foreground_high`: runs Build/Test with `HIGH_PRIORITY_CLASS` + HighQoS (`SetProcessInformation` `ProcessPowerThrottling`) and/or a foreground console window; attested in `fast_api_cov_trials.jsonl`.
 

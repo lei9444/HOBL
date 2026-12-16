@@ -70,6 +70,14 @@ class Argon2NeonTests(unittest.TestCase):
                 (src_root / "extras" / "libargon2" / "src" / "core.c").write_text(content, encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, "Expected 1 occurrence"):
                     argon2_neon.patch_sources(src_root)
+            # pool mode fails fast if core.c memory or fill_memory_blocks anchor is missing.
+            pool_bad = Path(temp) / "src-pool-bad"
+            (pool_bad / "extras" / "libargon2" / "src" / "blake2").mkdir(parents=True)
+            (pool_bad / "extras" / "libargon2" / "src" / "core.c").write_text("SecureZeroMemory(v, n);\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Expected 1 occurrence of allocate_memory/free_memory"):
+                argon2_neon.patch_sources(pool_bad, variant="pool")
+            with self.assertRaisesRegex(ValueError, "Unknown Argon2 NEON variant"):
+                argon2_neon.check_runtime(variant="invalid")
 
     def test_architecture_package_and_development_file_guards(self):
         for platform, architecture in (("darwin", "macosx-11.0-arm64"), ("win32", "win-amd64")):
@@ -134,6 +142,56 @@ class Argon2NeonTests(unittest.TestCase):
                 argon2_neon.identity(second)
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 argon2_neon.verify_loaded(second)
+
+    @unittest.skipUnless(ARM64 and _has_argon2_bindings(), "Requires native Windows ARM64 compiler and argon2-cffi-bindings 25.1.0")
+    def test_pool_variant_distinct_cache_consecutive_and_concurrent_kat(self):
+        with tempfile.TemporaryDirectory(prefix="hobl argon2 pool ") as temp:
+            root = Path(temp)
+            cache = root / "cache"
+            on_dir = root / "on"
+            pool_dir = root / "pool"
+            pool_hit_dir = root / "pool_hit"
+            for d in (on_dir, pool_dir, pool_hit_dir):
+                d.mkdir()
+            argon2_neon.prepare(on_dir, cache, variant="on")
+            argon2_neon.prepare(pool_dir, cache, variant="pool")
+            cache_dirs = sorted(p.name for p in cache.iterdir() if p.is_dir())
+            self.assertEqual(len(cache_dirs), 2)
+            self.assertTrue(any(name.endswith("-pool") for name in cache_dirs))
+            self.assertTrue(any(not name.endswith("-pool") for name in cache_dirs))
+            self.assertNotEqual(
+                (on_dir / "_argon2_cffi_bindings" / "_ffi.pyd").read_bytes(),
+                (pool_dir / "_argon2_cffi_bindings" / "_ffi.pyd").read_bytes(),
+            )
+            # Cache hit for pool mode requires neither download nor compilation.
+            with patch.object(argon2_neon, "download_source", side_effect=AssertionError("pool cache downloaded")), \
+                    patch.object(argon2_neon, "build_extension", side_effect=AssertionError("pool cache compiled")):
+                argon2_neon.prepare(pool_hit_dir, cache, variant="pool")
+            self.assertEqual(
+                (pool_dir / "_argon2_cffi_bindings" / "_ffi.pyd").read_bytes(),
+                (pool_hit_dir / "_argon2_cffi_bindings" / "_ffi.pyd").read_bytes(),
+            )
+            # Variant mismatch guard rejects 'on' when 'pool' is staged.
+            with self.assertRaisesRegex(ValueError, "mismatch"):
+                argon2_neon.identity(pool_hit_dir, expected_variant="on")
+            # Subprocess runs consecutive m=65536,t=3,p=4 KAT + concurrent fallback + varying parallelism.
+            code = (
+                f"import importlib.util, pathlib\n"
+                f"spec = importlib.util.spec_from_file_location('a2', {str(ROOT / 'hobl_argon2_neon.py')!r})\n"
+                f"mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n"
+                f"res = mod.verify_loaded(pathlib.Path({str(pool_hit_dir)!r}), expected_variant='pool')\n"
+                f"assert res['argon2_neon'] == 'pool'\n"
+                f"import _argon2_cffi_bindings as b\n"
+                f"mod.verify_pool_kat(b)\n"
+                f"# Also verify varying parallelism (p=2 after p=4, then p=6) works cleanly.\n"
+                f"for p in (2, 4, 6, 4):\n"
+                f"    rc, enc = mod._run_argon2id(b, b'password', b'somesalt12345678', 1, 1024, p, 32)\n"
+                f"    assert rc == b.lib.ARGON2_OK and enc is not None, (p, rc)\n"
+            )
+            result = subprocess.run([sys.executable, "-B", "-c", code],
+                                    env={**os.environ, "PYTHONPATH": str(pool_hit_dir)},
+                                    capture_output=True, encoding="utf-8", errors="replace", timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,217 @@
+Experimental delta against coverage.py 7.17.2 (https://github.com/coveragepy/coveragepy).
+Upstream source: Copyright 2001 Gareth Rees; Copyright 2004-2026 Ned Batchelder.
+Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+Upstream notices: https://github.com/coveragepy/coveragepy/blob/7.17.2/NOTICE.txt
+
+--- a/coverage/parser.py
++++ b/coverage/parser.py
+@@ -9,14 +9,40 @@ from __future__ import annotations
+ 
+ import ast
+ import collections
++import functools
++import io
+ import os
+ import re
+ import token
+ import tokenize
++import types
+ from collections.abc import Callable, Iterable, Sequence
+ from dataclasses import dataclass
+ from typing import Protocol, cast
+ 
++try:
++    from _tokenize import TokenizerIter as _TokenizerIter
++except ImportError:  # pragma: no cover
++    _TokenizerIter = None
++
++_NEWLINE = token.NEWLINE
++_INDENT = token.INDENT
++_DEDENT = token.DEDENT
++_ENDMARKER = token.ENDMARKER
++_COLON = token.COLON
++_OPEN_TOKS = frozenset((token.LPAR, token.LSQB, token.LBRACE))
++_CLOSE_TOKS = frozenset((token.RPAR, token.RSQB, token.RBRACE))
++_SKIP_TOKS = frozenset((_NEWLINE, _INDENT, _DEDENT, _ENDMARKER, token.NL, token.COMMENT, token.ENCODING))
++_CodeType = types.CodeType
++_DOC_NODES = (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)
++_DEF_NODES = (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
++_SUITE_ATTRS = ("body", "orelse", "handlers", "finalbody", "cases")
++
++
++@functools.lru_cache(maxsize=64)
++def _compile_multiline_regex(regex: str) -> re.Pattern[str]:
++    return re.compile(regex, flags=re.MULTILINE)
++
+ from coverage import env
+ from coverage.bytecode import ByteParser
+ from coverage.debug import short_stack
+@@ -64,6 +90,23 @@ def multiline_map_from_text(text: str) -> dict[TLineNo, TLineNo]:
+     text isn't parsable as Python.
+ 
+     """
++    if _TokenizerIter is not None:
++        multiline_map: dict[TLineNo, TLineNo] = {}
++        first_line = 0
++        for toktype, _ttext, start, end, _ltext in _TokenizerIter(
++            io.StringIO(text).readline, extra_tokens=False
++        ):
++            if toktype == _NEWLINE:
++                if first_line:
++                    elineno = end[0]
++                    if elineno != first_line:
++                        for lineno in range(first_line, elineno + 1):
++                            multiline_map[lineno] = first_line
++                    first_line = 0
++            elif toktype not in _SKIP_TOKS:
++                if not first_line:
++                    first_line = start[0]
++        return multiline_map
+     return multiline_map_from_tokens(generate_tokens(text))
+ 
+ 
+@@ -152,7 +195,7 @@ class PythonParser:
+ 
+         last_start = 0
+         last_start_line = 0
+-        for match in re.finditer(regex, self.text, flags=re.MULTILINE):
++        for match in _compile_multiline_regex(regex).finditer(self.text):
+             start, end = match.span()
+             start_line = last_start_line + self.text.count("\n", last_start, start)
+             end_line = last_start_line + self.text.count("\n", last_start, end)
+@@ -174,6 +217,10 @@ class PythonParser:
+             self.raw_excluded = self.lines_matching(self.exclude)
+             self.excluded = set(self.raw_excluded)
+ 
++        if _TokenizerIter is not None and not self.show_tokens:
++            self._raw_parse_fast()
++            return
++
+         # The current number of indents.
+         indent: int = 0
+         # An exclusion comment will exclude an entire clause at this indent.
+@@ -277,6 +324,124 @@ class PythonParser:
+                 if body_statements and body_statements <= self.excluded:
+                     self.excluded.update(range(node.pattern.lineno, node.pattern.end_lineno + 1))
+ 
++    def _raw_parse_fast(self) -> None:
++        """Fast Python 3.12+ _raw_parse using _tokenize.TokenizerIter and cached AST compilation."""
++        assert self.text is not None
++        assert self._ast_root is not None
++        excluded = self.excluded
++        multiline_map = self.multiline_map
++        first_line = 0
++        empty = True
++        tok_iter = _TokenizerIter(io.StringIO(self.text).readline, extra_tokens=False)
++        if not excluded:
++            for toktype, _ttext, start, end, _ltext in tok_iter:
++                if toktype == _NEWLINE:
++                    if first_line:
++                        elineno = end[0]
++                        if elineno != first_line:
++                            for lineno in range(first_line, elineno + 1):
++                                multiline_map[lineno] = first_line
++                        first_line = 0
++                elif toktype not in _SKIP_TOKS:
++                    empty = False
++                    if not first_line:
++                        first_line = start[0]
++        else:
++            indent = 0
++            exclude_indent = 0
++            excluding = False
++            nesting = 0
++            for toktype, _ttext, start, end, _ltext in tok_iter:
++                if toktype == _NEWLINE:
++                    if first_line:
++                        elineno = end[0]
++                        if elineno != first_line:
++                            for lineno in range(first_line, elineno + 1):
++                                multiline_map[lineno] = first_line
++                        first_line = 0
++                    continue
++                if toktype == _INDENT:
++                    indent += 1
++                    continue
++                if toktype == _DEDENT:
++                    indent -= 1
++                    continue
++                if toktype in _SKIP_TOKS:
++                    continue
++                if toktype == _COLON:
++                    if nesting == 0 and not excluding:
++                        elineno = end[0]
++                        for ln in range(first_line, elineno + 1):
++                            if ln in excluded:
++                                excluded.add(elineno)
++                                exclude_indent = indent
++                                excluding = True
++                                break
++                elif toktype in _OPEN_TOKS:
++                    nesting += 1
++                elif toktype in _CLOSE_TOKS:
++                    nesting -= 1
++                empty = False
++                if not first_line:
++                    first_line = start[0]
++                    if excluding and indent <= exclude_indent:
++                        excluding = False
++                    if excluding:
++                        excluded.add(end[0])
++
++        if not empty:
++            code = compile(self._ast_root, self.filename, "exec", dont_inherit=True)
++            raw_statements = self.raw_statements
++            stack = [code]
++            while stack:
++                co = stack.pop()
++                for c in co.co_consts:
++                    if type(c) is _CodeType:
++                        stack.append(c)
++                if co.co_name != "__annotate__":
++                    for _, _, line in co.co_lines():
++                        if line:
++                            raw_statements.add(line)
++
++        if excluded:
++            self.excluded = self.first_lines(excluded)
++            excluded = self.excluded
++
++        raw_docstrings = self.raw_docstrings
++        raw_statements = self.raw_statements
++        todo: list[ast.AST] = [self._ast_root]
++        while todo:
++            node = todo.pop()
++            if isinstance(node, _DOC_NODES):
++                body = node.body
++                if body:
++                    first = body[0]
++                    if (
++                        isinstance(first, ast.Expr)
++                        and isinstance(first.value, ast.Constant)
++                        and isinstance(first.value.value, str)
++                    ):
++                        raw_docstrings.update(
++                            range(first.lineno, cast(int, first.end_lineno) + 1)
++                        )
++                if excluded and isinstance(node, _DEF_NODES):
++                    fl = min((d.lineno for d in node.decorator_list), default=node.lineno)
++                    for ln in range(fl, node.lineno + 1):
++                        if ln in excluded:
++                            excluded.update(range(fl, cast(int, node.end_lineno) + 1))
++                            break
++            elif excluded and isinstance(node, ast.match_case) and _case_is_irrefutable(node):
++                body = node.body
++                body_statements = raw_statements.intersection(
++                    range(body[0].lineno, cast(int, body[-1].end_lineno) + 1)
++                )
++                if body_statements and body_statements <= excluded:
++                    excluded.update(range(node.pattern.lineno, node.pattern.end_lineno + 1))
++            for attr in _SUITE_ATTRS:
++                children = getattr(node, attr, None)
++                if children:
++                    todo.extend(children)
++
+     def first_line(self, lineno: TLineNo) -> TLineNo:
+         """Return the first line number of the statement including `lineno`."""
+         first = self._first_line_cache.get(lineno)

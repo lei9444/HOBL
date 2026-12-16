@@ -24,18 +24,40 @@ THE SOFTWARE.
 
 --- a/xdist/dsession.py
 +++ b/xdist/dsession.py
-@@ -87,3 +87,10 @@ class DSession:
+@@ -87,3 +87,19 @@ class DSession:
          soon as nodes start they will emit the worker_workerready event.
          """
++        import os
 +        from xdist._hobl_file_dispatch import can_use_file_dispatch, discover_file_units_with_hints
 +        self._hobl_file_units = None
++        _hobl_discover_pool = None
++        _hobl_discover_fut = None
 +        if can_use_file_dispatch(self.config):
-+            units = discover_file_units_with_hints(self.config)
++            if os.environ.get("HOBL_XDIST_FAST_DISCOVER", "off").lower() == "on":
++                from concurrent.futures import ThreadPoolExecutor
++                self.config._hobl_lazy_file_dispatch = True
++                _hobl_discover_pool = ThreadPoolExecutor(max_workers=1)
++                _hobl_discover_fut = _hobl_discover_pool.submit(discover_file_units_with_hints, self.config)
++            else:
++                units = discover_file_units_with_hints(self.config)
++                if units:
++                    self._hobl_file_units = units
++                    self.config._hobl_lazy_file_dispatch = True
+         self.nodemanager = NodeManager(self.config)
+@@ -91,3 +107,12 @@ class DSession:
+         self._active_nodes.update(nodes)
+         self._session = session
++        if _hobl_discover_fut is not None:
++            try:
++                units = _hobl_discover_fut.result()
++            finally:
++                _hobl_discover_pool.shutdown(wait=False)
 +            if units:
 +                self._hobl_file_units = units
-+                self.config._hobl_lazy_file_dispatch = True
-         self.nodemanager = NodeManager(self.config)
-@@ -111,4 +118,7 @@ class DSession:
++            else:
++                self.config._hobl_lazy_file_dispatch = False
+ 
+@@ -111,4 +136,7 @@ class DSession:
          log: Producer,
      ) -> Scheduling | None:
 +        if getattr(self, "_hobl_file_units", None):

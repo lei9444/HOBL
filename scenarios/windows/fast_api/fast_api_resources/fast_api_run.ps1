@@ -39,10 +39,12 @@ param(
     [ValidateSet('off', 'on')][string]$XdistFastLoadgroup = "on",
     [ValidateSet('off', 'on')][string]$XdistFileDispatch = "on",
     [ValidateSet('off', 'on')][string]$WinDirectGit = "on",
-    [ValidateSet('off', 'on')][string]$Argon2Neon = "off",
+    [ValidateSet('off', 'on', 'pool')][string]$Argon2Neon = "off",
     [ValidateSet('off', 'clang_pgo', 'clang_hybrid_pgo')][string]$PythonDllBuild = "off",
     [ValidateSet('off', 'high', 'foreground', 'foreground_high')][string]$ExecPriority = "off",
-    [ValidateSet('off', 'on')][string]$SocketserverWakeup = "off"
+    [ValidateSet('off', 'on')][string]$SocketserverWakeup = "off",
+    [ValidateSet('off', 'on')][string]$XdistFastDiscover = "off",
+    [ValidateSet('off', 'on')][string]$CovFastParser = "off"
 )
 if ($PythonDllBuild -ne 'off' -and ($PythonVersion -ne '3.13.17' -or -not $WorkloadDrive)) {
     throw " ERROR - python_dll_build=$PythonDllBuild requires Python 3.13.17 and a private workload drive."
@@ -949,7 +951,7 @@ $effectiveArgon2Neon = $Argon2Neon.ToLowerInvariant()
 if ($logSuffix -ne "ARM64") {
     $effectiveProtobufUpb = "off"
     "Protobuf ARM64 overlay disabled on $logSuffix; retaining the installed win_amd64 protobuf wheel." | log
-    if ($effectiveArgon2Neon -eq "on") {
+    if ($effectiveArgon2Neon -ne "off") {
         $effectiveArgon2Neon = "off"
         "Argon2 NEON ARM64 overlay disabled on $logSuffix; retaining the installed win_amd64 argon2 wheel." | log
     }
@@ -976,7 +978,8 @@ try {
         --xdist-fast-loadgroup $XdistFastLoadgroup.ToLowerInvariant() --xdist-file-dispatch $XdistFileDispatch.ToLowerInvariant() --win-direct-git $WinDirectGit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb --protobuf-cache $protobufCache --protobuf-index-url $env:PIP_INDEX_URL `
         --argon2-neon $effectiveArgon2Neon --argon2-cache $argon2Cache --argon2-index-url $env:PIP_INDEX_URL `
-        --socketserver-wakeup $SocketserverWakeup.ToLowerInvariant() 2>&1 | log
+        --socketserver-wakeup $SocketserverWakeup.ToLowerInvariant() `
+        --xdist-fast-discover $XdistFastDiscover.ToLowerInvariant() --cov-fast-parser $CovFastParser.ToLowerInvariant() 2>&1 | log
     if ($LASTEXITCODE -ne 0) { throw " ERROR - Could not prepare coverage variant '$CovVariant'; refusing to run." }
     Remove-HoblPytestTemps $workload.Checkout
     "Building FastAPI..." | log
@@ -1079,6 +1082,7 @@ test_time,$testTime
         --xdist-fast-loadgroup $XdistFastLoadgroup.ToLowerInvariant() --xdist-file-dispatch $XdistFileDispatch.ToLowerInvariant() --win-direct-git $WinDirectGit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb --argon2-neon $effectiveArgon2Neon `
         --socketserver-wakeup $SocketserverWakeup.ToLowerInvariant() `
+        --xdist-fast-discover $XdistFastDiscover.ToLowerInvariant() --cov-fast-parser $CovFastParser.ToLowerInvariant() `
         --python-dll-build $PythonDllBuild --python-dll-build-sha256 $pythonDllBuildSha256 --python-dll-build-toolset $pythonDllBuildToolset `
         --trials (Join-Path $latestLogDir "fast_api_cov_trials.jsonl") `
         --receipt (Join-Path $LOG_DIR "fast_api_cov_receipt.json") --workers $Workers --loop $LoopNum --exit-code $testExitCode 2>&1 | log

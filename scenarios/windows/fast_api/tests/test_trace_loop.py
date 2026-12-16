@@ -166,7 +166,8 @@ class TraceLoopTests(unittest.TestCase):
                 for patch_name in ('coverage-bulk-combine.patch', 'pytest-cov-inc-combine.patch',
                                    'pytest-no-double-gc.patch', 'pytest-fast-ctrl-exit.patch',
                                    'xdist-fast-loadgroup.patch', 'hobl_xdist_file_dispatch.py',
-                                   'xdist-file-dispatch.patch', 'pytest-direct-file-collect.patch'):
+                                   'xdist-file-dispatch.patch', 'pytest-direct-file-collect.patch',
+                                   'coverage-parser-fast.patch'):
                     self.assertIn(patch_name, files)
 
     def test_defender_recovery_probe_accepts_only_explicit_status_and_propagates_rpc_failure(self):
@@ -448,6 +449,7 @@ class TraceLoopTests(unittest.TestCase):
             {'wsl': 'on', 'wsl_distro': 'Ubuntu 24'}, {'wsl': 'on', 'wsl_distro': 'Ubuntu\n'},
             {'wsl': 'on', 'python_dll_build': 'clang_hybrid_pgo', 'workload_drive': 'devdrive'},
             {'wsl': 'on', 'argon2_neon': 'on'},
+            {'wsl': 'on', 'argon2_neon': 'pool'},
             {'wsl': 'on', 'exec_priority': 'high'},
         ]
         original = self.values.copy()
@@ -743,7 +745,7 @@ class TraceLoopTests(unittest.TestCase):
                     self.assertEqual({name: getattr(self.scenario, name) for name in all_on}, expected)
                     profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
                     logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
-                    self.assertEqual(logged, {**expected, 'socketserver_wakeup': 'off', 'argon2_neon': 'off', 'python_dll_build': 'off', 'exec_priority': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'wsl': 'off', 'defender_exclude': 'off'})
+                    self.assertEqual(logged, {**expected, 'socketserver_wakeup': 'off', 'xdist_fast_discover': 'off', 'cov_fast_parser': 'off', 'argon2_neon': 'off', 'python_dll_build': 'off', 'exec_priority': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'wsl': 'off', 'defender_exclude': 'off'})
                     self.assertEqual({name: self.values['fast_api', name] for name in all_on}, individual)
                     self.scenario.checkPrepStatus.assert_called_once_with(['fast_api13_py3_13_17'])
                     self.scenario.runTest()
@@ -761,7 +763,7 @@ class TraceLoopTests(unittest.TestCase):
         s = self.scenario
         self.assertEqual(self.values['fast_api', 'argon2_neon'], 'off')
         for profile in ('custom', 'all', 'windows_only', 'stock'):
-            for selection in ('off', 'on'):
+            for selection in ('off', 'on', 'pool'):
                 with self.subTest(profile=profile, selection=selection):
                     self.values.update({('fast_api', 'opt_profile'): profile, ('fast_api', 'argon2_neon'): selection})
                     s._call.reset_mock()
@@ -845,6 +847,29 @@ class TraceLoopTests(unittest.TestCase):
                     self.assertTrue(any(f'socketserver_wakeup={ss}' in row for row in captured.output))
                     s.runTest()
                     self.assertTrue(all(f'-SocketserverWakeup {ss}' in cmd
+                                        for cmd in self.commands('fast_api_run.ps1')))
+
+    def test_xdist_fast_discover_and_cov_fast_parser_independent_forwarding(self):
+        s = self.scenario
+        self.assertEqual(self.values['fast_api', 'xdist_fast_discover'], 'off')
+        self.assertEqual(self.values['fast_api', 'cov_fast_parser'], 'off')
+        for profile in ('custom', 'all', 'windows_only', 'stock'):
+            for fd_val, cp_val in (('off', 'off'), ('on', 'off'), ('off', 'on'), ('on', 'on')):
+                with self.subTest(profile=profile, fd=fd_val, cp=cp_val):
+                    self.values.update({
+                        ('fast_api', 'opt_profile'): profile,
+                        ('fast_api', 'xdist_fast_discover'): fd_val,
+                        ('fast_api', 'cov_fast_parser'): cp_val,
+                    })
+                    s._call.reset_mock()
+                    with self.assertLogs(level='INFO') as captured:
+                        s.setUp()
+                    self.assertEqual(s.xdist_fast_discover, fd_val)
+                    self.assertEqual(s.cov_fast_parser, cp_val)
+                    self.assertTrue(any(f'xdist_fast_discover={fd_val}' in row and f'cov_fast_parser={cp_val}' in row
+                                        for row in captured.output))
+                    s.runTest()
+                    self.assertTrue(all(f'-XdistFastDiscover {fd_val} -CovFastParser {cp_val}' in cmd
                                         for cmd in self.commands('fast_api_run.ps1')))
 
     def test_exec_priority_validation_forwarding_and_rpc_priority(self):

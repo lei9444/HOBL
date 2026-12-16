@@ -46,6 +46,8 @@ class MacFastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'xdist_fast_loadgroup', 'on', desc="Optimize xdist loadscope/loadgroup with O(1) index and pending tracking while preserving stock 1-by-1 scheduling.", valOptions=['off', 'on'])
     Params.setDefault(module, 'xdist_file_dispatch', 'on', desc="Use controller file-unit discovery with on-demand worker collection and time-adaptive sub-file splitting.", valOptions=['off', 'on'])
     Params.setDefault(module, 'socketserver_wakeup', 'off', desc="Wake socketserver.BaseServer.serve_forever immediately on shutdown() instead of waiting for poll_interval (off, on); independent of opt_profile.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'xdist_fast_discover', 'off', desc="Fast os.scandir file discovery overlapped with xdist worker startup (off, on); independent of opt_profile.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'cov_fast_parser', 'off', desc="Use Python 3.12+ _tokenize.TokenizerIter single-pass fast PythonParser in coverage.py (off, on); independent of opt_profile.", valOptions=['off', 'on'])
     Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
 
     def _ensure_askpass(self):
@@ -120,7 +122,7 @@ class MacFastApi(core.app_scenario.Scenario):
             raise ValueError(f"{self.module}:xdist_fast_worker_exit must be 'off' or 'on'.")
         for name in ('cov_bulk_combine', 'pytest_no_double_gc', 'pytest_fast_ctrl_exit',
                      'anyio_thread_cache', 'collect_stat_cache', 'xdist_fast_loadgroup', 'xdist_file_dispatch',
-                     'socketserver_wakeup'):
+                     'socketserver_wakeup', 'xdist_fast_discover', 'cov_fast_parser'):
             value = Params.get(self.module, name)
             if value not in ('off', 'on'):
                 raise ValueError(f"{self.module}:{name} must be 'off' or 'on'.")
@@ -137,7 +139,7 @@ class MacFastApi(core.app_scenario.Scenario):
             for name, enabled_value in optimizations.items():
                 setattr(self, name, enabled_value if self.opt_profile == 'all' else ('stock' if name == 'cov_variant' else 'off'))
         logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,
-                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'socketserver_wakeup', 'cpu_only')))
+                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'socketserver_wakeup', 'xdist_fast_discover', 'cov_fast_parser', 'cpu_only')))
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -180,7 +182,8 @@ class MacFastApi(core.app_scenario.Scenario):
                      "coverage-bulk-combine.patch", "pytest-cov-inc-combine.patch",
                      "pytest-no-double-gc.patch", "pytest-fast-ctrl-exit.patch", "anyio-thread-cache.patch",
                      "hobl_thread_cache.py", "coverage-inorout-fast.patch", "pytest-collect-stat-cache.patch", "hobl_collect_cache.py",
-                     "xdist-fast-loadgroup.patch", "hobl_xdist_file_dispatch.py", "xdist-file-dispatch.patch", "pytest-direct-file-collect.patch"):
+                     "xdist-fast-loadgroup.patch", "hobl_xdist_file_dispatch.py", "xdist-file-dispatch.patch", "pytest-direct-file-collect.patch",
+                     "coverage-parser-fast.patch"):
             self._upload(os.path.join("scenarios", "shared", "fast_api_cov", name), self.target, check_modified=False)
 
         if needs_prep:
@@ -224,7 +227,8 @@ class MacFastApi(core.app_scenario.Scenario):
                          "--pytest-fast-ctrl-exit", self.pytest_fast_ctrl_exit,
                          "--anyio-thread-cache", self.anyio_thread_cache, "--collect-stat-cache", self.collect_stat_cache,
                          "--xdist-fast-loadgroup", self.xdist_fast_loadgroup, "--xdist-file-dispatch", self.xdist_file_dispatch,
-                         "--socketserver-wakeup", self.socketserver_wakeup])
+                         "--socketserver-wakeup", self.socketserver_wakeup,
+                         "--xdist-fast-discover", self.xdist_fast_discover, "--cov-fast-parser", self.cov_fast_parser])
             if i + 1 == self.trace_loop:
                 args.extend([self.trace_dir, self.trace_token])
                 self.trace_pending = True

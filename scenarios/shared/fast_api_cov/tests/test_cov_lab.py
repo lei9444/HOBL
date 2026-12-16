@@ -1126,6 +1126,11 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
         self.assertEqual(receipt["argon2_sdist_sha256"], "b957f3e6ea4d55d820e40ff76f450952807013d361a65d7f28acc0acbf29229d")
         self.assertEqual(receipt["argon2_neon_path"], str(active / "_argon2_cffi_bindings" / "_ffi.pyd"))
         self.assertEqual(receipt["argon2_neon_sha256"], hashlib.sha256((active / "_argon2_cffi_bindings" / "_ffi.pyd").read_bytes()).hexdigest())
+        pooled = self.make_overlay("stock", "argon2-pool", argon2_neon="pool", argon2_cache=cache)
+        pool_receipt, _ = self.small_trial(pooled, workers="2", argon2_neon="pool")
+        self.assertEqual(pool_receipt["argon2_neon"], "pool")
+        self.assertEqual(pool_receipt["argon2_neon_path"], str(pooled / "_argon2_cffi_bindings" / "_ffi.pyd"))
+        self.assertNotEqual(pool_receipt["argon2_neon_sha256"], receipt["argon2_neon_sha256"])
 
     def test_socketserver_wakeup_guards_and_receipts(self):
         off_overlay = self.make_overlay("stock", "ss-off")
@@ -1139,6 +1144,25 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
         self.assertEqual(receipt["socketserver_path"], str(overlay / "socketserver.py"))
         self.assertEqual(receipt["socketserver_sha256"],
                          hashlib.sha256((overlay / "socketserver.py").read_bytes()).hexdigest())
+
+    def test_xdist_fast_discover_and_cov_fast_parser_receipts_and_attestation(self):
+        overlay = self.make_overlay("combined", "fast-dp-on", xdist_file_dispatch="on",
+                                    xdist_fast_discover="on", cov_fast_parser="on")
+        receipt, _ = self.small_trial(overlay, workers="2", xdist_file_dispatch="on",
+                                      xdist_fast_discover="on", cov_fast_parser="on")
+        self.assertEqual(receipt["xdist_fast_discover"], "on")
+        self.assertEqual(receipt["cov_fast_parser"], "on")
+        self.assertEqual(receipt["parser_variant"], "fast_parser")
+        self.assertEqual(receipt["parser_sha256"], lab.PARSER_SHA256["fast_parser"])
+        self.assertEqual(receipt["parser_path"], str(overlay / "coverage" / "parser.py"))
+
+        off_overlay = self.make_overlay("combined", "fast-dp-off", xdist_file_dispatch="on")
+        off_receipt, _ = self.small_trial(off_overlay, workers="2", xdist_file_dispatch="on")
+        self.assertEqual(off_receipt["xdist_fast_discover"], "off")
+        self.assertEqual(off_receipt["cov_fast_parser"], "off")
+        self.assertEqual(off_receipt["parser_variant"], "stock")
+        self.assertEqual(off_receipt["parser_sha256"],
+                         hashlib.sha256((off_overlay / "coverage" / "parser.py").read_bytes()).hexdigest())
 
     def test_native_overlay_runtime_guards_reject_unverified_versions(self):
         import hobl_realpath_lab as realpath

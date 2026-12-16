@@ -352,9 +352,11 @@ if ($Case) {
     $XdistFastLoadgroup = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $XdistFileDispatch = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $SocketserverWakeup = if ($Case -eq 'Selected') { 'on' } else { 'off' }
+    $XdistFastDiscover = if ($Case -eq 'Selected') { 'on' } else { 'off' }
+    $CovFastParser = if ($Case -eq 'Selected') { 'on' } else { 'off' }
     $WinDirectGit = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $ProtobufUpb = if ($Case -eq 'SelectedSerial') { 'off' } else { 'on' }
-    $Argon2Neon = if ($Case -eq 'Selected') { 'on' } else { 'off' }
+    $Argon2Neon = if ($Case -eq 'Selected') { 'pool' } else { 'off' }
     $logSuffix = if ($Case -in 'Default', 'CpuDefault') { 'x64' } else { 'ARM64' }
     $env:PIP_INDEX_URL = 'https://packagefeedproxy.microsoft.io/pypi/simple'
     $LoopNum = 2

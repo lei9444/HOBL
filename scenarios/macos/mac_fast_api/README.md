@@ -34,6 +34,8 @@ reporting `build_time`, `test_time`, `scenario_runtime` (wall-clock sum), plus
 ### Independent switches (default `off`)
 
 - `socketserver_wakeup=off|on`: stages a patched stdlib `socketserver.py` into the overlay so `BaseServer.shutdown()` wakes `serve_forever()` immediately via a non-blocking `os.pipe()` instead of waiting for `poll_interval`.
+- `xdist_fast_discover=off|on`: eliminates per-file `Path.resolve()` in `hobl_xdist_file_dispatch` and overlaps discovery on a background thread with xdist worker startup.
+- `cov_fast_parser=off|on`: uses Python 3.12+ `_tokenize.TokenizerIter` single-pass tokenization, direct AST-to-bytecode compilation, and cached regexes in `coverage/parser.py`.
 - `cpu_only=off|on`: runs the zero-I/O portable stdlib CPU probe (`hobl_cpu_probe.py`) instead of FastAPI Build/Test (writes `mac_fast_api_results.csv`, `mac_fast_api_cpu_probe.json`, and `mac_fast_api_cpu_time.trace`).
 
 ## Diagnostics & Quick Lab Usage

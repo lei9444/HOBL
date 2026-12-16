@@ -61,7 +61,225 @@ def can_use_file_dispatch(config: Any) -> bool:
     return True
 
 
+def _discover_file_units_fast(config: Any) -> list[tuple[tuple[str, ...], bool]]:
+    base = os.path.realpath(str(config.invocation_params.dir))
+    rootpath = os.path.realpath(str(config.rootpath))
+    python_files = list(config.getini("python_files") or ["test_*.py", "*_test.py"])
+    norecurse = list(config.getini("norecursedirs") or [])
+    allow_in_venv = bool(config.getoption("collect_in_virtualenv", False))
+
+    ignores: set[str] = set()
+    for raw in (config.getoption("ignore", None) or ()):
+        raw_s = str(raw)
+        ignores.add(os.path.realpath(raw_s if os.path.isabs(raw_s) else os.path.join(base, raw_s)))
+    ignore_globs = [str(g) for g in (config.getoption("ignore_glob", None) or ())]
+
+    def is_ignored(rp: str, is_dir: bool) -> bool:
+        if rp in ignores:
+            return True
+        if ignore_globs:
+            for g in ignore_globs:
+                if fnmatch.fnmatch(rp, g):
+                    return True
+        if is_dir:
+            if not allow_in_venv:
+                if os.path.isfile(os.path.join(rp, "pyvenv.cfg")) or os.path.isdir(os.path.join(rp, "conda-meta")):
+                    return True
+            if norecurse:
+                p = Path(rp)
+                for pat in norecurse:
+                    if fnmatch_ex(pat, p):
+                        return True
+        return False
+
+    def matches_test_file(name: str) -> bool:
+        for pat in python_files:
+            if fnmatch.fnmatch(name, pat):
+                return True
+        return False
+
+    test_files: list[str] = []
+    all_py_files: list[str] = []
+    seen_test: set[str] = set()
+    seen_py: set[str] = set()
+
+    def walk_dir(d: str) -> None:
+        if is_ignored(d, True):
+            return
+        try:
+            with os.scandir(d) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError:
+            return
+        subdirs: list[str] = []
+        for entry in entries:
+            try:
+                is_sym = entry.is_symlink()
+                is_dir = entry.is_dir(follow_symlinks=True)
+            except OSError:
+                continue
+            ep = os.path.realpath(entry.path) if is_sym else os.path.normpath(entry.path)
+            if is_dir:
+                subdirs.append(ep)
+            elif entry.name.endswith(".py"):
+                try:
+                    is_file = entry.is_file(follow_symlinks=True)
+                except OSError:
+                    continue
+                if not is_file:
+                    continue
+                if ep not in seen_py:
+                    seen_py.add(ep)
+                    all_py_files.append(ep)
+                if matches_test_file(entry.name) and not is_ignored(ep, False):
+                    if ep not in seen_test:
+                        seen_test.add(ep)
+                        test_files.append(ep)
+        for sd in subdirs:
+            walk_dir(sd)
+
+    for arg in config.args:
+        arg_s = str(arg)
+        rp = os.path.realpath(arg_s if os.path.isabs(arg_s) else os.path.join(base, arg_s))
+        if os.path.isdir(rp):
+            walk_dir(rp)
+        elif os.path.isfile(rp):
+            if rp not in seen_py and rp.endswith(".py"):
+                seen_py.add(rp)
+                all_py_files.append(rp)
+            if rp not in seen_test and not is_ignored(rp, False):
+                seen_test.add(rp)
+                test_files.append(rp)
+
+    visited_anc: set[str] = set()
+    for arg in config.args:
+        arg_s = str(arg)
+        cur = os.path.realpath(arg_s if os.path.isabs(arg_s) else os.path.join(base, arg_s))
+        if os.path.isfile(cur):
+            cur = os.path.dirname(cur)
+        while cur not in visited_anc:
+            visited_anc.add(cur)
+            try:
+                with os.scandir(cur) as it:
+                    for entry in it:
+                        if not entry.name.endswith(".py"):
+                            continue
+                        try:
+                            if not entry.is_file(follow_symlinks=True):
+                                continue
+                            is_sym = entry.is_symlink()
+                        except OSError:
+                            continue
+                        ep = os.path.realpath(entry.path) if is_sym else os.path.normpath(entry.path)
+                        if ep not in seen_py:
+                            seen_py.add(ep)
+                            all_py_files.append(ep)
+            except OSError:
+                pass
+            parent_dir = os.path.dirname(cur)
+            if cur == rootpath or parent_dir == cur:
+                break
+            cur = parent_dir
+
+    aliases: dict[bytes, str] = {}
+    file_bytes_cache: dict[str, bytes] = {}
+    for pyf in all_py_files:
+        try:
+            with open(pyf, "rb") as f:
+                data = f.read()
+        except OSError:
+            continue
+        file_bytes_cache[pyf] = data
+        if b"xdist_group" in data:
+            for m in _ALIAS_DEF_RE.finditer(data):
+                aliases[m.group(1)] = m.group(2).decode("utf-8", "replace")
+
+    alias_re = None
+    if aliases:
+        alias_re = re.compile(b"\\b(" + b"|".join(re.escape(k) for k in aliases) + b")\\b")
+
+    parent: dict[int, int] = {i: i for i in range(len(test_files))}
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            if ra < rb:
+                parent[rb] = ra
+            else:
+                parent[ra] = rb
+
+    group_owner: dict[str, int] = {}
+    sizes: list[int] = []
+    for idx, tf in enumerate(test_files):
+        data = file_bytes_cache.get(tf)
+        if data is None:
+            try:
+                with open(tf, "rb") as f:
+                    data = f.read()
+            except OSError:
+                data = b""
+        sizes.append(len(data))
+        gnames: set[str] = set()
+        if b"xdist_group" in data:
+            for m in _DIRECT_GROUP_RE.finditer(data):
+                gnames.add(m.group(1).decode("utf-8", "replace"))
+        if alias_re is not None:
+            for m in alias_re.finditer(data):
+                gnames.add(aliases[m.group(1)])
+        for g in gnames:
+            if g in group_owner:
+                union(group_owner[g], idx)
+            else:
+                group_owner[g] = idx
+
+    bundles: dict[int, list[int]] = {}
+    for idx in range(len(test_files)):
+        r = find(idx)
+        bundles.setdefault(r, []).append(idx)
+
+    rel_paths: list[str] = []
+    for tf in test_files:
+        try:
+            rel = os.path.relpath(tf, base)
+        except ValueError:
+            rel_paths.append(tf)
+        else:
+            if rel == ".." or rel.startswith(".." + os.sep):
+                rel_paths.append(tf)
+            else:
+                rel_paths.append(rel.replace("\\", "/") if os.sep != "/" else rel)
+
+    slow_dirs: set[str] = set()
+    for pyf, data in file_bytes_cache.items():
+        if pyf not in seen_test and _SLOW_HINT_RE.search(data):
+            slow_dirs.add(os.path.dirname(pyf))
+    slow_flags = [
+        1 if (_SLOW_HINT_RE.search(file_bytes_cache.get(tf, b"")) or os.path.dirname(tf) in slow_dirs) else 0
+        for tf in test_files
+    ]
+
+    units_with_weight: list[tuple[int, int, int, tuple[str, ...]]] = []
+    for idxs in bundles.values():
+        idxs.sort()
+        unit = tuple(rel_paths[i] for i in idxs)
+        total_bytes = sum(sizes[i] for i in idxs)
+        is_multi = 1 if len(idxs) > 1 else 0
+        is_slow = 1 if any(slow_flags[i] for i in idxs) else 0
+        units_with_weight.append((is_multi, is_slow, total_bytes, unit))
+
+    units_with_weight.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
+    return [(u, bool(is_slow)) for _, is_slow, _, u in units_with_weight]
+
+
 def discover_file_units_with_hints(config: Any) -> list[tuple[tuple[str, ...], bool]]:
+    if os.environ.get("HOBL_XDIST_FAST_DISCOVER", "off").lower() == "on":
+        return _discover_file_units_fast(config)
     base = Path(config.invocation_params.dir).resolve()
     python_files = list(config.getini("python_files") or ["test_*.py", "*_test.py"])
     norecurse = list(config.getini("norecursedirs") or [])

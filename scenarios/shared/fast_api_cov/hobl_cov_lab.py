@@ -94,19 +94,23 @@ WORKERMANAGE_SHA256 = {
 }
 DSESSION_SHA256 = {
     "stock": "1b78c9e7efe0a1884048e075608fffac56c2c8c5a8e3f9e6a96d9f5137bb387e",
-    "file_dispatch": "118e51f9acabfdb742338bfe41abc38ead5e73f2f8ee31726289c01c5f9be96a",
+    "file_dispatch": "60c03b242e7559a420e822c3f0cc01d31bb67e960f5ca0988f29ecce5c0a53ef",
     "early_exit": "f66efd77c53103887b10c2193c62397ce20475ae65198a37a370a9c788734414",
-    "early_exit+file_dispatch": "217ee01a318b5cfa5c75cbec7a9421f3c64290a15b8b547e76c8b4f0d1cfa48c",
+    "early_exit+file_dispatch": "9ed7f9eb673cf2e1d22e03d1011d47aebfbd5b8cacb02d4ce15203abf023a84b",
     "no_dup_cov": "eecdea39f0861f6fe9489209e68f9523bd5e0819c0e760d313cf5358d24229ac",
-    "no_dup_cov+file_dispatch": "1699bd5e76039ca88070371be88c6af2a69a557e11bcb49df23afa324c2a4a51",
+    "no_dup_cov+file_dispatch": "feea975c9442dbf6f5d782ab442a6c4e58473afc48c21dd8c69d24585e29d17e",
     "early_exit+no_dup_cov": "f6407764d3f933770ee0a2d8a9061851d319eba5a411ca73c6d9e16c6b1e7022",
-    "early_exit+no_dup_cov+file_dispatch": "099ca705d452aaf55b768491193495fac102c70f7e04324b0fa00363d25578ea",
+    "early_exit+no_dup_cov+file_dispatch": "163979dd87eee0707576f4f7467fe5501ab07a907135d2a134ecce67f16c4bb5",
 }
 LOADSCOPE_SHA256 = {
     "stock": "1eb3b1031d74b120e0537593a7cfcedc9ca8142d41eda0eb22c3df6dc8dc0951",
     "fast_loadgroup": "2490988ce5c6e6d6ca8daf8360a931ad5bfebdeb2e4033c57e386c58cea1f16e",
 }
-FILE_DISPATCH_HELPER_SHA256 = "9d8381775b6f57974d4c89490c6860989202bd86a18173f3f74e4a69b6d19040"
+FILE_DISPATCH_HELPER_SHA256 = "cc63a02dce594759af157457c83240c4257b273fd5db30a51335908ea126befc"
+PARSER_SHA256 = {
+    "stock": "3bd617cc1623419e98c702e1382f112c12e3f6161e7cfd25b2cc7af9ec046e48",
+    "fast_parser": "96351bfcfa472bb3582b11beb1f2f1c5c1a3df072ddc0b569527f81a7049f393",
+}
 PYTEST_MAIN_SHA256 = {
     "stock": "8ee2725057ff1811e2ae9ebdf1befb7518195f8f333f9f8ca024d76a4b80780e",
     "direct_collect": "8d390bfc92baf30af2dd56bf4acbd6362a7a6ae269fb26d1304864eb83605557",
@@ -564,7 +568,7 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
             win_timeout_watchdog="off", win_venv_symlink="off", anyio_thread_cache="off", collect_stat_cache="off",
             xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off",
             argon2_neon="off", argon2_cache=None, argon2_index_url=None,
-            socketserver_wakeup="off"):
+            socketserver_wakeup="off", xdist_fast_discover="off", cov_fast_parser="off"):
     if overlay.name not in VARIANTS:
         raise ValueError(f"Unknown coverage lab variant: {overlay.name}")
     if (cov_winabs not in ("off", "on") or realpath_variant not in ("off", "stock", "exact")
@@ -574,18 +578,19 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
             or xdist_no_dup_cov not in ("off", "on") or win_nt_finalpath not in ("off", "on")
             or protobuf_upb not in ("off", "on") or cov_sysmon not in ("off", "on")
             or xdist_fast_worker_exit not in ("off", "on")
+            or argon2_neon not in ("off", "on", "pool")
             or any(value not in ("off", "on") for value in (cov_bulk_combine, pytest_no_double_gc, pytest_fast_ctrl_exit, pytest_parallel_rmrf,
                                                             win_fast_platform, win_lazy_mimetypes,
                                                             win_timeout_watchdog, win_venv_symlink, anyio_thread_cache, collect_stat_cache,
-                                                            xdist_fast_loadgroup, win_direct_git, xdist_file_dispatch, argon2_neon,
-                                                            socketserver_wakeup))):
+                                                            xdist_fast_loadgroup, win_direct_git, xdist_file_dispatch,
+                                                            socketserver_wakeup, xdist_fast_discover, cov_fast_parser))):
         raise ValueError("Invalid Windows path optimization selection")
     if (cov_winabs != "off" or realpath_variant != "off" or proactor_wakeup != "off" or win_nt_finalpath != "off") and sys.platform != "win32":
         raise ValueError("Path optimizations require Windows")
     if protobuf_upb == "on":
         load_helper("hobl_protobuf_upb").check_runtime()
-    if argon2_neon == "on":
-        load_helper("hobl_argon2_neon").check_runtime(check_sources=True)
+    if argon2_neon != "off":
+        load_helper("hobl_argon2_neon").check_runtime(check_sources=True, variant=argon2_neon)
     if pytest_parallel_rmrf == "on" and sys.platform != "win32":
         raise ValueError("Parallel pytest removal requires native Windows")
     if "on" in (win_fast_platform, win_lazy_mimetypes) and sys.platform != "win32":
@@ -611,6 +616,7 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
     check_source(coverage / "sqlitedb.py", SQLITEDB_SHA256["stock"])
     check_source(coverage / "collector.py", COLLECTOR_SHA256["stock"])
     check_source(coverage / "data.py", DATA_SHA256["off"])
+    check_source(coverage / "parser.py", PARSER_SHA256["stock"])
     git = shutil.which("git")
     if not git:
         raise FileNotFoundError("Git is required for the FastAPI coverage experiment")
@@ -738,6 +744,11 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
     if cov_buffered_lines == "on":
         sqldata.write_bytes(sqldata.read_bytes().replace(b"\r\n", b"\n"))
         apply_delta(git, overlay, collector, "coverage-buffered-lines.patch", 1)
+    cov_parser = overlay / "coverage" / "parser.py"
+    if cov_fast_parser == "on":
+        cov_parser.write_bytes(cov_parser.read_bytes().replace(b"\r\n", b"\n"))
+        apply_delta(git, overlay, cov_parser, "coverage-parser-fast.patch", 1)
+    check_source(cov_parser, PARSER_SHA256["fast_parser" if cov_fast_parser == "on" else "stock"])
     check_source(engine, ENGINE_SHA256[report + ("+bulk" if cov_bulk_combine == "on" else "")])
     check_source(overlay / "coverage" / "data.py", DATA_SHA256[cov_bulk_combine])
     data_variant = reader + ("+keepopen" if cov_sqlite_keepopen == "on" else "") + ("+buffered" if cov_buffered_lines == "on" else "")
@@ -754,8 +765,8 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
     if protobuf_upb == "on":
         load_helper("hobl_protobuf_upb").prepare(overlay, protobuf_cache, protobuf_index_url)
         shutil.copyfile(Path(__file__).with_name("hobl_protobuf_upb.py"), overlay / "hobl_protobuf_upb.py")
-    if argon2_neon == "on":
-        load_helper("hobl_argon2_neon").prepare(overlay, argon2_cache, argon2_index_url)
+    if argon2_neon != "off":
+        load_helper("hobl_argon2_neon").prepare(overlay, argon2_cache, argon2_index_url, variant=argon2_neon)
         shutil.copyfile(Path(__file__).with_name("hobl_argon2_neon.py"), overlay / "hobl_argon2_neon.py")
     if socketserver_wakeup == "on":
         prepare_socketserver(overlay)
@@ -771,7 +782,9 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
          **thread_settings,
          "xdist_fast_loadgroup": xdist_fast_loadgroup, "win_direct_git": win_direct_git,
          "argon2_neon": argon2_neon,
-         "socketserver_wakeup": socketserver_wakeup}), encoding="utf-8")
+         "socketserver_wakeup": socketserver_wakeup,
+         "xdist_fast_discover": xdist_fast_discover,
+         "cov_fast_parser": cov_fast_parser}), encoding="utf-8")
     if "on" in (win_fast_platform, win_lazy_mimetypes,
                 win_timeout_watchdog, win_venv_symlink, anyio_thread_cache, collect_stat_cache,
                 xdist_fast_loadgroup, win_direct_git, xdist_file_dispatch):
@@ -798,7 +811,7 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
              win_fast_platform="off", win_lazy_mimetypes="off",
              win_timeout_watchdog="off", win_venv_symlink="off", anyio_thread_cache="off", collect_stat_cache="off",
              xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off", argon2_neon="off",
-             socketserver_wakeup="off"):
+             socketserver_wakeup="off", xdist_fast_discover="off", cov_fast_parser="off"):
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
     if settings != {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup,
                     "cov_numbits": cov_numbits, "cov_sqlite_keepopen": cov_sqlite_keepopen,
@@ -814,7 +827,9 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
                     "anyio_thread_cache": anyio_thread_cache, "collect_stat_cache": collect_stat_cache,
                     "xdist_fast_loadgroup": xdist_fast_loadgroup, "win_direct_git": win_direct_git,
                     "xdist_file_dispatch": xdist_file_dispatch, "argon2_neon": argon2_neon,
-                    "socketserver_wakeup": socketserver_wakeup}:
+                    "socketserver_wakeup": socketserver_wakeup,
+                    "xdist_fast_discover": xdist_fast_discover,
+                    "cov_fast_parser": cov_fast_parser}:
         raise ValueError("Overlay path settings do not match requested variants")
     report, reader = VARIANTS[overlay.name]
     engine = overlay / "pytest_cov" / "engine.py"
@@ -895,8 +910,8 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
     elif (overlay / "google").exists():
         raise ValueError("Disabled protobuf overlay must not contain a google namespace")
     result["argon2_neon"] = argon2_neon
-    if argon2_neon == "on":
-        result.update(load_helper("hobl_argon2_neon").identity(overlay))
+    if argon2_neon != "off":
+        result.update(load_helper("hobl_argon2_neon").identity(overlay, expected_variant=argon2_neon))
     elif (overlay / "_argon2_cffi_bindings").exists():
         raise ValueError("Disabled Argon2 NEON overlay must not contain _argon2_cffi_bindings")
     result["socketserver_wakeup"] = socketserver_wakeup
@@ -907,6 +922,15 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
         )
     elif (overlay / "socketserver.py").exists():
         raise ValueError("Disabled socketserver_wakeup overlay must not contain socketserver.py")
+    result["xdist_fast_discover"] = xdist_fast_discover
+    cov_parser = overlay / "coverage" / "parser.py"
+    parser_variant = "fast_parser" if cov_fast_parser == "on" else "stock"
+    result.update(
+        cov_fast_parser=cov_fast_parser,
+        parser_variant=parser_variant,
+        parser_sha256=check_source(cov_parser, PARSER_SHA256[parser_variant]),
+        parser_path=str(cov_parser),
+    )
     if win_nt_finalpath == "on":
         helper = overlay / "_hobl_finalpath_lab.py"
         result.update(finalpath_path=str(helper), finalpath_sha256=check_source(helper, FINALPATH_SHA256))
@@ -1087,9 +1111,19 @@ def _apply_and_probe_exec_priority(ensure_foreground=False):
 
 
 def pytest_configure(config):
-    """Apply controller priority/foreground console before xdist spawns worker processes."""
+    """Apply controller priority/foreground console and fast-discover env before xdist starts workers."""
     if os.environ.get("PYTEST_CURRENT_TEST") or hasattr(config, "workerinput"):
         return
+    overlay = Path(__file__).resolve().parent
+    settings_path = overlay / "settings.json"
+    source_path = overlay / "source.txt"
+    if settings_path.is_file() and source_path.is_file():
+        try:
+            if config.rootpath.resolve() == Path(source_path.read_text(encoding="utf-8")):
+                settings = json.loads(settings_path.read_text(encoding="utf-8"))
+                os.environ["HOBL_XDIST_FAST_DISCOVER"] = settings.get("xdist_fast_discover", "off")
+        except (OSError, ValueError):
+            pass
     mode = (os.environ.get("HOBL_EXEC_PRIORITY") or "off").strip().lower()
     if mode in ("high", "foreground", "foreground_high"):
         _apply_and_probe_exec_priority(ensure_foreground=True)
@@ -1144,8 +1178,8 @@ def pytest_sessionstart(session):
         load_helper("hobl_protobuf_upb").verify_loaded(overlay)
     elif (overlay / "google").exists():
         raise RuntimeError("Disabled protobuf overlay must not contain a google namespace")
-    if settings["argon2_neon"] == "on":
-        load_helper("hobl_argon2_neon").verify_loaded(overlay)
+    if settings["argon2_neon"] != "off":
+        load_helper("hobl_argon2_neon").verify_loaded(overlay, expected_variant=settings["argon2_neon"])
     elif (overlay / "_argon2_cffi_bindings").exists():
         raise RuntimeError("Disabled Argon2 NEON overlay must not contain _argon2_cffi_bindings")
     if settings["socketserver_wakeup"] == "on":
@@ -1258,6 +1292,10 @@ def pytest_sessionstart(session):
     sqldata = Path(data_module.__file__).resolve(strict=True)
     if sqldata != overlay / "coverage" / "sqldata.py":
         raise RuntimeError(f"pytest loaded {sqldata}, not the requested overlay in {overlay}")
+    parser_path = Path(import_module("coverage.parser").__file__).resolve(strict=True)
+    if parser_path != overlay / "coverage" / "parser.py":
+        raise RuntimeError(f"pytest loaded {parser_path}, not the requested parser overlay in {overlay}")
+    check_source(parser_path, PARSER_SHA256["fast_parser" if settings["cov_fast_parser"] == "on" else "stock"])
     receipt = identity(overlay, **settings)
     receipt["exec_priority"] = exec_info["exec_priority"]
     receipt["priority_class"] = exec_info["priority_class"]
@@ -1283,7 +1321,7 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
              win_timeout_watchdog="off", win_venv_symlink="off", anyio_thread_cache="off", collect_stat_cache="off",
              xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off", argon2_neon="off",
              python_dll_build="off", python_dll_build_sha256="", python_dll_build_toolset="",
-             socketserver_wakeup="off"):
+             socketserver_wakeup="off", xdist_fast_discover="off", cov_fast_parser="off"):
     expected = identity(overlay, cov_winabs, realpath_variant, proactor_wakeup, cov_numbits, cov_sqlite_keepopen,
                         xdist_parallel_start, xdist_early_exit, cov_buffered_lines, xdist_no_dup_cov, win_nt_finalpath, protobuf_upb,
                         cov_sysmon, xdist_fast_worker_exit,
@@ -1293,7 +1331,8 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
                         anyio_thread_cache=anyio_thread_cache, collect_stat_cache=collect_stat_cache,
                         xdist_fast_loadgroup=xdist_fast_loadgroup, win_direct_git=win_direct_git,
                         xdist_file_dispatch=xdist_file_dispatch, argon2_neon=argon2_neon,
-                        socketserver_wakeup=socketserver_wakeup)
+                        socketserver_wakeup=socketserver_wakeup, xdist_fast_discover=xdist_fast_discover,
+                        cov_fast_parser=cov_fast_parser)
     path = overlay / "loaded.json"
     if not path.is_file():
         raise ValueError("The pytest controller did not attest the requested coverage variant; see the test log")
@@ -1443,8 +1482,10 @@ if __name__ == "__main__":
         command.add_argument("--xdist-fast-loadgroup", choices=("off", "on"), default="off")
         command.add_argument("--win-direct-git", choices=("off", "on"), default="off")
         command.add_argument("--xdist-file-dispatch", choices=("off", "on"), default="off")
-        command.add_argument("--argon2-neon", choices=("off", "on"), default="off")
+        command.add_argument("--argon2-neon", choices=("off", "on", "pool"), default="off")
         command.add_argument("--socketserver-wakeup", choices=("off", "on"), default="off")
+        command.add_argument("--xdist-fast-discover", choices=("off", "on"), default="off")
+        command.add_argument("--cov-fast-parser", choices=("off", "on"), default="off")
     args = parser.parse_args()
     try:
         if args.action == "prepare":
@@ -1457,7 +1498,7 @@ if __name__ == "__main__":
                     args.win_timeout_watchdog, args.win_venv_symlink, args.anyio_thread_cache, args.collect_stat_cache,
                     args.xdist_fast_loadgroup, args.win_direct_git, args.xdist_file_dispatch,
                     args.argon2_neon, args.argon2_cache, args.argon2_index_url,
-                    args.socketserver_wakeup)
+                    args.socketserver_wakeup, args.xdist_fast_discover, args.cov_fast_parser)
         else:
             finalize(args.overlay.resolve(), args.metrics, args.trials, args.receipt,
                      args.workers, args.loop, args.exit_code, args.cov_winabs, args.realpath_variant, args.proactor_wakeup,
@@ -1469,6 +1510,6 @@ if __name__ == "__main__":
                      args.win_timeout_watchdog, args.win_venv_symlink, args.anyio_thread_cache, args.collect_stat_cache,
                      args.xdist_fast_loadgroup, args.win_direct_git, args.xdist_file_dispatch, args.argon2_neon,
                      args.python_dll_build, args.python_dll_build_sha256, args.python_dll_build_toolset,
-                     args.socketserver_wakeup)
+                     args.socketserver_wakeup, args.xdist_fast_discover, args.cov_fast_parser)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f" ERROR - Coverage variant: {error}")
