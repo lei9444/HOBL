@@ -1,0 +1,97 @@
+Experimental delta against sentry-sdk 2.70.0 (https://github.com/getsentry/sentry-python).
+The MIT License (Copyright (c) 2018 Functional Software, Inc. dba Sentry).
+
+--- a/sentry_sdk/utils.py
++++ b/sentry_sdk/utils.py
+@@ -121,7 +121,91 @@ def json_dumps(data: "Any") -> bytes:
+     return json.dumps(data, allow_nan=False, separators=(",", ":")).encode("utf-8")
+ 
+ 
++def _fast_git_revision() -> "Optional[str]":
++    if os.environ.get("GIT_DIR") or os.environ.get("GIT_WORK_TREE"):
++        return None
++    try:
++        cur = os.getcwd()
++    except OSError:
++        return None
++    git_dir = None
++    while True:
++        dot_git = os.path.join(cur, ".git")
++        if os.path.isdir(dot_git):
++            git_dir = dot_git
++            break
++        if os.path.isfile(dot_git):
++            try:
++                with open(dot_git, "r", encoding="utf-8") as fh:
++                    line = fh.readline().strip()
++            except OSError:
++                return None
++            if not line.startswith("gitdir:"):
++                return None
++            target = line[7:].strip()
++            git_dir = target if os.path.isabs(target) else os.path.normpath(os.path.join(cur, target))
++            break
++        parent = os.path.dirname(cur)
++        if parent == cur:
++            return None
++        cur = parent
++    try:
++        with open(os.path.join(git_dir, "HEAD"), "r", encoding="utf-8") as fh:
++            head = fh.readline().strip()
++    except OSError:
++        return None
++    if not head:
++        return None
++    if len(head) in (40, 64) and all(ch in "0123456789abcdefABCDEF" for ch in head):
++        return head
++    if not head.startswith("ref:"):
++        return None
++    ref_name = head[4:].strip()
++    if not ref_name:
++        return None
++    common_dir = git_dir
++    commondir_file = os.path.join(git_dir, "commondir")
++    if os.path.isfile(commondir_file):
++        try:
++            with open(commondir_file, "r", encoding="utf-8") as fh:
++                rel = fh.readline().strip()
++            if rel:
++                common_dir = rel if os.path.isabs(rel) else os.path.normpath(os.path.join(git_dir, rel))
++        except OSError:
++            return None
++    ref_parts = ref_name.split("/")
++    for base in (git_dir, common_dir):
++        ref_path = os.path.join(base, *ref_parts)
++        if os.path.isfile(ref_path):
++            try:
++                with open(ref_path, "r", encoding="utf-8") as fh:
++                    rev = fh.readline().strip()
++            except OSError:
++                return None
++            if len(rev) in (40, 64) and all(ch in "0123456789abcdefABCDEF" for ch in rev):
++                return rev
++            return None
++    packed = os.path.join(common_dir, "packed-refs")
++    if os.path.isfile(packed):
++        try:
++            with open(packed, "r", encoding="utf-8") as fh:
++                for raw_line in fh:
++                    if not raw_line or raw_line[0] in "#^":
++                        continue
++                    parts = raw_line.strip().split(" ", 1)
++                    if len(parts) == 2 and parts[1] == ref_name:
++                        rev = parts[0]
++                        if len(rev) in (40, 64) and all(ch in "0123456789abcdefABCDEF" for ch in rev):
++                            return rev
++        except OSError:
++            return None
++    return None
++
++
+ def get_git_revision() -> "Optional[str]":
++    fast = _fast_git_revision()
++    if fast is not None:
++        return fast
+     try:
+         with open(os.path.devnull, "w+") as null:
+             # prevent command prompt windows from popping up on windows

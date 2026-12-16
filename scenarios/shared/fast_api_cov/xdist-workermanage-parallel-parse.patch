@@ -1,0 +1,26 @@
+Experimental delta against pytest-xdist 3.8.0 (https://github.com/pytest-dev/pytest-xdist).
+The MIT License (Copyright (c) 2010 Holger Krekel and others).
+
+--- a/xdist/workermanage.py
++++ b/xdist/workermanage.py
+@@ -82,4 +82,5 @@ class NodeManager:
+         self.rsyncoptions = self._getrsyncoptions()
+         self._rsynced_specs: set[tuple[Any, Any]] = set()
++        self._hobl_cov_parse_queue: Any = __import__("queue").Queue()
+ 
+     def rsync_roots(self, gateway: execnet.Gateway) -> None:
+@@ -403,4 +404,6 @@ class WorkerController:
+             if eventcall is Marker.END:
+                 err: object | None = self.channel._getremoteerror()  # type: ignore[no-untyped-call]
++                if hasattr(self.nodemanager, "_hobl_cov_parse_queue"):
++                    self.nodemanager._hobl_cov_parse_queue.put((self, None))
+                 if not self._down:
+                     if not err or isinstance(err, EOFError):
+@@ -436,4 +439,7 @@ class WorkerController:
+             elif eventname == "unscheduled":
+                 self.notify_inproc(eventname, node=self, **kwargs)
++            elif eventname == "cov_parse_result":
++                if hasattr(self.nodemanager, "_hobl_cov_parse_queue"):
++                    self.nodemanager._hobl_cov_parse_queue.put((self, kwargs.get("payload")))
+             elif eventname == "logwarning":
+                 self.notify_inproc(

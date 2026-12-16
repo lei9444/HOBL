@@ -451,6 +451,10 @@ class TraceLoopTests(unittest.TestCase):
             {'wsl': 'on', 'argon2_neon': 'on'},
             {'wsl': 'on', 'argon2_neon': 'pool'},
             {'wsl': 'on', 'exec_priority': 'high'},
+            {'wsl': 'on', 'cov_parallel_parse': 'on'},
+            {'wsl': 'on', 'win_direct_stdio': 'on'},
+            {'wsl': 'on', 'win_pcore_serial': 'on'},
+            {'wsl': 'on', 'sentry_fast_git': 'on'},
         ]
         original = self.values.copy()
         for options in cases:
@@ -745,7 +749,7 @@ class TraceLoopTests(unittest.TestCase):
                     self.assertEqual({name: getattr(self.scenario, name) for name in all_on}, expected)
                     profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
                     logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
-                    self.assertEqual(logged, {**expected, 'socketserver_wakeup': 'off', 'xdist_fast_discover': 'off', 'cov_fast_parser': 'off', 'argon2_neon': 'off', 'python_dll_build': 'off', 'exec_priority': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'wsl': 'off', 'defender_exclude': 'off'})
+                    self.assertEqual(logged, {**expected, 'socketserver_wakeup': 'off', 'xdist_fast_discover': 'off', 'cov_fast_parser': 'off', 'cov_parallel_parse': 'off', 'win_direct_stdio': 'off', 'win_pcore_serial': 'off', 'sentry_fast_git': 'off', 'argon2_neon': 'off', 'python_dll_build': 'off', 'exec_priority': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'wsl': 'off', 'defender_exclude': 'off'})
                     self.assertEqual({name: self.values['fast_api', name] for name in all_on}, individual)
                     self.scenario.checkPrepStatus.assert_called_once_with(['fast_api13_py3_13_17'])
                     self.scenario.runTest()
@@ -871,6 +875,37 @@ class TraceLoopTests(unittest.TestCase):
                     s.runTest()
                     self.assertTrue(all(f'-XdistFastDiscover {fd_val} -CovFastParser {cp_val}' in cmd
                                         for cmd in self.commands('fast_api_run.ps1')))
+
+    def test_wave2_windows_only_switches_independent_validation_and_forwarding(self):
+        s = self.scenario
+        switches = ('cov_parallel_parse', 'win_direct_stdio', 'win_pcore_serial', 'sentry_fast_git')
+        for name in switches:
+            self.assertEqual(self.values['fast_api', name], 'off')
+        for profile in ('custom', 'all', 'windows_only', 'stock'):
+            for val in ('off', 'on'):
+                with self.subTest(profile=profile, val=val):
+                    self.values.update({('fast_api', 'opt_profile'): profile, **{('fast_api', n): val for n in switches}})
+                    s._call.reset_mock()
+                    with self.assertLogs(level='INFO') as captured:
+                        s.setUp()
+                    for name in switches:
+                        self.assertEqual(getattr(s, name), val)
+                        self.assertTrue(any(f'{name}={val}' in row for row in captured.output))
+                    s.runTest()
+                    expected_frag = (f'-CovParallelParse {val} -WinDirectStdio {val} '
+                                     f'-WinPcoreSerial {val} -SentryFastGit {val}')
+                    self.assertTrue(all(expected_frag in cmd for cmd in self.commands('fast_api_run.ps1')))
+        for name in switches:
+            original = self.values.copy()
+            try:
+                self.values['fast_api', name] = 'ON'
+                s._call.reset_mock()
+                with self.assertRaisesRegex(ValueError, name):
+                    s.setUp()
+                s._call.assert_not_called()
+            finally:
+                self.values.clear()
+                self.values.update(original)
 
     def test_exec_priority_validation_forwarding_and_rpc_priority(self):
         s = self.scenario

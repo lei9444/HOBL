@@ -44,7 +44,11 @@ param(
     [ValidateSet('off', 'high', 'foreground', 'foreground_high')][string]$ExecPriority = "off",
     [ValidateSet('off', 'on')][string]$SocketserverWakeup = "off",
     [ValidateSet('off', 'on')][string]$XdistFastDiscover = "off",
-    [ValidateSet('off', 'on')][string]$CovFastParser = "off"
+    [ValidateSet('off', 'on')][string]$CovFastParser = "off",
+    [ValidateSet('off', 'on')][string]$CovParallelParse = "off",
+    [ValidateSet('off', 'on')][string]$WinDirectStdio = "off",
+    [ValidateSet('off', 'on')][string]$WinPcoreSerial = "off",
+    [ValidateSet('off', 'on')][string]$SentryFastGit = "off"
 )
 if ($PythonDllBuild -ne 'off' -and ($PythonVersion -ne '3.13.17' -or -not $WorkloadDrive)) {
     throw " ERROR - python_dll_build=$PythonDllBuild requires Python 3.13.17 and a private workload drive."
@@ -493,6 +497,284 @@ public static class HoblExecPriorityNative {
         "exec_priority=$mode PriorityClass=0x$($prioClass.ToString('X')) PowerThrottlingDisabled=$powerOk ConsoleHwnd=0x$($consoleHwnd.ToInt64().ToString('X')) ForegroundHwnd=0x$($fgHwnd.ToInt64().ToString('X')) IsForegroundConsole=$isFg" | log
     } catch {
         "WARNING: exec_priority=$mode setup failed ($($_.Exception.Message)); continuing." | log
+    }
+}
+
+function Initialize-HoblDirectExecNative {
+    if (-not ('HoblDirectExec' -as [type])) {
+        Add-Type -Language CSharp -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class HoblDirectExec {
+    private const uint GENERIC_READ = 0x80000000;
+    private const uint GENERIC_WRITE = 0x40000000;
+    private const uint FILE_SHARE_READ = 0x00000001;
+    private const uint FILE_SHARE_WRITE = 0x00000002;
+    private const uint OPEN_EXISTING = 3;
+    private const uint CREATE_ALWAYS = 2;
+    private const uint FILE_ATTRIBUTE_NORMAL = 0x00000080;
+    private const uint STARTF_USESTDHANDLES = 0x00000100;
+    private const uint CREATE_SUSPENDED = 0x00000004;
+    private const uint INFINITE = 0xFFFFFFFF;
+    private static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SECURITY_ATTRIBUTES {
+        public int nLength;
+        public IntPtr lpSecurityDescriptor;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool bInheritHandle;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct STARTUPINFO {
+        public int cb;
+        public string lpReserved;
+        public string lpDesktop;
+        public string lpTitle;
+        public int dwX;
+        public int dwY;
+        public int dwXSize;
+        public int dwYSize;
+        public int dwXCountChars;
+        public int dwYCountChars;
+        public int dwFillAttribute;
+        public uint dwFlags;
+        public short wShowWindow;
+        public short cbReserved2;
+        public IntPtr lpReserved2;
+        public IntPtr hStdInput;
+        public IntPtr hStdOutput;
+        public IntPtr hStdError;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PROCESS_INFORMATION {
+        public IntPtr hProcess;
+        public IntPtr hThread;
+        public uint dwProcessId;
+        public uint dwThreadId;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateFileW(
+        string lpFileName, uint dwDesiredAccess, uint dwShareMode,
+        ref SECURITY_ATTRIBUTES lpSecurityAttributes, uint dwCreationDisposition,
+        uint dwFlagsAndAttributes, IntPtr hTemplateFile);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateProcessW(
+        string lpApplicationName, StringBuilder lpCommandLine,
+        IntPtr lpProcessAttributes, IntPtr lpThreadAttributes,
+        [MarshalAs(UnmanagedType.Bool)] bool bInheritHandles,
+        uint dwCreationFlags, IntPtr lpEnvironment, string lpCurrentDirectory,
+        ref STARTUPINFO lpStartupInfo, out PROCESS_INFORMATION lpProcessInformation);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint ResumeThread(IntPtr hThread);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetExitCodeProcess(IntPtr hProcess, out uint lpExitCode);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(IntPtr hObject);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetSystemCpuSetInformation(
+        IntPtr Information, uint BufferLength, out uint ReturnedLength, IntPtr Process, uint Flags);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetProcessDefaultCpuSets(IntPtr Process, uint[] CpuSetIds, uint CpuSetIdCount);
+
+    public static string QuoteArg(string arg) {
+        if (arg == null) return "\"\"";
+        if (arg.Length > 0 && arg.IndexOfAny(new char[] { ' ', '\t', '\n', '\v', '"' }) < 0) {
+            return arg;
+        }
+        var sb = new StringBuilder();
+        sb.Append('"');
+        int backslashes = 0;
+        foreach (char c in arg) {
+            if (c == '\\') {
+                backslashes++;
+            } else if (c == '"') {
+                sb.Append('\\', backslashes * 2 + 1);
+                sb.Append('"');
+                backslashes = 0;
+            } else {
+                if (backslashes > 0) {
+                    sb.Append('\\', backslashes);
+                    backslashes = 0;
+                }
+                sb.Append(c);
+            }
+        }
+        if (backslashes > 0) {
+            sb.Append('\\', backslashes * 2);
+        }
+        sb.Append('"');
+        return sb.ToString();
+    }
+
+    public static string BuildCommandLine(string executable, string[] args) {
+        var sb = new StringBuilder();
+        sb.Append(QuoteArg(executable));
+        if (args != null) {
+            foreach (string a in args) {
+                sb.Append(' ');
+                sb.Append(QuoteArg(a));
+            }
+        }
+        return sb.ToString();
+    }
+
+    public static uint[] DiscoverPCoreCpuSets(out string summary) {
+        uint needed = 0;
+        GetSystemCpuSetInformation(IntPtr.Zero, 0, out needed, IntPtr.Zero, 0);
+        if (needed == 0) {
+            summary = "GetSystemCpuSetInformation returned 0 bytes";
+            return new uint[0];
+        }
+        IntPtr buf = Marshal.AllocHGlobal(checked((int)needed));
+        try {
+            uint used = 0;
+            if (!GetSystemCpuSetInformation(buf, needed, out used, IntPtr.Zero, 0)) {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+            var byEff = new SortedDictionary<byte, List<uint>>();
+            byte maxEff = 0;
+            int total = 0;
+            uint off = 0;
+            while (off < used) {
+                if (used - off < 8) break;
+                uint size = (uint)Marshal.ReadInt32(buf, (int)off);
+                int type = Marshal.ReadInt32(buf, (int)off + 4);
+                if (size < 8 || size > used - off) break;
+                if (type == 0 && size >= 24) {
+                    uint id = (uint)Marshal.ReadInt32(buf, (int)off + 8);
+                    byte eff = Marshal.ReadByte(buf, (int)off + 18);
+                    if (eff > maxEff) maxEff = eff;
+                    List<uint> bucket;
+                    if (!byEff.TryGetValue(eff, out bucket)) {
+                        bucket = new List<uint>();
+                        byEff[eff] = bucket;
+                    }
+                    bucket.Add(id);
+                    total++;
+                }
+                off += size;
+            }
+            if (total == 0 || !byEff.ContainsKey(maxEff)) {
+                summary = "No CPU sets discovered";
+                return new uint[0];
+            }
+            var pcores = new List<uint>(byEff[maxEff]);
+            pcores.Sort();
+            pcores.Reverse();
+            var classParts = new List<string>();
+            foreach (var kv in byEff) {
+                classParts.Add("eff=" + kv.Key + ":" + kv.Value.Count);
+            }
+            summary = "total=" + total + " (" + string.Join(", ", classParts.ToArray()) + ") maxEff=" + maxEff + " pcores=[" + string.Join(",", pcores.ToArray()) + "]";
+            return pcores.ToArray();
+        } finally {
+            Marshal.FreeHGlobal(buf);
+        }
+    }
+
+    public static bool SetCurrentProcessCpuSets(uint[] cpuSetIds) {
+        if (cpuSetIds == null || cpuSetIds.Length == 0) {
+            return SetProcessDefaultCpuSets(GetCurrentProcess(), null, 0);
+        }
+        return SetProcessDefaultCpuSets(GetCurrentProcess(), cpuSetIds, (uint)cpuSetIds.Length);
+    }
+
+    public static int Run(string executable, string[] args, string logPath, string workingDirectory, uint[] cpuSetIds, out bool cpuSetApplied) {
+        cpuSetApplied = false;
+        var sa = new SECURITY_ATTRIBUTES {
+            nLength = Marshal.SizeOf(typeof(SECURITY_ATTRIBUTES)),
+            lpSecurityDescriptor = IntPtr.Zero,
+            bInheritHandle = true
+        };
+        IntPtr logHandle = CreateFileW(logPath, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, ref sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, IntPtr.Zero);
+        if (logHandle == INVALID_HANDLE_VALUE) {
+            throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateFileW failed for logPath: " + logPath);
+        }
+        IntPtr nulHandle = CreateFileW("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, ref sa, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, IntPtr.Zero);
+        var pi = new PROCESS_INFORMATION();
+        try {
+            var si = new STARTUPINFO {
+                cb = Marshal.SizeOf(typeof(STARTUPINFO)),
+                dwFlags = STARTF_USESTDHANDLES,
+                hStdInput = (nulHandle != INVALID_HANDLE_VALUE) ? nulHandle : IntPtr.Zero,
+                hStdOutput = logHandle,
+                hStdError = logHandle
+            };
+            var cmdLine = new StringBuilder(BuildCommandLine(executable, args));
+            bool pinCpuSets = (cpuSetIds != null && cpuSetIds.Length > 0);
+            uint flags = pinCpuSets ? CREATE_SUSPENDED : 0u;
+            if (!CreateProcessW(executable, cmdLine, IntPtr.Zero, IntPtr.Zero, true, flags, IntPtr.Zero, workingDirectory, ref si, out pi)) {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "CreateProcessW failed for: " + executable);
+            }
+            if (pinCpuSets) {
+                cpuSetApplied = SetProcessDefaultCpuSets(pi.hProcess, cpuSetIds, (uint)cpuSetIds.Length);
+                if (ResumeThread(pi.hThread) == 0xFFFFFFFFu) {
+                    throw new Win32Exception(Marshal.GetLastWin32Error(), "ResumeThread failed");
+                }
+            }
+            uint waitRc = WaitForSingleObject(pi.hProcess, INFINITE);
+            if (waitRc != 0) {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "WaitForSingleObject failed: " + waitRc);
+            }
+            uint exitCode = 0;
+            if (!GetExitCodeProcess(pi.hProcess, out exitCode)) {
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "GetExitCodeProcess failed");
+            }
+            return unchecked((int)exitCode);
+        } finally {
+            if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+            if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+            if (nulHandle != INVALID_HANDLE_VALUE && nulHandle != IntPtr.Zero) CloseHandle(nulHandle);
+            CloseHandle(logHandle);
+        }
+    }
+}
+'@
+    }
+}
+
+function Invoke-HoblDirectExec {
+    param(
+        [Parameter(Mandatory)][string]$FilePath,
+        [string[]]$ArgumentList = @(),
+        [Parameter(Mandatory)][string]$LogPath,
+        [string]$WorkingDirectory = (Get-Location).Path,
+        [uint32[]]$CpuSetIds = $null
+    )
+    Initialize-HoblDirectExecNative
+    $applied = $false
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $exitCode = [HoblDirectExec]::Run($FilePath, $ArgumentList, $LogPath, $WorkingDirectory, $CpuSetIds, [ref]$applied)
+    $sw.Stop()
+    return @{
+        ExitCode = $exitCode
+        Seconds = $sw.Elapsed.TotalSeconds
+        CpuSetApplied = $applied
     }
 }
 
@@ -979,9 +1261,20 @@ try {
         --protobuf-upb $effectiveProtobufUpb --protobuf-cache $protobufCache --protobuf-index-url $env:PIP_INDEX_URL `
         --argon2-neon $effectiveArgon2Neon --argon2-cache $argon2Cache --argon2-index-url $env:PIP_INDEX_URL `
         --socketserver-wakeup $SocketserverWakeup.ToLowerInvariant() `
-        --xdist-fast-discover $XdistFastDiscover.ToLowerInvariant() --cov-fast-parser $CovFastParser.ToLowerInvariant() 2>&1 | log
+        --xdist-fast-discover $XdistFastDiscover.ToLowerInvariant() --cov-fast-parser $CovFastParser.ToLowerInvariant() `
+        --cov-parallel-parse $CovParallelParse.ToLowerInvariant() --win-pcore-serial $WinPcoreSerial.ToLowerInvariant() `
+        --sentry-fast-git $SentryFastGit.ToLowerInvariant() 2>&1 | log
     if ($LASTEXITCODE -ne 0) { throw " ERROR - Could not prepare coverage variant '$CovVariant'; refusing to run." }
     Remove-HoblPytestTemps $workload.Checkout
+    $pcoreCpuSets = $null
+    if ($WinDirectStdio -eq 'on' -or $WinPcoreSerial -eq 'on') {
+        Initialize-HoblDirectExecNative
+    }
+    if ($WinPcoreSerial -eq 'on') {
+        $topoSummary = ''
+        $pcoreCpuSets = [HoblDirectExec]::DiscoverPCoreCpuSets([ref]$topoSummary)
+        "WinPcoreSerial=on | CPU topology: $topoSummary" | log
+    }
     "Building FastAPI..." | log
     Write-RunPhaseMarker "phase.run_prep.end"
     if ($selectedTrace) { Invoke-HoblTrace -Config $selectedTrace -Action Start }
@@ -992,10 +1285,27 @@ try {
         # so file redirection is the only way to capture build/test output.
         $buildLog = "$LOG_DIR\fast_api_build.log"
         "Build output: $buildLog" | log
-        $buildTime = (Measure-Command {
-            & $venvUv build --python $venvPython --no-python-downloads --no-config --default-index $env:PIP_INDEX_URL --system-certs *> $buildLog
-        }).TotalSeconds
-        $buildExitCode = $LASTEXITCODE
+        $buildArgs = @('build', '--python', $venvPython, '--no-python-downloads', '--no-config', '--default-index', $env:PIP_INDEX_URL, '--system-certs')
+        if ($WinDirectStdio -eq 'on') {
+            $buildRun = Invoke-HoblDirectExec -FilePath $venvUv -ArgumentList $buildArgs -LogPath $buildLog -WorkingDirectory (Get-Location).Path -CpuSetIds $pcoreCpuSets
+            $buildTime = $buildRun.Seconds
+            $buildExitCode = $buildRun.ExitCode
+        } elseif ($WinPcoreSerial -eq 'on' -and $pcoreCpuSets -and $pcoreCpuSets.Length -gt 0) {
+            $null = [HoblDirectExec]::SetCurrentProcessCpuSets($pcoreCpuSets)
+            try {
+                $buildTime = (Measure-Command {
+                    & $venvUv build --python $venvPython --no-python-downloads --no-config --default-index $env:PIP_INDEX_URL --system-certs *> $buildLog
+                }).TotalSeconds
+                $buildExitCode = $LASTEXITCODE
+            } finally {
+                $null = [HoblDirectExec]::SetCurrentProcessCpuSets($null)
+            }
+        } else {
+            $buildTime = (Measure-Command {
+                & $venvUv build --python $venvPython --no-python-downloads --no-config --default-index $env:PIP_INDEX_URL --system-certs *> $buildLog
+            }).TotalSeconds
+            $buildExitCode = $LASTEXITCODE
+        }
         Write-RunPhaseMarker "phase.run_build.end"
         if ($buildExitCode -ne 0) {
             " ERROR - Build failed. See $buildLog for details." | log
@@ -1016,17 +1326,49 @@ try {
         $distribution = if ($Workers -match '^0+$') { "no" } else { "loadgroup" }
         $directGitState = @{ RestoreRequired = $false; SavedPath = $null; Effective = 'off'; ResolvedGit = ''; Mode = 'disabled' }
         $testPhaseStarted = $false
+        $savedPcoreEnv = [Environment]::GetEnvironmentVariable('HOBL_WIN_PCORE_SERIAL', 'Process')
+        $savedPcoreIdsEnv = [Environment]::GetEnvironmentVariable('HOBL_WIN_PCORE_IDS', 'Process')
+        $savedParallelParseEnv = [Environment]::GetEnvironmentVariable('HOBL_COV_PARALLEL_PARSE', 'Process')
         try {
+            $env:HOBL_WIN_PCORE_SERIAL = $WinPcoreSerial.ToLowerInvariant()
+            if ($WinPcoreSerial -eq 'on' -and $pcoreCpuSets -and $pcoreCpuSets.Length -gt 0) {
+                $env:HOBL_WIN_PCORE_IDS = ($pcoreCpuSets -join ',')
+            } else {
+                [Environment]::SetEnvironmentVariable('HOBL_WIN_PCORE_IDS', $null, 'Process')
+            }
+            $env:HOBL_COV_PARALLEL_PARSE = $CovParallelParse.ToLowerInvariant()
             Initialize-HoblDirectGit -State $directGitState -Selection $WinDirectGit -Architecture $logSuffix
             Write-RunPhaseMarker "phase.run_test.start"
             $testPhaseStarted = $true
-            $testTime = (Measure-Command {
-                & $venvPython -m pytest -n $Workers --dist $distribution --cov --cov-context=test --cov-report=term tests "scripts\tests" *> $testLog
-            }).TotalSeconds
-            $testExitCode = $LASTEXITCODE
+            $pytestArgs = @('-m', 'pytest', '-n', "$Workers", '--dist', $distribution, '--cov', '--cov-context=test', '--cov-report=term', 'tests', 'scripts\tests')
+            if ($WinDirectStdio -eq 'on') {
+                $testRun = Invoke-HoblDirectExec -FilePath $venvPython -ArgumentList $pytestArgs -LogPath $testLog -WorkingDirectory (Get-Location).Path -CpuSetIds $pcoreCpuSets
+                $testTime = $testRun.Seconds
+                $testExitCode = $testRun.ExitCode
+            } elseif ($WinPcoreSerial -eq 'on' -and $pcoreCpuSets -and $pcoreCpuSets.Length -gt 0) {
+                $null = [HoblDirectExec]::SetCurrentProcessCpuSets($pcoreCpuSets)
+                try {
+                    $testTime = (Measure-Command {
+                        & $venvPython -m pytest -n $Workers --dist $distribution --cov --cov-context=test --cov-report=term tests "scripts\tests" *> $testLog
+                    }).TotalSeconds
+                    $testExitCode = $LASTEXITCODE
+                } finally {
+                    $null = [HoblDirectExec]::SetCurrentProcessCpuSets($null)
+                }
+            } else {
+                $testTime = (Measure-Command {
+                    & $venvPython -m pytest -n $Workers --dist $distribution --cov --cov-context=test --cov-report=term tests "scripts\tests" *> $testLog
+                }).TotalSeconds
+                $testExitCode = $LASTEXITCODE
+            }
         } finally {
             try { if ($testPhaseStarted) { Write-RunPhaseMarker "phase.run_test.end" } }
-            finally { Restore-HoblDirectGit -State $directGitState }
+            finally {
+                [Environment]::SetEnvironmentVariable('HOBL_WIN_PCORE_SERIAL', $savedPcoreEnv, 'Process')
+                [Environment]::SetEnvironmentVariable('HOBL_WIN_PCORE_IDS', $savedPcoreIdsEnv, 'Process')
+                [Environment]::SetEnvironmentVariable('HOBL_COV_PARALLEL_PARSE', $savedParallelParseEnv, 'Process')
+                Restore-HoblDirectGit -State $directGitState
+            }
         }
     } finally {
         if ($selectedTrace) { Invoke-HoblTrace -Config $selectedTrace -Action Stop }
@@ -1083,6 +1425,8 @@ test_time,$testTime
         --protobuf-upb $effectiveProtobufUpb --argon2-neon $effectiveArgon2Neon `
         --socketserver-wakeup $SocketserverWakeup.ToLowerInvariant() `
         --xdist-fast-discover $XdistFastDiscover.ToLowerInvariant() --cov-fast-parser $CovFastParser.ToLowerInvariant() `
+        --cov-parallel-parse $CovParallelParse.ToLowerInvariant() --win-pcore-serial $WinPcoreSerial.ToLowerInvariant() `
+        --sentry-fast-git $SentryFastGit.ToLowerInvariant() --win-direct-stdio $WinDirectStdio.ToLowerInvariant() `
         --python-dll-build $PythonDllBuild --python-dll-build-sha256 $pythonDllBuildSha256 --python-dll-build-toolset $pythonDllBuildToolset `
         --trials (Join-Path $latestLogDir "fast_api_cov_trials.jsonl") `
         --receipt (Join-Path $LOG_DIR "fast_api_cov_receipt.json") --workers $Workers --loop $LoopNum --exit-code $testExitCode 2>&1 | log

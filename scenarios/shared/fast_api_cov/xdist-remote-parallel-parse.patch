@@ -1,0 +1,31 @@
+Experimental delta against pytest-xdist 3.8.0 (https://github.com/pytest-dev/pytest-xdist).
+The MIT License (Copyright (c) 2010 Holger Krekel and others).
+
+--- a/xdist/remote.py
++++ b/xdist/remote.py
+@@ -122,3 +122,8 @@
+         config.pluginmanager.register(self)
++        self._cov_parse_queue: Any = (
++            __import__("queue").Queue()
++            if os.environ.get("HOBL_COV_PARALLEL_PARSE", "off").lower() == "on"
++            else None
++        )
+ 
+     def sendevent(self, name: str, **kwargs: object) -> None:
+@@ -156,3 +161,5 @@
+         if command is Marker.SHUTDOWN:
+             self.torun.put(Marker.SHUTDOWN)
++            if self._cov_parse_queue is not None:
++                self._cov_parse_queue.put(None)
+             return
+@@ -171,4 +178,10 @@
+         elif name == "steal":
+             self.steal(kwargs["indices"])
++        elif name == "parse_cov_files":
++            if self._cov_parse_queue is not None:
++                self._cov_parse_queue.put((kwargs["files"], kwargs["exclude"]))
++        elif name == "cov_parse_done":
++            if self._cov_parse_queue is not None:
++                self._cov_parse_queue.put(None)
+ 
+     def steal(self, indices: Sequence[int]) -> None:

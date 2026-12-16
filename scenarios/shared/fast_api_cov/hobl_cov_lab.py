@@ -54,15 +54,31 @@ SYSMON_SHA256 = {
 }
 PLUGIN_SHA256 = {
     "stock": "7cc8a14b8cc8effa886c40fdfa058459d89686d62c53fea6721750e722a60f40",
+    "parallel_parse": "ab5a610728ba57fe2bf6433495220205aaa11c506e0d2f333a7810d5b2e33f68",
     "no_dup_cov": "ca60ffee6f3aa2f499da7a54556ac2b10ff31edb0d35d516b898148c2ead94b5",
-    "early_exit": "e59e34842a49399e9a0bd0c1c727a3df8724cc2a6ff1bf9c976b308865d4edce",
-    "early_exit+no_dup_cov": "3f2783cc5e16040e2581fb12aeebaa804b8d5d688e031ceea7739f0930132dd8",
+    "no_dup_cov+parallel_parse": "d5796694167f22214ec5897b44fe693778d7953acb6407c06e681340e6415530",
+    "early_exit": "7363201c579df6d9224334a9dac88a75942977d27a2a8c58e40e119f76422e26",
+    "early_exit+parallel_parse": "1c2d7088e9743e326d34239da34d1ec9f0d8eb99e465c38310cd506fbd4dacac",
+    "early_exit+no_dup_cov": "50d551507d4b9cf2bcb1b52aacdc825bab0a1ed58963d77a6b8a599f7f3a59b9",
+    "early_exit+no_dup_cov+parallel_parse": "e4f4e15a0b627226aaca83a00bc4cf32ef2311579e3070839b878218d84e931d",
 }
 REMOTE_SHA256 = {
     "stock": "86d2f8132b3ef7e190f622c2b3cfd83cde464a4dd07ccd75486b27b161336b3d",
+    "pcore_worker": "0d78002776d6baac1b55519b5e6a6fbf6d9aaaa0567cc765077aa61b6b6497ea",
+    "parallel_parse": "b8c98e9afb325d6a79613c87a1acab49c842465f08d89c638485505dc287c578",
+    "parallel_parse+pcore_worker": "76d22e8772fd135c14f7072d76ea82a790a0229b4abf0f6383b5b4107b101896",
     "file_dispatch": "20fc4b2f9e8113d07758bdcc9c3061bacc76adf63d02e57aab191d04afbc462b",
-    "fast_exit": "1573b206fa0510415050ba8f9b15ede6621af6f5dfaa0244e7c29092444338d9",
-    "fast_exit+file_dispatch": "0301b2b8082039c9eb8ebff9f11dbf49e2afb2f8eb7b79a1dcd652939a49874d",
+    "file_dispatch+pcore_worker": "b221b26817dc51aafb65f5fd124bd3495b998d0e9120875a4febb9f6dd795c2b",
+    "file_dispatch+parallel_parse": "5eeaae9ee808d3c0fec6346e2c749068165617f09aa7c4c38125c9cb68499098",
+    "file_dispatch+parallel_parse+pcore_worker": "3288869ce6672cac63db1ab98d29c94fae145b8e11551d702df133d67b7be904",
+    "fast_exit": "910170294170fae940b285ae82d3fbe3a24abf41c88617ddf7693f0767219cc3",
+    "fast_exit+pcore_worker": "5c51dfd2a7fe3bb9fb2ccb4cdb187d65aaf407328f9cc53a45c056ceb57453d0",
+    "fast_exit+parallel_parse": "79c56fadc49e1bc0c3f4b4c756fd3784cf5c978e32c033450ddd321d0aef55c2",
+    "fast_exit+parallel_parse+pcore_worker": "601d12db37a8a3fafc6ceab5eb953dd9d40beb6960474867daf26c95c40f07d8",
+    "fast_exit+file_dispatch": "6a1001bb83c4c980af92f49e8bd3a05a08c952ca306eedc7a67841f7d547f2d9",
+    "fast_exit+file_dispatch+pcore_worker": "bd13e087e0f4343269fc218ac160bbe8aba299e66301ae4e9be6cd2638ea34cd",
+    "fast_exit+file_dispatch+parallel_parse": "7270c4dcb70678a0116baffa93dff8f8ef0b8a92c5d7a0a9f0f337a97e7aa5e2",
+    "fast_exit+file_dispatch+parallel_parse+pcore_worker": "2c98a1c9a1084e20d3ae232002549632ec91bcc998ba8f74e046d7321f7ccc5d",
 }
 SQLDATA_SHA256 = {
     "stock": "fd84fbd228966e363a0b0771c71c9630d8a8d47acebfa7dee781c3218882306e",
@@ -84,23 +100,35 @@ SQLITEDB_SHA256 = {
 }
 WORKERMANAGE_SHA256 = {
     "stock": "efbca7d514fb94bd16ef566862a435dc7a541cb1ffd1d3826fc0cf2026fca3de",
+    "parallel_parse": "0c4ae5b21b8c6fe73ca061980eab21185fd9b7322ac8976dee83be470eb08760",
     "file_dispatch": "221339c6314abb7f03058842a03472b853f27ff5e274a8dd3c6c368e907d5756",
+    "file_dispatch+parallel_parse": "dda35b4ecbf3b7723d048700db89e8cef600a76ce131835f10967df80970ef49",
     "parallel": "a7060165eb67677450ec1cadf5315f23dcf434054ec6bf6344e3c776a2a87711",
+    "parallel+parallel_parse": "3e7592649e4bc6e7b9e3236c74790d84eb7b7e41aca6860f7a581f851c26b0ec",
     "parallel+file_dispatch": "27ffe19603bbb996bae3676cacf88ed45994ca45369274bb72c9980a7423df34",
+    "parallel+file_dispatch+parallel_parse": "7d1715aa7243dc8c0652db3d7a71d9db66d9b1e2733d528c92607347e773a203",
     "early_exit": "a3bca52422d8794ad39c433b711f531226ad93d9cac8653c6e01c0c00a87bf6e",
+    "early_exit+parallel_parse": "48a96c0e16272a6880592417b658c1be1ab3dd23bf31dd8aa89a36c781a3c8b9",
     "early_exit+file_dispatch": "009a10108a284892d8fa68240b716999b2f7ac5b9c31d85c0cb88b71affa9bc8",
+    "early_exit+file_dispatch+parallel_parse": "d256e85a203e028fc581a8a78ccb7de49382edf37e4163a4b25dac20ddf5234b",
     "parallel+early_exit": "abd8e376f0895b6a7f9d6590e2651bbe7ebfe60fb388fe5dbf7eecd3b6b21712",
+    "parallel+early_exit+parallel_parse": "432aeb407dc924fb7d0639bfa3737de52eb3e5089fdebab61fd1a96b95577827",
     "parallel+early_exit+file_dispatch": "ba1868a1bb15a300f7bf9be7cd2256412abad358e1d264ac7d83930e671999b6",
+    "parallel+early_exit+file_dispatch+parallel_parse": "cffd82cc5aaeb78c69eb7943bac120289e314fc07ac86592d06626221ff5ab8b",
 }
 DSESSION_SHA256 = {
     "stock": "1b78c9e7efe0a1884048e075608fffac56c2c8c5a8e3f9e6a96d9f5137bb387e",
+    "defer_teardown": "1ce6c0676976dc4d1342ac19e4267b53ba5b1aa041fd23e37ebd330a891f059a",
     "file_dispatch": "60c03b242e7559a420e822c3f0cc01d31bb67e960f5ca0988f29ecce5c0a53ef",
-    "early_exit": "f66efd77c53103887b10c2193c62397ce20475ae65198a37a370a9c788734414",
-    "early_exit+file_dispatch": "9ed7f9eb673cf2e1d22e03d1011d47aebfbd5b8cacb02d4ce15203abf023a84b",
+    "file_dispatch+defer_teardown": "c4e03bd655cc9dff974669f95384461ee117079013944e1ad2ecc5e2e364d81c",
     "no_dup_cov": "eecdea39f0861f6fe9489209e68f9523bd5e0819c0e760d313cf5358d24229ac",
+    "no_dup_cov+defer_teardown": "b7ecbce98029718cf6c2f08fab7c740c35f5b9b1c834d843f3f6040b2a08697f",
     "no_dup_cov+file_dispatch": "feea975c9442dbf6f5d782ab442a6c4e58473afc48c21dd8c69d24585e29d17e",
-    "early_exit+no_dup_cov": "f6407764d3f933770ee0a2d8a9061851d319eba5a411ca73c6d9e16c6b1e7022",
-    "early_exit+no_dup_cov+file_dispatch": "163979dd87eee0707576f4f7467fe5501ab07a907135d2a134ecce67f16c4bb5",
+    "no_dup_cov+file_dispatch+defer_teardown": "2f37c520a6379f8c31bdad715680aef532512ad2a21c7c10f62a81f199cfaec1",
+    "early_exit": "3e4fd4fa48efdab55836d5445af82cb9acd7fca0a9e46f6cf851504b1f1d054f",
+    "early_exit+file_dispatch": "f394fc746bed720a1c7a39af02644286730e64959d60033445f5134fd329ceca",
+    "early_exit+no_dup_cov": "7d5539b2ec517f796bf7bc28bae24017fba66192899eb79d053276af1f163602",
+    "early_exit+no_dup_cov+file_dispatch": "ddef7836145dfac95e47db7af2594db53ac1aaeed8e5a934a3cda23d4dd9daf1",
 }
 LOADSCOPE_SHA256 = {
     "stock": "1eb3b1031d74b120e0537593a7cfcedc9ca8142d41eda0eb22c3df6dc8dc0951",
@@ -110,6 +138,15 @@ FILE_DISPATCH_HELPER_SHA256 = "cc63a02dce594759af157457c83240c4257b273fd5db30a51
 PARSER_SHA256 = {
     "stock": "3bd617cc1623419e98c702e1382f112c12e3f6161e7cfd25b2cc7af9ec046e48",
     "fast_parser": "96351bfcfa472bb3582b11beb1f2f1c5c1a3df072ddc0b569527f81a7049f393",
+}
+COV_PYTHON_SHA256 = {
+    "stock": "9c173dd1c12c02ddd7547e55d785f2d19d41ab66c66c754039df3fa7ae8645c5",
+    "parallel_parse": "18782213f1c21952dfadd5067c66ea4a49c11e2c083f5929054fbf8c49d61906",
+}
+COV_PARALLEL_PARSE_HELPER_SHA256 = "e555bcd2caeb4d18760d4db024d91a79bb2c60184b24ec596e42c848db85e1cf"
+SENTRY_UTILS_SHA256 = {
+    "stock": "e616a1e7338111d3064a06840286cc1d0ef8460ec5257b9983b8c18d78374f14",
+    "fast_git": "bc6a7c3bdceace6233c7f4bacd30fd778207c731910d87117375f403c7912c21",
 }
 PYTEST_MAIN_SHA256 = {
     "stock": "8ee2725057ff1811e2ae9ebdf1befb7518195f8f333f9f8ca024d76a4b80780e",
@@ -358,17 +395,26 @@ def check_finalpath_loaded(overlay):
     check_source(location, FINALPATH_SHA256)
 
 
-def xdist_manager_variant(parallel, early_exit, file_dispatch="off"):
+def xdist_manager_variant(parallel, early_exit, file_dispatch="off", parallel_parse="off"):
     parts = ((["parallel"] if parallel == "on" else [])
              + (["early_exit"] if early_exit == "on" else [])
-             + (["file_dispatch"] if file_dispatch == "on" else []))
+             + (["file_dispatch"] if file_dispatch == "on" else [])
+             + (["parallel_parse"] if parallel_parse == "on" else []))
     return "+".join(parts) or "stock"
 
 
-def xdist_session_variant(early_exit, no_dup_cov, file_dispatch="off"):
+def xdist_session_variant(early_exit, no_dup_cov, file_dispatch="off", parallel_parse="off"):
     parts = ((["early_exit"] if early_exit == "on" else [])
              + (["no_dup_cov"] if no_dup_cov == "on" else [])
-             + (["file_dispatch"] if file_dispatch == "on" else []))
+             + (["file_dispatch"] if file_dispatch == "on" else [])
+             + (["defer_teardown"] if (early_exit == "off" and parallel_parse == "on") else []))
+    return "+".join(parts) or "stock"
+
+
+def cov_plugin_variant(early_exit, no_dup_cov, parallel_parse="off"):
+    parts = ((["early_exit"] if early_exit == "on" else [])
+             + (["no_dup_cov"] if no_dup_cov == "on" else [])
+             + (["parallel_parse"] if parallel_parse == "on" else []))
     return "+".join(parts) or "stock"
 
 
@@ -553,9 +599,11 @@ def verify_socketserver_overlay(overlay):
     return check_source(target, expected_lf)
 
 
-def xdist_remote_variant(fast_exit, file_dispatch="off"):
+def xdist_remote_variant(fast_exit, file_dispatch="off", parallel_parse="off", pcore_worker="off"):
     parts = ((["fast_exit"] if fast_exit == "on" else [])
-             + (["file_dispatch"] if file_dispatch == "on" else []))
+             + (["file_dispatch"] if file_dispatch == "on" else [])
+             + (["parallel_parse"] if parallel_parse == "on" else [])
+             + (["pcore_worker"] if pcore_worker == "on" else []))
     return "+".join(parts) or "stock"
 
 
@@ -568,7 +616,8 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
             win_timeout_watchdog="off", win_venv_symlink="off", anyio_thread_cache="off", collect_stat_cache="off",
             xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off",
             argon2_neon="off", argon2_cache=None, argon2_index_url=None,
-            socketserver_wakeup="off", xdist_fast_discover="off", cov_fast_parser="off"):
+            socketserver_wakeup="off", xdist_fast_discover="off", cov_fast_parser="off",
+            cov_parallel_parse="off", win_pcore_serial="off", sentry_fast_git="off"):
     if overlay.name not in VARIANTS:
         raise ValueError(f"Unknown coverage lab variant: {overlay.name}")
     if (cov_winabs not in ("off", "on") or realpath_variant not in ("off", "stock", "exact")
@@ -583,10 +632,13 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
                                                             win_fast_platform, win_lazy_mimetypes,
                                                             win_timeout_watchdog, win_venv_symlink, anyio_thread_cache, collect_stat_cache,
                                                             xdist_fast_loadgroup, win_direct_git, xdist_file_dispatch,
-                                                            socketserver_wakeup, xdist_fast_discover, cov_fast_parser))):
+                                                            socketserver_wakeup, xdist_fast_discover, cov_fast_parser,
+                                                            cov_parallel_parse, win_pcore_serial, sentry_fast_git))):
         raise ValueError("Invalid Windows path optimization selection")
     if (cov_winabs != "off" or realpath_variant != "off" or proactor_wakeup != "off" or win_nt_finalpath != "off") and sys.platform != "win32":
         raise ValueError("Path optimizations require Windows")
+    if win_pcore_serial == "on" and sys.platform != "win32":
+        raise ValueError("win_pcore_serial requires native Windows")
     if protobuf_upb == "on":
         load_helper("hobl_protobuf_upb").check_runtime()
     if argon2_neon != "off":
@@ -617,6 +669,7 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
     check_source(coverage / "collector.py", COLLECTOR_SHA256["stock"])
     check_source(coverage / "data.py", DATA_SHA256["off"])
     check_source(coverage / "parser.py", PARSER_SHA256["stock"])
+    check_source(coverage / "python.py", COV_PYTHON_SHA256["stock"])
     git = shutil.which("git")
     if not git:
         raise FileNotFoundError("Git is required for the FastAPI coverage experiment")
@@ -674,7 +727,7 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
         apply_delta(git, overlay, overlay / "pytest_timeout.py", "pytest-timeout-watchdog.patch", 1)
     for relative, digest in thread_sources(thread_settings).items():
         check_source(overlay / relative, digest)
-    if "on" in (xdist_parallel_start, xdist_early_exit, xdist_no_dup_cov, xdist_fast_worker_exit, xdist_fast_loadgroup, xdist_file_dispatch):
+    if "on" in (xdist_parallel_start, xdist_early_exit, xdist_no_dup_cov, xdist_fast_worker_exit, xdist_fast_loadgroup, xdist_file_dispatch, cov_parallel_parse, win_pcore_serial):
         xdist = venv_package("pytest-xdist", "xdist", "3.8.0")
         check_source(xdist / "workermanage.py", WORKERMANAGE_SHA256["stock"])
         check_source(xdist / "dsession.py", DSESSION_SHA256["stock"])
@@ -703,9 +756,22 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
             check_source(helper_src, FILE_DISPATCH_HELPER_SHA256)
             shutil.copyfile(helper_src, overlay / "xdist" / "_hobl_file_dispatch.py")
             check_source(overlay / "xdist" / "_hobl_file_dispatch.py", FILE_DISPATCH_HELPER_SHA256)
-        check_source(remote, REMOTE_SHA256[xdist_remote_variant(xdist_fast_worker_exit, xdist_file_dispatch)])
-        check_source(manager, WORKERMANAGE_SHA256[xdist_manager_variant(xdist_parallel_start, xdist_early_exit, xdist_file_dispatch)])
-        check_source(dsession, DSESSION_SHA256[xdist_session_variant(xdist_early_exit, xdist_no_dup_cov, xdist_file_dispatch)])
+        if cov_parallel_parse == "on":
+            apply_delta(git, overlay, manager, "xdist-workermanage-parallel-parse.patch", 1)
+            if xdist_early_exit == "off":
+                apply_delta(git, overlay, dsession, "xdist-dsession-defer-teardown.patch", 1)
+            apply_delta(git, overlay, remote, "xdist-remote-parallel-parse.patch", 1)
+            if xdist_fast_worker_exit == "off":
+                apply_delta(git, overlay, remote, "xdist-remote-parallel-parse-tail.patch", 1)
+            pp_src = Path(__file__).with_name("hobl_cov_parallel_parse.py")
+            check_source(pp_src, COV_PARALLEL_PARSE_HELPER_SHA256)
+            shutil.copyfile(pp_src, overlay / "_hobl_cov_parallel_parse.py")
+            check_source(overlay / "_hobl_cov_parallel_parse.py", COV_PARALLEL_PARSE_HELPER_SHA256)
+        if win_pcore_serial == "on":
+            apply_delta(git, overlay, remote, "xdist-win-pcore-worker.patch", 1)
+        check_source(remote, REMOTE_SHA256[xdist_remote_variant(xdist_fast_worker_exit, xdist_file_dispatch, cov_parallel_parse, win_pcore_serial)])
+        check_source(manager, WORKERMANAGE_SHA256[xdist_manager_variant(xdist_parallel_start, xdist_early_exit, xdist_file_dispatch, cov_parallel_parse)])
+        check_source(dsession, DSESSION_SHA256[xdist_session_variant(xdist_early_exit, xdist_no_dup_cov, xdist_file_dispatch, cov_parallel_parse)])
         check_source(loadscope, LOADSCOPE_SHA256["fast_loadgroup" if xdist_fast_loadgroup == "on" else "stock"])
     engine = overlay / "pytest_cov" / "engine.py"
     sqldata = overlay / "coverage" / "sqldata.py"
@@ -726,7 +792,9 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
         apply_delta(git, overlay, plugin, "pytest-cov-no-dup-worker.patch", 1)
     if xdist_early_exit == "on":
         apply_delta(git, overlay, plugin, "pytest-cov-early-exit.patch", 1)
-    check_source(plugin, PLUGIN_SHA256[xdist_session_variant(xdist_early_exit, xdist_no_dup_cov)])
+    if cov_parallel_parse == "on":
+        apply_delta(git, overlay, plugin, "pytest-cov-parallel-parse.patch", 1)
+    check_source(plugin, PLUGIN_SHA256[cov_plugin_variant(xdist_early_exit, xdist_no_dup_cov, cov_parallel_parse)])
     if report == "reuse":
         apply_delta(git, overlay, engine, "report-reuse.patch", 2)
     if cov_bulk_combine == "on":
@@ -749,6 +817,19 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
         cov_parser.write_bytes(cov_parser.read_bytes().replace(b"\r\n", b"\n"))
         apply_delta(git, overlay, cov_parser, "coverage-parser-fast.patch", 1)
     check_source(cov_parser, PARSER_SHA256["fast_parser" if cov_fast_parser == "on" else "stock"])
+    cov_python = overlay / "coverage" / "python.py"
+    if cov_parallel_parse == "on":
+        cov_python.write_bytes(cov_python.read_bytes().replace(b"\r\n", b"\n"))
+        apply_delta(git, overlay, cov_python, "coverage-parallel-parse.patch", 1)
+    check_source(cov_python, COV_PYTHON_SHA256["parallel_parse" if cov_parallel_parse == "on" else "stock"])
+    if sentry_fast_git == "on":
+        sentry_pkg = venv_package("sentry-sdk", "sentry_sdk", "2.70.0")
+        check_source(sentry_pkg / "utils.py", SENTRY_UTILS_SHA256["stock"])
+        shutil.copytree(sentry_pkg, overlay / "sentry_sdk", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        sentry_utils = overlay / "sentry_sdk" / "utils.py"
+        sentry_utils.write_bytes(sentry_utils.read_bytes().replace(b"\r\n", b"\n"))
+        apply_delta(git, overlay, sentry_utils, "sentry-fast-git.patch", 1)
+        check_source(sentry_utils, SENTRY_UTILS_SHA256["fast_git"])
     check_source(engine, ENGINE_SHA256[report + ("+bulk" if cov_bulk_combine == "on" else "")])
     check_source(overlay / "coverage" / "data.py", DATA_SHA256[cov_bulk_combine])
     data_variant = reader + ("+keepopen" if cov_sqlite_keepopen == "on" else "") + ("+buffered" if cov_buffered_lines == "on" else "")
@@ -784,17 +865,23 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
          "argon2_neon": argon2_neon,
          "socketserver_wakeup": socketserver_wakeup,
          "xdist_fast_discover": xdist_fast_discover,
-         "cov_fast_parser": cov_fast_parser}), encoding="utf-8")
+         "cov_fast_parser": cov_fast_parser,
+         "cov_parallel_parse": cov_parallel_parse,
+         "win_pcore_serial": win_pcore_serial,
+         "sentry_fast_git": sentry_fast_git}), encoding="utf-8")
     if "on" in (win_fast_platform, win_lazy_mimetypes,
                 win_timeout_watchdog, win_venv_symlink, anyio_thread_cache, collect_stat_cache,
                 xdist_fast_loadgroup, win_direct_git, xdist_file_dispatch):
         (overlay / "runtime_receipts").mkdir()
     shutil.copyfile(__file__, overlay / Path(__file__).name)
     (overlay / "source.txt").write_text(str(Path.cwd().resolve()), encoding="utf-8")
-    for package in ("coverage", "pytest_cov", "xdist", "_pytest", "pytest", "anyio"):
+    for package in ("coverage", "pytest_cov", "xdist", "_pytest", "pytest", "anyio", "sentry_sdk"):
         path = overlay / package
         if path.is_dir() and not compileall.compile_dir(path, quiet=1, force=True):
             raise RuntimeError(f"Cannot precompile the verified overlay package: {path}")
+    if (overlay / "_hobl_cov_parallel_parse.py").exists():
+        if not compileall.compile_file(overlay / "_hobl_cov_parallel_parse.py", quiet=1, force=True):
+            raise RuntimeError("Cannot precompile parallel coverage parse helper")
     if (overlay / "pytest_timeout.py").exists() and not compileall.compile_file(overlay / "pytest_timeout.py", quiet=1, force=True):
         raise RuntimeError("Cannot precompile timeout watchdog")
     if (overlay / "_hobl_win_stdlib_lab.py").exists():
@@ -811,7 +898,8 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
              win_fast_platform="off", win_lazy_mimetypes="off",
              win_timeout_watchdog="off", win_venv_symlink="off", anyio_thread_cache="off", collect_stat_cache="off",
              xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off", argon2_neon="off",
-             socketserver_wakeup="off", xdist_fast_discover="off", cov_fast_parser="off"):
+             socketserver_wakeup="off", xdist_fast_discover="off", cov_fast_parser="off",
+             cov_parallel_parse="off", win_pcore_serial="off", sentry_fast_git="off"):
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
     if settings != {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup,
                     "cov_numbits": cov_numbits, "cov_sqlite_keepopen": cov_sqlite_keepopen,
@@ -829,7 +917,10 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
                     "xdist_file_dispatch": xdist_file_dispatch, "argon2_neon": argon2_neon,
                     "socketserver_wakeup": socketserver_wakeup,
                     "xdist_fast_discover": xdist_fast_discover,
-                    "cov_fast_parser": cov_fast_parser}:
+                    "cov_fast_parser": cov_fast_parser,
+                    "cov_parallel_parse": cov_parallel_parse,
+                    "win_pcore_serial": win_pcore_serial,
+                    "sentry_fast_git": sentry_fast_git}:
         raise ValueError("Overlay path settings do not match requested variants")
     report, reader = VARIANTS[overlay.name]
     engine = overlay / "pytest_cov" / "engine.py"
@@ -847,7 +938,7 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
     sysmon = overlay / "coverage" / "sysmon.py"
     tracer_variant = "sysmon" if cov_sysmon == "on" else "stock"
     plugin = overlay / "pytest_cov" / "plugin.py"
-    plugin_variant = xdist_session_variant(xdist_early_exit, xdist_no_dup_cov)
+    plugin_variant = cov_plugin_variant(xdist_early_exit, xdist_no_dup_cov, cov_parallel_parse)
     result = dict(variant=overlay.name, pytest_cov="7.1.0", report_variant=report,
                 cov_sysmon=cov_sysmon, tracer_class="SysMonitor" if cov_sysmon == "on" else "CTracer",
                 core_sha256=check_source(core, CORE_SHA256[tracer_variant]), core_path=str(core),
@@ -931,16 +1022,42 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
         parser_sha256=check_source(cov_parser, PARSER_SHA256[parser_variant]),
         parser_path=str(cov_parser),
     )
+    cov_python = overlay / "coverage" / "python.py"
+    cov_python_variant = "parallel_parse" if cov_parallel_parse == "on" else "stock"
+    result.update(
+        cov_parallel_parse=cov_parallel_parse,
+        cov_python_variant=cov_python_variant,
+        cov_python_sha256=check_source(cov_python, COV_PYTHON_SHA256[cov_python_variant]),
+        cov_python_path=str(cov_python),
+    )
+    pp_helper = overlay / "_hobl_cov_parallel_parse.py"
+    if cov_parallel_parse == "on":
+        result.update(
+            cov_parallel_parse_helper_path=str(pp_helper),
+            cov_parallel_parse_helper_sha256=check_source(pp_helper, COV_PARALLEL_PARSE_HELPER_SHA256),
+        )
+    elif pp_helper.exists():
+        raise ValueError("Disabled cov_parallel_parse overlay must not contain _hobl_cov_parallel_parse.py")
+    result["win_pcore_serial"] = win_pcore_serial
+    result["sentry_fast_git"] = sentry_fast_git
+    if sentry_fast_git == "on":
+        sentry_utils = overlay / "sentry_sdk" / "utils.py"
+        result.update(
+            sentry_utils_path=str(sentry_utils),
+            sentry_utils_sha256=check_source(sentry_utils, SENTRY_UTILS_SHA256["fast_git"]),
+        )
+    elif (overlay / "sentry_sdk").exists():
+        raise ValueError("Disabled sentry_fast_git overlay must not contain sentry_sdk")
     if win_nt_finalpath == "on":
         helper = overlay / "_hobl_finalpath_lab.py"
         result.update(finalpath_path=str(helper), finalpath_sha256=check_source(helper, FINALPATH_SHA256))
-    if "on" in (xdist_parallel_start, xdist_early_exit, xdist_no_dup_cov, xdist_fast_worker_exit, xdist_fast_loadgroup, xdist_file_dispatch):
+    if "on" in (xdist_parallel_start, xdist_early_exit, xdist_no_dup_cov, xdist_fast_worker_exit, xdist_fast_loadgroup, xdist_file_dispatch, cov_parallel_parse, win_pcore_serial):
         manager = overlay / "xdist" / "workermanage.py"
-        kind = xdist_manager_variant(xdist_parallel_start, xdist_early_exit, xdist_file_dispatch)
+        kind = xdist_manager_variant(xdist_parallel_start, xdist_early_exit, xdist_file_dispatch, cov_parallel_parse)
         dsession = overlay / "xdist" / "dsession.py"
-        dsession_kind = xdist_session_variant(xdist_early_exit, xdist_no_dup_cov, xdist_file_dispatch)
+        dsession_kind = xdist_session_variant(xdist_early_exit, xdist_no_dup_cov, xdist_file_dispatch, cov_parallel_parse)
         remote = overlay / "xdist" / "remote.py"
-        remote_kind = xdist_remote_variant(xdist_fast_worker_exit, xdist_file_dispatch)
+        remote_kind = xdist_remote_variant(xdist_fast_worker_exit, xdist_file_dispatch, cov_parallel_parse, win_pcore_serial)
         loadscope = overlay / "xdist" / "scheduler" / "loadscope.py"
         loadscope_kind = "fast_loadgroup" if xdist_fast_loadgroup == "on" else "stock"
         result.update(xdist_workermanage_variant=kind, xdist_workermanage_path=str(manager),
@@ -987,6 +1104,9 @@ def timed_report(controller, data_class, receipt, path):
             data_class.lines = lines
         measured = dict(receipt, coverage_report_time_s=report_ns / 1e9,
                         coverage_bitmap_read_time_s=bitmap_ns / 1e9)
+        pp_stats = getattr(controller, "_hobl_parallel_parse_stats", None)
+        if pp_stats is not None:
+            measured["cov_parallel_parse_stats"] = pp_stats
         pending = path.with_suffix(".tmp")
         pending.write_text(json.dumps(measured), encoding="utf-8")
         pending.replace(path)
@@ -1098,20 +1218,77 @@ def _apply_and_probe_exec_priority(ensure_foreground=False):
         prio = int(kernel32.GetPriorityClass(hproc))
         console_hwnd = int(kernel32.GetConsoleWindow() or 0)
         fg_hwnd = int(user32.GetForegroundWindow() or 0)
+        cpu_set_count = None
+        try:
+            kernel32.GetProcessDefaultCpuSets.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+            kernel32.GetProcessDefaultCpuSets.restype = ctypes.c_int
+            req = ctypes.c_uint32(0)
+            kernel32.GetProcessDefaultCpuSets(hproc, None, 0, ctypes.byref(req))
+            cpu_set_count = int(req.value)
+        except Exception:
+            pass
         info.update(
             priority_class=prio,
             priority_class_hex=hex(prio),
             console_hwnd=console_hwnd,
             foreground_hwnd=fg_hwnd,
             is_foreground_console=bool(console_hwnd != 0 and console_hwnd == fg_hwnd),
+            default_cpu_set_count=cpu_set_count,
         )
     except Exception as error:
         info["error"] = str(error)
     return info
 
 
+def _apply_win_pcore_controller():
+    """Pin the pytest controller process to highest-EfficiencyClass P-cores on Windows."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        k32.SetProcessDefaultCpuSets.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32]
+        k32.SetProcessDefaultCpuSets.restype = ctypes.c_int
+        raw_ids = (os.environ.get("HOBL_WIN_PCORE_IDS") or "").strip()
+        ids = []
+        if raw_ids:
+            ids = [int(tok) for tok in raw_ids.split(",") if tok.strip().isdigit()]
+        if not ids:
+            k32.GetSystemCpuSetInformation.argtypes = [
+                ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p, ctypes.c_uint32,
+            ]
+            k32.GetSystemCpuSetInformation.restype = ctypes.c_int
+            needed = ctypes.c_uint32(0)
+            k32.GetSystemCpuSetInformation(None, 0, ctypes.byref(needed), None, 0)
+            if needed.value > 0:
+                buf = (ctypes.c_ubyte * needed.value)()
+                used = ctypes.c_uint32(0)
+                if k32.GetSystemCpuSetInformation(buf, needed.value, ctypes.byref(used), None, 0):
+                    raw = bytes(buf[:used.value])
+                    by_eff = {}
+                    off = 0
+                    while off + 8 <= len(raw):
+                        size = int.from_bytes(raw[off:off + 4], "little")
+                        rec_type = int.from_bytes(raw[off + 4:off + 8], "little")
+                        if size < 8 or off + size > len(raw):
+                            break
+                        if rec_type == 0 and size >= 24:
+                            cid = int.from_bytes(raw[off + 8:off + 12], "little")
+                            eff = raw[off + 18]
+                            by_eff.setdefault(eff, []).append(cid)
+                        off += size
+                    if by_eff:
+                        ids = sorted(by_eff[max(by_eff)], reverse=True)
+        if ids:
+            arr = (ctypes.c_uint32 * len(ids))(*ids)
+            k32.SetProcessDefaultCpuSets(k32.GetCurrentProcess(), arr, len(ids))
+    except Exception:
+        pass
+
+
 def pytest_configure(config):
-    """Apply controller priority/foreground console and fast-discover env before xdist starts workers."""
+    """Apply controller priority/foreground console, P-core sets, and env switches before xdist starts workers."""
     if os.environ.get("PYTEST_CURRENT_TEST") or hasattr(config, "workerinput"):
         return
     overlay = Path(__file__).resolve().parent
@@ -1122,8 +1299,12 @@ def pytest_configure(config):
             if config.rootpath.resolve() == Path(source_path.read_text(encoding="utf-8")):
                 settings = json.loads(settings_path.read_text(encoding="utf-8"))
                 os.environ["HOBL_XDIST_FAST_DISCOVER"] = settings.get("xdist_fast_discover", "off")
+                os.environ["HOBL_COV_PARALLEL_PARSE"] = settings.get("cov_parallel_parse", "off")
+                os.environ["HOBL_WIN_PCORE_SERIAL"] = settings.get("win_pcore_serial", "off")
         except (OSError, ValueError):
             pass
+    if (os.environ.get("HOBL_WIN_PCORE_SERIAL") or "off").strip().lower() == "on":
+        _apply_win_pcore_controller()
     mode = (os.environ.get("HOBL_EXEC_PRIORITY") or "off").strip().lower()
     if mode in ("high", "foreground", "foreground_high"):
         _apply_and_probe_exec_priority(ensure_foreground=True)
@@ -1189,6 +1370,14 @@ def pytest_sessionstart(session):
             raise RuntimeError(f"pytest loaded {loaded_ss.__file__}, not the patched socketserver overlay")
     elif (overlay / "socketserver.py").exists():
         raise RuntimeError("Disabled socketserver_wakeup overlay must not contain socketserver.py")
+    if settings["sentry_fast_git"] == "on":
+        sentry_utils = overlay / "sentry_sdk" / "utils.py"
+        check_source(sentry_utils, SENTRY_UTILS_SHA256["fast_git"])
+        loaded_sentry = sys.modules.get("sentry_sdk.utils")
+        if loaded_sentry is not None and Path(loaded_sentry.__file__).resolve(strict=True) != sentry_utils:
+            raise RuntimeError(f"pytest loaded {loaded_sentry.__file__}, not the patched sentry_sdk.utils overlay")
+    elif (overlay / "sentry_sdk").exists():
+        raise RuntimeError("Disabled sentry_fast_git overlay must not contain sentry_sdk")
     for name, (relative, _, hashes) in PYTEST_PATCHES.items():
         expected = overlay / relative
         if expected.exists():
@@ -1214,7 +1403,7 @@ def pytest_sessionstart(session):
         ("coverage.core", overlay / "coverage" / "core.py", CORE_SHA256, "sysmon" if settings["cov_sysmon"] == "on" else "stock"),
         ("coverage.sysmon", overlay / "coverage" / "sysmon.py", SYSMON_SHA256, "sysmon" if settings["cov_sysmon"] == "on" else "stock"),
         ("pytest_cov.plugin", overlay / "pytest_cov" / "plugin.py", PLUGIN_SHA256,
-         xdist_session_variant(settings["xdist_early_exit"], settings["xdist_no_dup_cov"])),
+         cov_plugin_variant(settings["xdist_early_exit"], settings["xdist_no_dup_cov"], settings["cov_parallel_parse"])),
     ):
         module_path = Path(import_module(module_name).__file__).resolve(strict=True)
         if module_path != location:
@@ -1258,20 +1447,24 @@ def pytest_sessionstart(session):
         if experiment is None:
             raise RuntimeError("The requested realpath overlay did not activate")
         experiment.record_pytest(session.config)
-    if settings["xdist_fast_worker_exit"] == "on" or settings["xdist_file_dispatch"] == "on":
+    if "on" in (settings["xdist_fast_worker_exit"], settings["xdist_file_dispatch"], settings["cov_parallel_parse"], settings["win_pcore_serial"]):
         remote = Path(import_module("xdist.remote").__file__).resolve(strict=True)
         if remote != overlay / "xdist" / "remote.py":
             raise RuntimeError(f"pytest loaded {remote}, not the requested xdist remote overlay")
-        check_source(remote, REMOTE_SHA256[xdist_remote_variant(settings["xdist_fast_worker_exit"], settings["xdist_file_dispatch"])])
+        check_source(remote, REMOTE_SHA256[xdist_remote_variant(
+            settings["xdist_fast_worker_exit"], settings["xdist_file_dispatch"],
+            settings["cov_parallel_parse"], settings["win_pcore_serial"],
+        )])
     if hasattr(session.config, "workerinput"):
         check_source(files, FILES_SHA256["winabs" if settings["cov_winabs"] == "on" else "stock"])
         return
     if "on" in (settings["xdist_parallel_start"], settings["xdist_early_exit"], settings["xdist_no_dup_cov"],
-                settings["xdist_fast_worker_exit"], settings["xdist_fast_loadgroup"], settings["xdist_file_dispatch"]):
+                settings["xdist_fast_worker_exit"], settings["xdist_fast_loadgroup"], settings["xdist_file_dispatch"],
+                settings["cov_parallel_parse"], settings["win_pcore_serial"]):
         for module_name, hashes, kind in (
-            ("workermanage", WORKERMANAGE_SHA256, xdist_manager_variant(settings["xdist_parallel_start"], settings["xdist_early_exit"], settings["xdist_file_dispatch"])),
-            ("dsession", DSESSION_SHA256, xdist_session_variant(settings["xdist_early_exit"], settings["xdist_no_dup_cov"], settings["xdist_file_dispatch"])),
-            ("remote", REMOTE_SHA256, xdist_remote_variant(settings["xdist_fast_worker_exit"], settings["xdist_file_dispatch"])),
+            ("workermanage", WORKERMANAGE_SHA256, xdist_manager_variant(settings["xdist_parallel_start"], settings["xdist_early_exit"], settings["xdist_file_dispatch"], settings["cov_parallel_parse"])),
+            ("dsession", DSESSION_SHA256, xdist_session_variant(settings["xdist_early_exit"], settings["xdist_no_dup_cov"], settings["xdist_file_dispatch"], settings["cov_parallel_parse"])),
+            ("remote", REMOTE_SHA256, xdist_remote_variant(settings["xdist_fast_worker_exit"], settings["xdist_file_dispatch"], settings["cov_parallel_parse"], settings["win_pcore_serial"])),
             ("scheduler.loadscope", LOADSCOPE_SHA256, "fast_loadgroup" if settings["xdist_fast_loadgroup"] == "on" else "stock"),
         ):
             module_path = Path(import_module("xdist." + module_name).__file__).resolve(strict=True)
@@ -1296,10 +1489,15 @@ def pytest_sessionstart(session):
     if parser_path != overlay / "coverage" / "parser.py":
         raise RuntimeError(f"pytest loaded {parser_path}, not the requested parser overlay in {overlay}")
     check_source(parser_path, PARSER_SHA256["fast_parser" if settings["cov_fast_parser"] == "on" else "stock"])
+    cov_python_path = Path(import_module("coverage.python").__file__).resolve(strict=True)
+    if cov_python_path != overlay / "coverage" / "python.py":
+        raise RuntimeError(f"pytest loaded {cov_python_path}, not the requested coverage.python overlay in {overlay}")
+    check_source(cov_python_path, COV_PYTHON_SHA256["parallel_parse" if settings["cov_parallel_parse"] == "on" else "stock"])
     receipt = identity(overlay, **settings)
     receipt["exec_priority"] = exec_info["exec_priority"]
     receipt["priority_class"] = exec_info["priority_class"]
     receipt["is_foreground_console"] = exec_info["is_foreground_console"]
+    receipt["controller_default_cpu_set_count"] = exec_info.get("default_cpu_set_count")
     receipt["exec_priority_controller"] = exec_info
     if settings["realpath_variant"] != "off":
         import marshal
@@ -1321,7 +1519,9 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
              win_timeout_watchdog="off", win_venv_symlink="off", anyio_thread_cache="off", collect_stat_cache="off",
              xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off", argon2_neon="off",
              python_dll_build="off", python_dll_build_sha256="", python_dll_build_toolset="",
-             socketserver_wakeup="off", xdist_fast_discover="off", cov_fast_parser="off"):
+             socketserver_wakeup="off", xdist_fast_discover="off", cov_fast_parser="off",
+             cov_parallel_parse="off", win_pcore_serial="off", sentry_fast_git="off",
+             win_direct_stdio="off"):
     expected = identity(overlay, cov_winabs, realpath_variant, proactor_wakeup, cov_numbits, cov_sqlite_keepopen,
                         xdist_parallel_start, xdist_early_exit, cov_buffered_lines, xdist_no_dup_cov, win_nt_finalpath, protobuf_upb,
                         cov_sysmon, xdist_fast_worker_exit,
@@ -1332,7 +1532,8 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
                         xdist_fast_loadgroup=xdist_fast_loadgroup, win_direct_git=win_direct_git,
                         xdist_file_dispatch=xdist_file_dispatch, argon2_neon=argon2_neon,
                         socketserver_wakeup=socketserver_wakeup, xdist_fast_discover=xdist_fast_discover,
-                        cov_fast_parser=cov_fast_parser)
+                        cov_fast_parser=cov_fast_parser, cov_parallel_parse=cov_parallel_parse,
+                        win_pcore_serial=win_pcore_serial, sentry_fast_git=sentry_fast_git)
     path = overlay / "loaded.json"
     if not path.is_file():
         raise ValueError("The pytest controller did not attest the requested coverage variant; see the test log")
@@ -1340,6 +1541,7 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
     if any(receipt.get(key) != value for key, value in expected.items()):
         raise ValueError("Controller coverage identity does not match the requested overlay")
     receipt.setdefault("exec_priority", (os.environ.get("HOBL_EXEC_PRIORITY") or "off").strip().lower())
+    receipt["win_direct_stdio"] = win_direct_stdio
     exec_dir = overlay / "exec_priority_receipts"
     if exec_dir.is_dir():
         try:
@@ -1353,6 +1555,9 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
                 }
                 receipt["worker_is_foreground_console"] = {
                     role: info.get("is_foreground_console") for role, info in worker_exec.items()
+                }
+                receipt["worker_default_cpu_set_counts"] = {
+                    role: info.get("default_cpu_set_count") for role, info in worker_exec.items()
                 }
         except (OSError, ValueError):
             pass
@@ -1455,6 +1660,7 @@ if __name__ == "__main__":
     result.add_argument("--python-dll-build", choices=("off", "clang_pgo", "clang_hybrid_pgo"), default="off")
     result.add_argument("--python-dll-build-sha256", default="")
     result.add_argument("--python-dll-build-toolset", default="")
+    result.add_argument("--win-direct-stdio", choices=("off", "on"), default="off")
     for command in (prep, result):
         command.add_argument("--cov-winabs", choices=("off", "on"), default="off")
         command.add_argument("--realpath-variant", choices=("off", "stock", "exact"), default="off")
@@ -1486,6 +1692,9 @@ if __name__ == "__main__":
         command.add_argument("--socketserver-wakeup", choices=("off", "on"), default="off")
         command.add_argument("--xdist-fast-discover", choices=("off", "on"), default="off")
         command.add_argument("--cov-fast-parser", choices=("off", "on"), default="off")
+        command.add_argument("--cov-parallel-parse", choices=("off", "on"), default="off")
+        command.add_argument("--win-pcore-serial", choices=("off", "on"), default="off")
+        command.add_argument("--sentry-fast-git", choices=("off", "on"), default="off")
     args = parser.parse_args()
     try:
         if args.action == "prepare":
@@ -1498,7 +1707,8 @@ if __name__ == "__main__":
                     args.win_timeout_watchdog, args.win_venv_symlink, args.anyio_thread_cache, args.collect_stat_cache,
                     args.xdist_fast_loadgroup, args.win_direct_git, args.xdist_file_dispatch,
                     args.argon2_neon, args.argon2_cache, args.argon2_index_url,
-                    args.socketserver_wakeup, args.xdist_fast_discover, args.cov_fast_parser)
+                    args.socketserver_wakeup, args.xdist_fast_discover, args.cov_fast_parser,
+                    args.cov_parallel_parse, args.win_pcore_serial, args.sentry_fast_git)
         else:
             finalize(args.overlay.resolve(), args.metrics, args.trials, args.receipt,
                      args.workers, args.loop, args.exit_code, args.cov_winabs, args.realpath_variant, args.proactor_wakeup,
@@ -1510,6 +1720,8 @@ if __name__ == "__main__":
                      args.win_timeout_watchdog, args.win_venv_symlink, args.anyio_thread_cache, args.collect_stat_cache,
                      args.xdist_fast_loadgroup, args.win_direct_git, args.xdist_file_dispatch, args.argon2_neon,
                      args.python_dll_build, args.python_dll_build_sha256, args.python_dll_build_toolset,
-                     args.socketserver_wakeup, args.xdist_fast_discover, args.cov_fast_parser)
+                     args.socketserver_wakeup, args.xdist_fast_discover, args.cov_fast_parser,
+                     args.cov_parallel_parse, args.win_pcore_serial, args.sentry_fast_git,
+                     args.win_direct_stdio)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f" ERROR - Coverage variant: {error}")

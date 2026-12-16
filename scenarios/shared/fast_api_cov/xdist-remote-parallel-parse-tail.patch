@@ -1,0 +1,12 @@
+Experimental delta against pytest-xdist 3.8.0 (https://github.com/pytest-dev/pytest-xdist).
+The MIT License (Copyright (c) 2010 Holger Krekel and others).
+
+--- a/xdist/remote.py
++++ b/xdist/remote.py
+@@ -434,3 +434,6 @@
+     config.workeroutput = {}  # type: ignore[attr-defined]
+     interactor = WorkerInteractor(config, channel)  # type: ignore[name-defined]
+     config.hook.pytest_cmdline_main(config=config)
++    if os.environ.get("HOBL_COV_PARALLEL_PARSE", "off").lower() == "on":
++        from _hobl_cov_parallel_parse import worker_parse_loop
++        worker_parse_loop(interactor)

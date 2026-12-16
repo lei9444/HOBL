@@ -1,0 +1,109 @@
+Experimental delta against coverage.py 7.17.2 (https://github.com/coveragepy/coveragepy).
+Upstream source: Copyright 2001 Gareth Rees; Copyright 2004-2026 Ned Batchelder.
+Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+Upstream notices: https://github.com/coveragepy/coveragepy/blob/7.17.2/NOTICE.txt
+
+--- a/coverage/python.py
++++ b/coverage/python.py
+@@ -21,6 +21,77 @@ from coverage.plugin import CodeRegion, FileReporter
+ from coverage.regions import code_regions
+ from coverage.types import TArc, TLineNo, TMorf, TSourceTokenLines
+ 
++_HOBL_PREPARSED: dict[
++    tuple[str, str | None],
++    tuple[int, int, tuple[TLineNo, ...], tuple[TLineNo, ...], dict[TLineNo, TLineNo]],
++] = {}
++
++
++class _PreParsedParser:
++    """Lightweight PythonParser view backed by worker-parsed line/exclusion data."""
++
++    __slots__ = ("filename", "exclude", "statements", "excluded", "multiline_map", "_first_line_cache", "_full")
++
++    def __init__(
++        self,
++        filename: str,
++        exclude: str | None,
++        statements: tuple[TLineNo, ...],
++        excluded: tuple[TLineNo, ...],
++        multiline_map: dict[TLineNo, TLineNo],
++    ) -> None:
++        self.filename = filename
++        self.exclude = exclude
++        self.statements = set(statements)
++        self.excluded = set(excluded)
++        self.multiline_map = multiline_map
++        self._first_line_cache: dict[TLineNo, TLineNo] = {}
++        self._full: PythonParser | None = None
++
++    def _materialize(self) -> PythonParser:
++        if self._full is None:
++            parser = PythonParser(filename=self.filename, exclude=self.exclude)
++            parser.parse_source()
++            self._full = parser
++        return self._full
++
++    def first_line(self, lineno: TLineNo) -> TLineNo:
++        first = self._first_line_cache.get(lineno)
++        if first is None:
++            if lineno < 0:
++                first = -self.multiline_map.get(-lineno, -lineno)
++            else:
++                first = self.multiline_map.get(lineno, lineno)
++            self._first_line_cache[lineno] = first
++        return first
++
++    def first_lines(self, linenos: Iterable[TLineNo]) -> set[TLineNo]:
++        return {self.first_line(lineno) for lineno in linenos}
++
++    def translate_lines(self, lines: Iterable[TLineNo]) -> set[TLineNo]:
++        return self.first_lines(lines)
++
++    def translate_arcs(self, arcs: Iterable[TArc]) -> set[TArc]:
++        return self._materialize().translate_arcs(arcs)
++
++    def arcs(self) -> set[TArc]:
++        return self._materialize().arcs()
++
++    def exit_counts(self) -> dict[TLineNo, int]:
++        return self._materialize().exit_counts()
++
++    def lines_matching(self, regex: str) -> set[TLineNo]:
++        return self._materialize().lines_matching(regex)
++
++    def missing_arc_description(self, start: TLineNo, end: TLineNo) -> str:
++        return self._materialize().missing_arc_description(start, end)
++
++    def arc_description(self, start: TLineNo, end: TLineNo) -> str:
++        return self._materialize().arc_description(start, end)
++
++    def __getattr__(self, name: str) -> Any:
++        return getattr(self._materialize(), name)
++
+ if TYPE_CHECKING:
+     from coverage import Coverage
+ 
+@@ -184,9 +255,22 @@ class PythonFileReporter(FileReporter):
+         """Lazily create a :class:`PythonParser`."""
+         assert self.coverage is not None
+         if self._parser is None:
++            exclude = self.coverage._exclude_regex("exclude")
++            if _HOBL_PREPARSED:
++                entry = _HOBL_PREPARSED.get((self.filename, exclude))
++                if entry is not None:
++                    try:
++                        st = os.stat(self.filename)
++                    except OSError:
++                        st = None
++                    if st is not None and st.st_mtime_ns == entry[0] and st.st_size == entry[1]:
++                        self._parser = _PreParsedParser(
++                            self.filename, exclude, entry[2], entry[3], entry[4]
++                        )  # type: ignore[assignment]
++                        return self._parser
+             self._parser = PythonParser(
+                 filename=self.filename,
+-                exclude=self.coverage._exclude_regex("exclude"),
++                exclude=exclude,
+             )
+             self._parser.parse_source()
+         return self._parser

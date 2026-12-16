@@ -1,0 +1,20 @@
+Experimental delta against pytest-xdist 3.8.0 (https://github.com/pytest-dev/pytest-xdist).
+The MIT License (Copyright (c) 2010 Holger Krekel and others).
+
+--- a/xdist/remote.py
++++ b/xdist/remote.py
+@@ -417,4 +417,14 @@ if __name__ == "__channelexec__":
+     os.environ["PYTEST_XDIST_WORKER"] = workerinput["workerid"]
+     os.environ["PYTEST_XDIST_WORKER_COUNT"] = str(workerinput["workercount"])
++    if sys.platform == "win32" and os.environ.get("HOBL_WIN_PCORE_SERIAL", "off").lower() == "on":
++        try:
++            import ctypes as _hobl_ctypes
++            _hobl_k32 = _hobl_ctypes.WinDLL("kernel32", use_last_error=True)
++            _hobl_k32.GetCurrentProcess.restype = _hobl_ctypes.c_void_p
++            _hobl_k32.SetProcessDefaultCpuSets.argtypes = [_hobl_ctypes.c_void_p, _hobl_ctypes.c_void_p, _hobl_ctypes.c_uint32]
++            _hobl_k32.SetProcessDefaultCpuSets.restype = _hobl_ctypes.c_int
++            _hobl_k32.SetProcessDefaultCpuSets(_hobl_k32.GetCurrentProcess(), None, 0)
++        except Exception:
++            pass
+ 
+     config = _prepareconfig(args, None)

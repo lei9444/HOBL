@@ -27,7 +27,7 @@ THE SOFTWARE.
          self.failed = bool(session.testsfailed)
          if self.cov_controller is not None:
              self.cov_controller.finish()
-+            if not self._is_worker(session):
++            if not self._is_worker(session) and os.environ.get("HOBL_COV_PARALLEL_PARSE", "off").lower() != "on":
 +                dsession = session.config.pluginmanager.getplugin("dsession")
 +                nm = getattr(dsession, "nodemanager", None)
 +                signal = getattr(nm, "signal_teardown", None)

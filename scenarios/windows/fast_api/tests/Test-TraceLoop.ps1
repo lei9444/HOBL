@@ -354,6 +354,10 @@ if ($Case) {
     $SocketserverWakeup = if ($Case -eq 'Selected') { 'on' } else { 'off' }
     $XdistFastDiscover = if ($Case -eq 'Selected') { 'on' } else { 'off' }
     $CovFastParser = if ($Case -eq 'Selected') { 'on' } else { 'off' }
+    $CovParallelParse = if ($Case -eq 'Selected') { 'on' } else { 'off' }
+    $WinDirectStdio = 'off'
+    $WinPcoreSerial = 'off'
+    $SentryFastGit = if ($Case -eq 'Selected') { 'on' } else { 'off' }
     $WinDirectGit = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $ProtobufUpb = if ($Case -eq 'SelectedSerial') { 'off' } else { 'on' }
     $Argon2Neon = if ($Case -eq 'Selected') { 'pool' } else { 'off' }
@@ -809,9 +813,9 @@ $bindSysmon = [scriptblock]::Create($runnerParameters + "`n`$CovSysmon")
 Assert ((& $bindSysmon) -eq 'on' -and (& $bindSysmon -CovSysmon off) -eq 'off') 'Sysmon defaults/override changed.'
 $bindFastExit = [scriptblock]::Create($runnerParameters + "`n`$XdistFastWorkerExit")
 Assert ((& $bindFastExit) -eq 'on' -and (& $bindFastExit -XdistFastWorkerExit off) -eq 'off') 'Fast worker exit defaults/override changed.'
-foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf', 'WinFastPlatform', 'WinLazyMimetypes', 'WinTimeoutWatchdog', 'WinVenvSymlink', 'AnyioThreadCache', 'CollectStatCache', 'XdistFastLoadgroup', 'XdistFileDispatch', 'WinDirectGit', 'Argon2Neon', 'SocketserverWakeup') {
+foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf', 'WinFastPlatform', 'WinLazyMimetypes', 'WinTimeoutWatchdog', 'WinVenvSymlink', 'AnyioThreadCache', 'CollectStatCache', 'XdistFastLoadgroup', 'XdistFileDispatch', 'WinDirectGit', 'Argon2Neon', 'SocketserverWakeup', 'XdistFastDiscover', 'CovFastParser', 'CovParallelParse', 'WinDirectStdio', 'WinPcoreSerial', 'SentryFastGit') {
     $binding = [scriptblock]::Create($runnerParameters + "`n`$$name")
-    $default = if ($name -in 'Argon2Neon', 'SocketserverWakeup') { 'off' } else { 'on' }
+    $default = if ($name -in 'Argon2Neon', 'SocketserverWakeup', 'XdistFastDiscover', 'CovFastParser', 'CovParallelParse', 'WinDirectStdio', 'WinPcoreSerial', 'SentryFastGit') { 'off' } else { 'on' }
     $override = if ($default -eq 'off') { 'on' } else { 'off' }
     $arguments = @{}; $arguments[$name] = $override
     Assert ((& $binding) -eq $default -and (& $binding @arguments) -eq $override) "$name runner binding/default incorrect."
@@ -819,6 +823,39 @@ foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'P
     $arguments[$name] = 'invalid'
     try { & $binding @arguments | Out-Null } catch { $rejected = $true }
     Assert $rejected "$name accepted invalid input."
+}
+
+# Live unit test for HoblDirectExec (CreateFileW + CreateProcessW + CommandLineToArgvW quoting + GetSystemCpuSetInformation + SetProcessDefaultCpuSets).
+& {
+    foreach ($fnName in 'Initialize-HoblDirectExecNative', 'Invoke-HoblDirectExec') {
+        $fnAst = $runnerAst.EndBlock.Statements | Where-Object {
+            $_ -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $_.Name -eq $fnName
+        } | Select-Object -First 1
+        Assert ($null -ne $fnAst) "Missing $fnName in fast_api_run.ps1."
+        . ([scriptblock]::Create($fnAst.Extent.Text))
+    }
+    Initialize-HoblDirectExecNative
+    Assert ([HoblDirectExec]::QuoteArg('plain') -eq 'plain') 'QuoteArg mutated plain arg.'
+    Assert ([HoblDirectExec]::QuoteArg('a b') -eq '"a b"') 'QuoteArg failed space quoting.'
+    Assert ([HoblDirectExec]::QuoteArg('a"b') -eq '"a\"b"') 'QuoteArg failed quote escaping.'
+    Assert ([HoblDirectExec]::QuoteArg('C:\dir with space\') -eq '"C:\dir with space\\"') 'QuoteArg failed trailing backslash.'
+    $summary = ''
+    $pcores = [HoblDirectExec]::DiscoverPCoreCpuSets([ref]$summary)
+    Assert ($pcores.Length -gt 0 -and $summary.Contains('maxEff=')) "DiscoverPCoreCpuSets failed: $summary"
+    for ($k = 1; $k -lt $pcores.Length; $k++) {
+        Assert ($pcores[$k - 1] -gt $pcores[$k]) 'DiscoverPCoreCpuSets must be ordered highest-ID first.'
+    }
+    $tmpLog = Join-Path ([IO.Path]::GetTempPath()) ('hobl-direct-exec-' + [guid]::NewGuid() + '.log')
+    try {
+        $cmdExe = $env:COMSPEC
+        $res = Invoke-HoblDirectExec -FilePath $cmdExe -ArgumentList @('/d', '/c', 'echo out_line & echo err_line 1>&2 & exit /b 7') -LogPath $tmpLog -CpuSetIds $pcores
+        Assert ($res.ExitCode -eq 7 -and $res.CpuSetApplied -and $res.Seconds -ge 0) 'Invoke-HoblDirectExec exit code / CpuSetApplied check failed.'
+        $content = Get-Content -Raw -LiteralPath $tmpLog
+        Assert ($content.Contains('out_line') -and $content.Contains('err_line')) "Direct exec log missing stdout/stderr: $content"
+    } finally {
+        Remove-Item -LiteralPath $tmpLog -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host "PASS: HoblDirectExec CreateFileW+CreateProcessW direct stdio, quoting, and dynamic P-core CPU sets ($summary)."
 }
 $wslParameters = (Get-Command (Join-Path $resources 'fast_api_wsl_run.ps1')).ScriptBlock.Ast.ParamBlock.Extent.Text
 $wslOptions = @{ startTime = '2026-12-13T00:00:00+00:00'; PrepReceipt = 'fast_api13_wsl_pgo_py3_13_17.ready' }

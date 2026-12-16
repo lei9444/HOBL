@@ -1,0 +1,24 @@
+Experimental delta against pytest-xdist 3.8.0 (https://github.com/pytest-dev/pytest-xdist).
+The MIT License (Copyright (c) 2010 Holger Krekel and others).
+
+--- a/xdist/dsession.py
++++ b/xdist/dsession.py
+@@ -94,9 +94,14 @@
+-    @pytest.hookimpl
++    @pytest.hookimpl(hookwrapper=True, tryfirst=True)
+     def pytest_sessionfinish(self) -> None:
+         """Shutdown all nodes."""
+         nm = getattr(self, "nodemanager", None)  # if not fully initialized
+-        if nm is not None:
+-            nm.teardown_nodes()
+-        self._session = None
++        try:
++            yield
++        finally:
++            try:
++                if nm is not None:
++                    nm.teardown_nodes()
++            finally:
++                self._session = None
+ 
+     @pytest.hookimpl

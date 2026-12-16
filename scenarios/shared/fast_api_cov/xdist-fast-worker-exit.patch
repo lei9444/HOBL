@@ -23,11 +23,14 @@ SOFTWARE.
 
 --- a/xdist/remote.py
 +++ b/xdist/remote.py
-@@ -402,5 +402,33 @@
+@@ -402,5 +402,36 @@
      config.option.basetemp = basetemp
  
  
-+def _finish_worker(channel: execnet.Channel) -> None:
++def _finish_worker(channel: execnet.Channel, interactor: WorkerInteractor | None = None) -> None:
++    if interactor is not None and os.environ.get("HOBL_COV_PARALLEL_PARSE", "off").lower() == "on":
++        from _hobl_cov_parallel_parse import worker_parse_loop
++        worker_parse_loop(interactor)
 +    try:
 +        channel.waitclose()
 +    except Exception as error:
@@ -57,8 +60,8 @@ SOFTWARE.
 +
  if __name__ == "__channelexec__":
      channel: execnet.Channel = channel  # type: ignore[name-defined] # noqa: F821, PLW0127
-@@ -434,3 +462,4 @@
+@@ -434,3 +465,4 @@
      config.workeroutput = {}  # type: ignore[attr-defined]
      interactor = WorkerInteractor(config, channel)  # type: ignore[name-defined]
      config.hook.pytest_cmdline_main(config=config)
-+    _finish_worker(channel)
++    _finish_worker(channel, interactor)

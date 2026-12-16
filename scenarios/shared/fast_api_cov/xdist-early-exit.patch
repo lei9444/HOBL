@@ -65,7 +65,7 @@ THE SOFTWARE.
 -            nm.teardown_nodes()
 -        self._session = None
 +        try:
-+            if nm is not None:
++            if nm is not None and __import__("os").environ.get("HOBL_COV_PARALLEL_PARSE", "off").lower() != "on":
 +                nm.signal_teardown()
 +            yield
 +        finally:
