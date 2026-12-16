@@ -358,6 +358,7 @@ if ($Case) {
     $WinDirectStdio = 'off'
     $WinPcoreSerial = 'off'
     $SentryFastGit = if ($Case -eq 'Selected') { 'on' } else { 'off' }
+    $InlineSnapshotLazy = if ($Case -eq 'Selected') { 'on' } else { 'off' }
     $WinDirectGit = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $ProtobufUpb = if ($Case -eq 'SelectedSerial') { 'off' } else { 'on' }
     $Argon2Neon = if ($Case -eq 'Selected') { 'pool' } else { 'off' }
@@ -813,9 +814,9 @@ $bindSysmon = [scriptblock]::Create($runnerParameters + "`n`$CovSysmon")
 Assert ((& $bindSysmon) -eq 'on' -and (& $bindSysmon -CovSysmon off) -eq 'off') 'Sysmon defaults/override changed.'
 $bindFastExit = [scriptblock]::Create($runnerParameters + "`n`$XdistFastWorkerExit")
 Assert ((& $bindFastExit) -eq 'on' -and (& $bindFastExit -XdistFastWorkerExit off) -eq 'off') 'Fast worker exit defaults/override changed.'
-foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf', 'WinFastPlatform', 'WinLazyMimetypes', 'WinTimeoutWatchdog', 'WinVenvSymlink', 'AnyioThreadCache', 'CollectStatCache', 'XdistFastLoadgroup', 'XdistFileDispatch', 'WinDirectGit', 'Argon2Neon', 'SocketserverWakeup', 'XdistFastDiscover', 'CovFastParser', 'CovParallelParse', 'WinDirectStdio', 'WinPcoreSerial', 'SentryFastGit') {
+foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf', 'WinFastPlatform', 'WinLazyMimetypes', 'WinTimeoutWatchdog', 'WinVenvSymlink', 'AnyioThreadCache', 'CollectStatCache', 'XdistFastLoadgroup', 'XdistFileDispatch', 'WinDirectGit', 'Argon2Neon', 'SocketserverWakeup', 'XdistFastDiscover', 'CovFastParser', 'CovParallelParse', 'WinDirectStdio', 'WinPcoreSerial', 'SentryFastGit', 'InlineSnapshotLazy') {
     $binding = [scriptblock]::Create($runnerParameters + "`n`$$name")
-    $default = if ($name -in 'Argon2Neon', 'SocketserverWakeup', 'XdistFastDiscover', 'CovFastParser', 'CovParallelParse', 'WinDirectStdio', 'WinPcoreSerial', 'SentryFastGit') { 'off' } else { 'on' }
+    $default = if ($name -in 'Argon2Neon', 'SocketserverWakeup', 'XdistFastDiscover', 'CovFastParser', 'CovParallelParse', 'WinDirectStdio', 'WinPcoreSerial', 'SentryFastGit', 'InlineSnapshotLazy') { 'off' } else { 'on' }
     $override = if ($default -eq 'off') { 'on' } else { 'off' }
     $arguments = @{}; $arguments[$name] = $override
     Assert ((& $binding) -eq $default -and (& $binding @arguments) -eq $override) "$name runner binding/default incorrect."
@@ -958,7 +959,7 @@ Assert ((& $bindWslFileDispatch @wslOptions) -eq 'on' -and
     }
 }
 $bindDllBuild = [scriptblock]::Create($runnerParameters + "`n`$PythonDllBuild")
-Assert ((& $bindDllBuild) -eq 'off' -and (& $bindDllBuild -PythonDllBuild clang_pgo) -eq 'clang_pgo' -and (& $bindDllBuild -PythonDllBuild clang_hybrid_pgo) -eq 'clang_hybrid_pgo') 'PythonDllBuild defaults/override changed.'
+Assert ((& $bindDllBuild) -eq 'off' -and (& $bindDllBuild -PythonDllBuild clang_pgo) -eq 'clang_pgo' -and (& $bindDllBuild -PythonDllBuild clang_hybrid_pgo) -eq 'clang_hybrid_pgo' -and (& $bindDllBuild -PythonDllBuild clang_hybrid_pgo_ng) -eq 'clang_hybrid_pgo_ng') 'PythonDllBuild defaults/override changed.'
 $invalidDllBuild = $false
 try { & $bindDllBuild -PythonDllBuild invalid | Out-Null } catch { $invalidDllBuild = $true }
 Assert $invalidDllBuild 'Runner accepted an invalid PythonDllBuild selection.'

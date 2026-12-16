@@ -1,0 +1,493 @@
+Experimental delta against inline-snapshot 0.35.4 (https://github.com/15r10nk/inline-snapshot).
+The MIT License (Copyright (c) 2023 Frank Hoffmann).
+
+--- a/inline_snapshot/__init__.py
++++ b/inline_snapshot/__init__.py
+@@ -1,24 +1,27 @@
+-from inline_snapshot._external._diff import BinaryDiff
+-from inline_snapshot._external._diff import TextDiff
++from importlib import import_module
+ 
+-from ._code_repr import HasRepr
+-from ._code_repr import customize_repr
+-from ._exceptions import UsageError
+-from ._external._external import external
+-from ._external._external_file import external_file
+-from ._external._format._protocol import Format
+-from ._external._format._protocol import register_format
+-from ._external._format._protocol import register_format_alias
+-from ._external._outsource import outsource
+-from ._get_snapshot_value import get_snapshot_value
+-from ._inline_snapshot import snapshot
+-from ._is import Is
+-from ._snapshot_arg import snapshot_arg
+-from ._types import Category
+-from ._types import Snapshot
+-from ._types import SnapshotArg
+-from ._unmanaged import declare_unmanaged
+-from .version import __version__
++_LAZY_EXPORTS = {
++    "BinaryDiff": ("inline_snapshot._external._diff", "BinaryDiff"),
++    "TextDiff": ("inline_snapshot._external._diff", "TextDiff"),
++    "HasRepr": ("inline_snapshot._code_repr", "HasRepr"),
++    "customize_repr": ("inline_snapshot._code_repr", "customize_repr"),
++    "UsageError": ("inline_snapshot._exceptions", "UsageError"),
++    "external": ("inline_snapshot._external._external", "external"),
++    "external_file": ("inline_snapshot._external._external_file", "external_file"),
++    "Format": ("inline_snapshot._external._format._protocol", "Format"),
++    "register_format": ("inline_snapshot._external._format._protocol", "register_format"),
++    "register_format_alias": ("inline_snapshot._external._format._protocol", "register_format_alias"),
++    "outsource": ("inline_snapshot._external._outsource", "outsource"),
++    "get_snapshot_value": ("inline_snapshot._get_snapshot_value", "get_snapshot_value"),
++    "snapshot": ("inline_snapshot._inline_snapshot", "snapshot"),
++    "Is": ("inline_snapshot._is", "Is"),
++    "snapshot_arg": ("inline_snapshot._snapshot_arg", "snapshot_arg"),
++    "Category": ("inline_snapshot._types", "Category"),
++    "Snapshot": ("inline_snapshot._types", "Snapshot"),
++    "SnapshotArg": ("inline_snapshot._types", "SnapshotArg"),
++    "declare_unmanaged": ("inline_snapshot._unmanaged", "declare_unmanaged"),
++    "__version__": ("inline_snapshot.version", "__version__"),
++}
+ 
+ __all__ = [
+     "snapshot",
+@@ -42,3 +45,17 @@ __all__ = [
+     "snapshot_arg",
+     "__version__",
+ ]
++
++
++def __getattr__(name):
++    target = _LAZY_EXPORTS.get(name)
++    if target is None:
++        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
++    mod_name, attr_name = target
++    value = getattr(import_module(mod_name), attr_name)
++    globals()[name] = value
++    return value
++
++
++def __dir__():
++    return sorted(set(globals()) | set(__all__))
+--- a/inline_snapshot/pytest_plugin.py
++++ b/inline_snapshot/pytest_plugin.py
+@@ -3,16 +3,10 @@ import sys
+ from pathlib import Path
+ 
+ import pytest
+-from executing import is_pytest_compatible
+-from rich.console import Console
+-
+-from inline_snapshot._utils import is_relative_to
+ 
+ from . import _config
+ from ._exceptions import UsageError
+-from ._fix_assert import fix_assert
+ from ._flags import Flags
+-from ._get_snapshot_value import unwrap
+ from ._global_state import enter_snapshot_context
+ from ._global_state import leave_snapshot_context
+ from ._global_state import snapshot_env
+@@ -83,8 +77,16 @@ def xdist_running(config):
+     )
+ 
+ 
++def _is_relative_to(base: Path, relative: Path) -> bool:
++    try:
++        relative.relative_to(base)
++    except ValueError:
++        return False
++    return True
++
++
+ def find_pyproject(pytest_root, cwd):
+-    if is_relative_to(pytest_root, Path.cwd()):
++    if _is_relative_to(pytest_root, Path.cwd()):
+         directory = Path.cwd()
+     else:
+         directory = pytest_root
+@@ -154,7 +156,7 @@ class InlineSnapshotPlugin:
+ 
+     @pytest.hookimpl
+     def pytest_configure(self, config):
+-        enter_snapshot_context()
++        enter_snapshot_context(lazy_plugins=True)
+ 
+         self.test_selection = bool(
+             getattr(config.option, "file_or_dir", ())
+@@ -171,10 +173,14 @@ class InlineSnapshotPlugin:
+             ):
+                 self.session.register_customize_hooks_from_module(plugin)
+ 
+-        # setup default flags
+-        if is_pytest_compatible():
+-            state().config.default_flags_tui = ["create", "review"]
+-            state().config.default_flags = ["report"]
++        parallel_run = xdist_running(config)
++        # setup default flags (defer executing import when xdist disables snapshots)
++        if not parallel_run:
++            from executing import is_pytest_compatible
++
++            if is_pytest_compatible():
++                state().config.default_flags_tui = ["create", "review"]
++                state().config.default_flags = ["report"]
+ 
+         pyproject = find_pyproject(config.rootpath, Path.cwd())
+ 
+@@ -225,6 +231,10 @@ class InlineSnapshotPlugin:
+             capture._global_capturing.in_.suspend()
+ 
+         try:
++            if not self.session.configured or ("PYTEST_XDIST_WORKER" in os.environ and not state().active):
++                return
++            from rich.console import Console
++
+             self.session.show_report(
+                 Console(
+                     highlight=False,
+@@ -259,8 +269,12 @@ class InlineSnapshotPlugin:
+             while inspect.getmodule(frame).__name__.startswith(("pluggy.", "_pytest.")):
+                 frame = frame.f_back
+ 
++            from ._fix_assert import fix_assert
++
+             fix_assert(frame, left, right)
+ 
++        from ._get_snapshot_value import unwrap
++
+         results = []
+         left, left_unwrapped = unwrap(left, "old")
+         right, right_unwrapped = unwrap(right, "old")
+--- a/inline_snapshot/_snapshot_session.py
++++ b/inline_snapshot/_snapshot_session.py
+@@ -8,32 +8,16 @@ from typing import Dict
+ from typing import List
+ from typing import Sequence
+ 
+-from executing import is_pytest_compatible
+-from rich import box
+-from rich.console import Console
+-from rich.panel import Panel
+-from rich.prompt import Confirm
+-from rich.syntax import Syntax
+-
+-from inline_snapshot._external._external import External
+-from inline_snapshot._external._storage import default_storages
+-from inline_snapshot._external._tracked_files import read_external_source_files
+-from inline_snapshot._external._tracked_files import write_external_source_files
+-from inline_snapshot._utils import category_link
+-from inline_snapshot._utils import link
+-from inline_snapshot.fix_pytest_cache import fix_pytest_cache
++from typing import TYPE_CHECKING
++
++if TYPE_CHECKING:
++    from rich.console import Console
++    from ._change import ChangeBase
+ 
+ from . import _config
+-from ._change import ChangeBase
+-from ._change import ExternalRemove
+-from ._change import apply_all
+-from ._external._find_external import used_externals_in
+ from ._flags import Flags
++from ._global_state import ensure_default_plugins_loaded
+ from ._global_state import state
+-from ._problems import report_problems
+-from ._rewrite_code import ChangeRecorder
+-from .fix_pytest_diff import fix_pytest_diff
+-from .pydantic_fix import pydantic_fix
+ from .version import is_insider
+ 
+ if sys.version_info >= (3, 13):
+@@ -94,6 +78,10 @@ def call_once(f):
+ 
+ 
+ def apply_changes(flag, console):
++    from rich.prompt import Confirm
++    from inline_snapshot._utils import category_link
++    from inline_snapshot._utils import link
++
+     if flag in state().flags:
+         console().print(
+             f"These changes will be applied, because you used {category_link(flag)}",
+@@ -172,6 +160,11 @@ def short_report(snapshot_changes, console):
+ 
+ 
+ def filter_changes(changes, snapshot_changes, console):
++    from rich import box
++    from rich.panel import Panel
++    from rich.syntax import Syntax
++    from ._change import apply_all
++    from ._rewrite_code import ChangeRecorder
+ 
+     used_changes = []
+     for flag in Flags.all():
+@@ -311,15 +304,18 @@ class SnapshotSession:
+             if (tests_dir := Path.cwd() / "tests").exists() and tests_dir.is_dir():
+                 state().config.test_directories = [tests_dir.resolve()]
+ 
+-        console = Console()
+-
+         if is_ci_run():
+             default_flags = {"disable"}
+             state().disable_reason = "ci"
+-        elif console.is_terminal:
+-            default_flags = state().config.default_flags_tui
+-        else:
++        elif parallel_run or cli_flags is not None or "INLINE_SNAPSHOT_DEFAULT_FLAGS" in os.environ:
+             default_flags = state().config.default_flags
++        else:
++            from rich.console import Console
++
++            if Console().is_terminal:
++                default_flags = state().config.default_flags_tui
++            else:
++                default_flags = state().config.default_flags
+ 
+         # load flags from env var
+         env_var = "INLINE_SNAPSHOT_DEFAULT_FLAGS"
+@@ -373,27 +369,37 @@ class SnapshotSession:
+             storage_dir = project_root / ".inline-snapshot"
+             state().config.storage_dir = storage_dir
+ 
+-        state().all_storages = default_storages(storage_dir)
++        if state().active:
++            ensure_default_plugins_loaded()
++            from inline_snapshot._external._storage import default_storages
++
++            state().all_storages = default_storages(storage_dir)
+ 
+-        if flags - {"short-report", "disable"} and not is_pytest_compatible():
++            if flags - {"short-report", "disable"}:
++                from executing import is_pytest_compatible
+ 
+-            # hack to disable the assertion rewriting
+-            # I found no other way because the hook gets installed early
+-            sys.meta_path = [
+-                e for e in sys.meta_path if type(e).__name__ != "AssertionRewritingHook"
+-            ]
++                if not is_pytest_compatible():
++                    # hack to disable the assertion rewriting
++                    # I found no other way because the hook gets installed early
++                    sys.meta_path = [
++                        e for e in sys.meta_path if type(e).__name__ != "AssertionRewritingHook"
++                    ]
+ 
+-        self.fix_libraries()
++            self.fix_libraries()
+         self.configured = True
+ 
+     def fix_libraries(self):
++        from inline_snapshot.fix_pytest_cache import fix_pytest_cache
++        from .fix_pytest_diff import fix_pytest_diff
++        from .pydantic_fix import pydantic_fix
++
+         pydantic_fix()
+         fix_pytest_diff()
+         fix_pytest_cache()
+ 
+     def show_report(
+         self,
+-        con: Console,
++        con: "Console",
+         *,
+         trim_allowed: bool = True,
+         trim_disabled_reasons: Sequence[str] = (),
+@@ -435,8 +441,17 @@ class SnapshotSession:
+ 
+         # --inline-snapshot
+ 
++        from inline_snapshot._external._external import External
++        from inline_snapshot._external._tracked_files import read_external_source_files
++        from inline_snapshot._external._tracked_files import write_external_source_files
++        from ._change import ExternalRemove
++        from ._change import apply_all
++        from ._external._find_external import used_externals_in
++        from ._problems import report_problems
++        from ._rewrite_code import ChangeRecorder
++
+         # auto mode
+-        changes: Dict[str, List[ChangeBase]] = {f: [] for f in Flags.all()}
++        changes: Dict[str, List["ChangeBase"]] = {f: [] for f in Flags.all()}
+ 
+         snapshot_changes = {f: 0 for f in Flags.all()}
+ 
+--- a/inline_snapshot/_global_state.py
++++ b/inline_snapshot/_global_state.py
+@@ -15,7 +15,7 @@ from uuid import uuid4
+ import pluggy
+ 
+ from inline_snapshot._config import Config
+-from inline_snapshot.plugin._spec import inline_snapshot_plugin_name
++inline_snapshot_plugin_name = "inline_snapshot"
+ 
+ if TYPE_CHECKING:
+     from inline_snapshot._external._format._protocol import Format
+@@ -74,14 +74,10 @@ def state() -> State:
+     return _current
+ 
+ 
+-def enter_snapshot_context():
+-    global _current
+-    latest = _current
+-    _latest_global_states.append(_current)
+-    _current = State()
+-    _current.all_formats = dict(latest.all_formats)
+-    _current.config = deepcopy(latest.config)
+-
++def ensure_default_plugins_loaded():
++    if getattr(_current, "_default_plugins_loaded", False):
++        return
++    _current._default_plugins_loaded = True
+     from .plugin._spec import InlineSnapshotPluginSpec
+ 
+     _current.pm.add_hookspecs(InlineSnapshotPluginSpec)
+@@ -114,6 +110,18 @@ def enter_snapshot_context():
+     _current.pm.load_setuptools_entrypoints(inline_snapshot_plugin_name)
+ 
+ 
++def enter_snapshot_context(lazy_plugins: bool = False):
++    global _current
++    latest = _current
++    _latest_global_states.append(_current)
++    _current = State()
++    _current.all_formats = dict(latest.all_formats)
++    _current.config = deepcopy(latest.config)
++    _current._default_plugins_loaded = False
++    if not lazy_plugins:
++        ensure_default_plugins_loaded()
++
++
+ def leave_snapshot_context():
+     global _current
+     _current.tmp_dir.cleanup()
+--- a/inline_snapshot/_types.py
++++ b/inline_snapshot/_types.py
+@@ -1,15 +1,18 @@
+ """The following types are for type checking only."""
+ 
++from __future__ import annotations
++
+ from types import FrameType
++from typing import TYPE_CHECKING
+ from typing import Iterator
+ from typing import Literal
+ from typing import Optional
+ from typing import Protocol
+ from typing import TypeVar
+ 
+-from executing import Executing
+-
+-from inline_snapshot._change import ChangeBase
++if TYPE_CHECKING:
++    from executing import Executing
++    from inline_snapshot._change import ChangeBase
+ 
+ T = TypeVar("T", covariant=True)
+ 
+--- a/inline_snapshot/_external/__init__.py
++++ b/inline_snapshot/_external/__init__.py
+@@ -1,5 +1,19 @@
+-from ._external import external
+-from ._outsource import outsource
+-from ._storage._hash import HashStorage
++from importlib import import_module
++
++_LAZY_EXTERNAL = {
++    "external": ("inline_snapshot._external._external", "external"),
++    "outsource": ("inline_snapshot._external._outsource", "outsource"),
++    "HashStorage": ("inline_snapshot._external._storage._hash", "HashStorage"),
++}
+ 
+ __all__ = ("external", "outsource", "HashStorage")
++
++
++def __getattr__(name):
++    target = _LAZY_EXTERNAL.get(name)
++    if target is None:
++        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
++    mod_name, attr_name = target
++    value = getattr(import_module(mod_name), attr_name)
++    globals()[name] = value
++    return value
+--- a/inline_snapshot/_external/_diff.py
++++ b/inline_snapshot/_external/_diff.py
+@@ -2,10 +2,8 @@ from difflib import unified_diff
+ from itertools import islice
+ from pathlib import Path
+ 
+-from rich.syntax import Syntax
+-
+-
+ def diff(original_text, new_text):
++    from rich.syntax import Syntax
+ 
+     diff = "\n".join(
+         islice(
+@@ -46,6 +44,7 @@ class TextDiff:
+         return diff(original.read_text("utf-8"), new.read_text("utf-8"))
+ 
+     def rich_show(self, path: Path):
++        from rich.syntax import Syntax
+         return Syntax.from_path(str(path), theme="ansi_light", word_wrap=True)
+ 
+ 
+--- a/inline_snapshot/_format.py
++++ b/inline_snapshot/_format.py
+@@ -1,11 +1,15 @@
+ import subprocess as sp
+ import warnings
+ 
+-from rich.markup import escape
+-
+ from ._problems import raise_problem
+ 
+ 
++def _escape(text):
++    from rich.markup import escape
++
++    return escape(text)
++
++
+ def enforce_formatting():
+     from inline_snapshot._global_state import state
+ 
+@@ -67,7 +71,7 @@ def format_code(text, filename):
+             )
+             if result.returncode != 0:
+                 raise_problem(f"""\
+-[b]The format_command '{escape(format_command)}' caused the following error:[/b]
++[b]The format_command '{_escape(format_command)}' caused the following error:[/b]
+ """ + result.stdout.decode("utf-8") + result.stderr.decode("utf-8"))
+                 return text
+             current_input = result.stdout
+@@ -80,7 +84,7 @@ def format_code(text, filename):
+         raise_problem(f"""\
+ [b]inline-snapshot is not able to format your code.[/b]
+ This issue can be solved by:
+- * installing {escape('inline-snapshot[black]')} which gives you the same formatting like in older versions
++ * installing {_escape('inline-snapshot[black]')} which gives you the same formatting like in older versions
+  * adding a `format-command` to your pyproject.toml (see [link=https://15r10nk.github.io/inline-snapshot/latest/configuration/#format-command]https://15r10nk.github.io/inline-snapshot/latest/configuration/#format-command[/link] for more information).
+ """)
+         return text
+--- a/inline_snapshot/_problems.py
++++ b/inline_snapshot/_problems.py
+@@ -1,6 +1,8 @@
++from typing import TYPE_CHECKING
+ from typing import Callable
+ 
+-from rich.console import Console
++if TYPE_CHECKING:
++    from rich.console import Console
+ 
+ 
+ def raise_problem(message):
+@@ -9,7 +11,7 @@ def raise_problem(message):
+     state().all_problems.add(message)
+ 
+ 
+-def report_problems(console: Callable[[], Console]):
++def report_problems(console: Callable[[], "Console"]):
+ 
+     from inline_snapshot._global_state import state
+ 

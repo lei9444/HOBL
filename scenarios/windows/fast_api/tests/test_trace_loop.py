@@ -455,6 +455,7 @@ class TraceLoopTests(unittest.TestCase):
             {'wsl': 'on', 'win_direct_stdio': 'on'},
             {'wsl': 'on', 'win_pcore_serial': 'on'},
             {'wsl': 'on', 'sentry_fast_git': 'on'},
+            {'wsl': 'on', 'inline_snapshot_lazy': 'on'},
         ]
         original = self.values.copy()
         for options in cases:
@@ -749,7 +750,7 @@ class TraceLoopTests(unittest.TestCase):
                     self.assertEqual({name: getattr(self.scenario, name) for name in all_on}, expected)
                     profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
                     logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
-                    self.assertEqual(logged, {**expected, 'socketserver_wakeup': 'off', 'xdist_fast_discover': 'off', 'cov_fast_parser': 'off', 'cov_parallel_parse': 'off', 'win_direct_stdio': 'off', 'win_pcore_serial': 'off', 'sentry_fast_git': 'off', 'argon2_neon': 'off', 'python_dll_build': 'off', 'exec_priority': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'wsl': 'off', 'defender_exclude': 'off'})
+                    self.assertEqual(logged, {**expected, 'socketserver_wakeup': 'off', 'xdist_fast_discover': 'off', 'cov_fast_parser': 'off', 'cov_parallel_parse': 'off', 'win_direct_stdio': 'off', 'win_pcore_serial': 'off', 'sentry_fast_git': 'off', 'inline_snapshot_lazy': 'off', 'argon2_neon': 'off', 'python_dll_build': 'off', 'exec_priority': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'wsl': 'off', 'defender_exclude': 'off'})
                     self.assertEqual({name: self.values['fast_api', name] for name in all_on}, individual)
                     self.scenario.checkPrepStatus.assert_called_once_with(['fast_api13_py3_13_17'])
                     self.scenario.runTest()
@@ -800,7 +801,7 @@ class TraceLoopTests(unittest.TestCase):
             'F: \\\\?\\Volume{%s}\\' % volume if 'fast_api_dev_drive.ps1' in command[1] else self.rpc(command, **kw))
         self.assertEqual(self.values['fast_api', 'python_dll_build'], 'off')
         for profile in ('custom', 'all', 'windows_only', 'stock'):
-            for selection in ('off', 'clang_pgo', 'clang_hybrid_pgo'):
+            for selection in ('off', 'clang_pgo', 'clang_hybrid_pgo', 'clang_hybrid_pgo_ng'):
                 with self.subTest(profile=profile, selection=selection):
                     self.values.update({('fast_api', 'opt_profile'): profile, ('fast_api', 'python_dll_build'): selection,
                                         ('fast_api', 'python_version'): '3.13.17',
@@ -878,7 +879,7 @@ class TraceLoopTests(unittest.TestCase):
 
     def test_wave2_windows_only_switches_independent_validation_and_forwarding(self):
         s = self.scenario
-        switches = ('cov_parallel_parse', 'win_direct_stdio', 'win_pcore_serial', 'sentry_fast_git')
+        switches = ('cov_parallel_parse', 'win_direct_stdio', 'win_pcore_serial', 'sentry_fast_git', 'inline_snapshot_lazy')
         for name in switches:
             self.assertEqual(self.values['fast_api', name], 'off')
         for profile in ('custom', 'all', 'windows_only', 'stock'):
@@ -893,7 +894,8 @@ class TraceLoopTests(unittest.TestCase):
                         self.assertTrue(any(f'{name}={val}' in row for row in captured.output))
                     s.runTest()
                     expected_frag = (f'-CovParallelParse {val} -WinDirectStdio {val} '
-                                     f'-WinPcoreSerial {val} -SentryFastGit {val}')
+                                     f'-WinPcoreSerial {val} -SentryFastGit {val} '
+                                     f'-InlineSnapshotLazy {val}')
                     self.assertTrue(all(expected_frag in cmd for cmd in self.commands('fast_api_run.ps1')))
         for name in switches:
             original = self.values.copy()

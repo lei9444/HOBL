@@ -29,6 +29,10 @@ PYTHON_SRC_SHA256 = "6020bd10aff3bf4821be16f088ebb1591beb7b811dcd8fab1da8f7c22a7
 PATCH_FILENAME = "cpython-313-win-hybrid-mimalloc-raw.patch"
 PATCH_SHA256 = "3d5cd8dfd7c7ed39ad30d5a1a208a842576ae91cd38ff8c1f519310daced2858"
 ZLIB_DIR_NAME = "zlib-1.3.1"
+ZLIB_NG_VERSION = "2.3.3"
+ZLIB_NG_URL = "https://github.com/zlib-ng/zlib-ng/releases/download/2.3.3/zlib-ng-win-arm64-compat.zip"
+ZLIB_NG_SHA256 = "8e844859591d27fd1d7ddf6c20ea8eadfc41c48f5abde0de9480d87cc852a859"
+ZLIB_NG_DIR_NAME = "zlib-ng-2.3.3-arm64-compat"
 LLVM_VERSION = "23.1.7"
 LLVM_TOOLSET = "clang23"
 LLVM_MSI_URL = "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/LLVM-23.1.7-woa64.msi"
@@ -38,8 +42,9 @@ LLVM_ALLOWED_REDIRECT_HOSTS = frozenset({
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
 })
-CLANG_PGO_VARIANTS = ("clang_pgo", "clang_hybrid_pgo")
-HYBRID_VARIANTS = ("clang_hybrid_pgo",)
+CLANG_PGO_VARIANTS = ("clang_pgo", "clang_hybrid_pgo", "clang_hybrid_pgo_ng")
+HYBRID_VARIANTS = ("clang_hybrid_pgo", "clang_hybrid_pgo_ng")
+NG_VARIANTS = ("clang_hybrid_pgo_ng",)
 VALID_VARIANTS = CLANG_PGO_VARIANTS
 VSWHERE = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
 _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
@@ -159,6 +164,12 @@ def cached_metadata(directory, expected):
         return None
     if not isinstance(metadata.get("profraw_count"), int) or metadata["profraw_count"] < 1:
         return None
+    if expected.get("variant") in NG_VARIANTS:
+        if (metadata.get("zlib_impl") != f"zlib-ng-{ZLIB_NG_VERSION}"
+                or metadata.get("zlib_ng_sha256") != ZLIB_NG_SHA256
+                or not isinstance(metadata.get("arch_flag"), str) or not metadata["arch_flag"]
+                or not isinstance(metadata.get("opt_flag"), str) or not metadata["opt_flag"]):
+            return None
     if metadata.get("dll_sha256") != digest(dll):
         return None
     return metadata
@@ -219,6 +230,125 @@ class _ApprovedLlvmRedirectHandler(urllib.request.HTTPRedirectHandler):
         resolved = urllib.parse.urljoin(req.full_url, newurl)
         validate_llvm_url(resolved, allow_redirect_hosts=True)
         return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+def validate_zlib_ng_url(url, allow_redirect_hosts=False):
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or parsed.port is not None:
+        raise ValueError(f"Unexpected zlib-ng release URL (must be https without custom port): {url}")
+    if parsed.username or parsed.password:
+        raise ValueError(f"Credentials not allowed in zlib-ng release URL: {url}")
+    host = (parsed.hostname or "").lower()
+    if not allow_redirect_hosts:
+        if host != "github.com" or not parsed.path.startswith("/zlib-ng/zlib-ng/releases/download/"):
+            raise ValueError(
+                f"Unexpected zlib-ng release URL (must be https://github.com/zlib-ng/zlib-ng/releases/download/...): {url}"
+            )
+    elif host not in LLVM_ALLOWED_REDIRECT_HOSTS:
+        raise ValueError(f"Unapproved zlib-ng download redirect host {host!r}: {url}")
+    return url
+
+
+class _ApprovedZlibNgRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        validate_zlib_ng_url(resolved, allow_redirect_hosts=True)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+
+def _verify_zlib_ng_dir(zlib_ng_dir):
+    zlib_ng_dir = Path(zlib_ng_dir)
+    meta_path = zlib_ng_dir / "metadata.json"
+    inc_dir = zlib_ng_dir / "include"
+    static_lib = zlib_ng_dir / "lib" / "zlibstatic.lib"
+    if not (meta_path.is_file() and static_lib.is_file()
+            and (inc_dir / "zlib.h").is_file()
+            and (inc_dir / "zconf.h").is_file()
+            and (inc_dir / "zlib_name_mangling.h").is_file()):
+        return None
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(meta, dict):
+        return None
+    if (meta.get("zlib_ng_version") != ZLIB_NG_VERSION
+            or meta.get("zip_sha256") != ZLIB_NG_SHA256
+            or meta.get("lib_sha256") != digest(static_lib)):
+        return None
+    return {
+        "root": zlib_ng_dir,
+        "include_dir": inc_dir,
+        "static_lib": static_lib,
+        "version": ZLIB_NG_VERSION,
+        "lib_sha256": meta["lib_sha256"],
+    }
+
+
+def ensure_zlib_ng(cache_root, url=ZLIB_NG_URL):
+    import zipfile
+    validate_zlib_ng_url(url, allow_redirect_hosts=False)
+    src_dir = Path(cache_root) / "src"
+    src_dir.mkdir(parents=True, exist_ok=True)
+    target_dir = src_dir / ZLIB_NG_DIR_NAME
+    verified = _verify_zlib_ng_dir(target_dir)
+    if verified is not None:
+        print(f"py313_dll_lab: verified cached zlib-ng {ZLIB_NG_VERSION} at {target_dir}", flush=True)
+        return verified
+    if target_dir.exists():
+        print(f"py313_dll_lab: removing incomplete zlib-ng cache at {target_dir}", flush=True)
+        shutil.rmtree(target_dir)
+
+    zip_path = src_dir / f".zlib-ng-{ZLIB_NG_VERSION}.{os.getpid()}.zip"
+    staging_dir = Path(tempfile.mkdtemp(prefix=f".zlib-ng-stage-{ZLIB_NG_VERSION}-", dir=str(src_dir)))
+    try:
+        print(f"py313_dll_lab: downloading zlib-ng {ZLIB_NG_VERSION} ARM64 compat from {url}", flush=True)
+        opener = urllib.request.build_opener(_ApprovedZlibNgRedirectHandler())
+        request = urllib.request.Request(url, headers={"User-Agent": "HOBL-py313-dll-lab"})
+        with opener.open(request, timeout=180) as response, zip_path.open("wb") as output:
+            shutil.copyfileobj(response, output, length=262144)
+        actual = digest(zip_path)
+        if actual != ZLIB_NG_SHA256:
+            raise ValueError(
+                f"Downloaded zlib-ng-win-arm64-compat.zip SHA-256 mismatch: {actual} != {ZLIB_NG_SHA256}"
+            )
+        inc_dst = staging_dir / "include"
+        lib_dst = staging_dir / "lib"
+        inc_dst.mkdir(parents=True, exist_ok=True)
+        lib_dst.mkdir(parents=True, exist_ok=True)
+        wanted = {
+            "include/zlib.h": inc_dst / "zlib.h",
+            "include/zconf.h": inc_dst / "zconf.h",
+            "include/zlib_name_mangling.h": inc_dst / "zlib_name_mangling.h",
+            "lib/zlibstatic.lib": lib_dst / "zlibstatic.lib",
+        }
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            names = {name.lstrip("./"): name for name in zf.namelist()}
+            for rel, dst in wanted.items():
+                if rel not in names:
+                    raise FileNotFoundError(f"zlib-ng archive missing expected entry {rel!r}")
+                dst.write_bytes(zf.read(names[rel]))
+        lib_sha = digest(lib_dst / "zlibstatic.lib")
+        (staging_dir / "metadata.json").write_text(
+            json.dumps({
+                "zlib_ng_version": ZLIB_NG_VERSION,
+                "zip_sha256": ZLIB_NG_SHA256,
+                "lib_sha256": lib_sha,
+            }, indent=2),
+            encoding="utf-8",
+        )
+        os.replace(staging_dir, target_dir)
+    except Exception:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        raise
+    finally:
+        zip_path.unlink(missing_ok=True)
+
+    verified = _verify_zlib_ng_dir(target_dir)
+    if verified is None:
+        raise RuntimeError(f"Staged zlib-ng {ZLIB_NG_VERSION} failed verification at {target_dir}")
+    print(f"py313_dll_lab: staged zlib-ng {ZLIB_NG_VERSION} ARM64 compat at {target_dir}", flush=True)
+    return verified
 
 
 def _verify_llvm_dir(llvm_dir):
@@ -538,7 +668,7 @@ def verify_no_unexpected_dependents(vs_root, dll_path, cwd):
             if stripped.lower().startswith("summary"):
                 break
             dependents.append(stripped)
-    bad = [d for d in dependents if re.search(r"clang_rt|llvm|pgort", d, re.IGNORECASE)]
+    bad = [d for d in dependents if re.search(r"clang_rt|llvm|pgort|zlib", d, re.IGNORECASE)]
     if bad:
         raise RuntimeError(
             f"Built python313.dll has unexpected runtime/profiler DLL dependencies {bad} (all: {dependents})"
@@ -569,18 +699,20 @@ def compute_field3_value(src_root):
     return micro * 1000 + level_map[level_name] * 10 + serial
 
 
-def parse_pythoncore_sources(src_root, externals):
+def parse_pythoncore_sources(src_root, externals, zlib_ng_include=None):
     src_root = Path(src_root)
     pcbuild = src_root / "PCbuild"
     vcxproj = pcbuild / "pythoncore.vcxproj"
     if not vcxproj.is_file():
         raise FileNotFoundError(f"Missing CPython PCbuild/pythoncore.vcxproj: {vcxproj}")
-    zlib_dir = str(Path(externals) / ZLIB_DIR_NAME)
+    zlib_dir = (Path(externals) / ZLIB_DIR_NAME).resolve()
+    zlib_dir_str = str(zlib_dir)
+    zlib_inc_str = str(Path(zlib_ng_include).resolve()) if zlib_ng_include is not None else zlib_dir_str
     frozen_dir = str(pcbuild / "obj" / "313_frozen") + "\\"
 
-    def expand_vars(text):
+    def expand_vars(text, for_include=False):
         return (
-            text.replace("$(zlibDir)", zlib_dir)
+            text.replace("$(zlibDir)", zlib_inc_str if for_include else zlib_dir_str)
             .replace("$(GeneratedFrozenModulesDir)", frozen_dir)
             .replace("$(PyVPath)", r"..\\..")
             .replace("$(PyDebugExt)", "")
@@ -600,18 +732,20 @@ def parse_pythoncore_sources(src_root, externals):
             inc = item.attrib.get("Include", "").strip()
             if not inc:
                 continue
-            expanded = expand_vars(inc)
+            expanded = expand_vars(inc, for_include=False)
             src_path = Path(expanded)
             if not src_path.is_absolute():
                 src_path = (pcbuild / src_path).resolve()
             else:
                 src_path = src_path.resolve()
+            if zlib_ng_include is not None and (src_path == zlib_dir or zlib_dir in src_path.parents):
+                continue
             if not src_path.is_file():
                 raise FileNotFoundError(f"pythoncore.vcxproj ClCompile source missing: {src_path} (from {inc!r})")
             defines = []
             defs_el = item.find("ms:PreprocessorDefinitions", _MSBUILD_NS)
             if defs_el is not None and defs_el.text:
-                for token in expand_vars(defs_el.text).split(";"):
+                for token in expand_vars(defs_el.text, for_include=False).split(";"):
                     token = token.strip()
                     if token and not token.startswith("%("):
                         defines.append(token)
@@ -620,7 +754,7 @@ def parse_pythoncore_sources(src_root, externals):
             includes = []
             incs_el = item.find("ms:AdditionalIncludeDirectories", _MSBUILD_NS)
             if incs_el is not None and incs_el.text:
-                for token in expand_vars(incs_el.text).split(";"):
+                for token in expand_vars(incs_el.text, for_include=True).split(";"):
                     token = token.strip()
                     if token and not token.startswith("%("):
                         inc_path = Path(token)
@@ -628,9 +762,177 @@ def parse_pythoncore_sources(src_root, externals):
                             inc_path = (pcbuild / inc_path).resolve()
                         includes.append(inc_path)
             sources.append({"source": src_path, "defines": defines, "includes": includes})
-    if len(sources) < 180:
+    min_expected = 165 if zlib_ng_include is not None else 180
+    if len(sources) < min_expected:
         raise ValueError(f"Parsed unexpectedly few ClCompile entries from {vcxproj}: {len(sources)}")
     return sources
+
+
+def probe_clang_ng_flags(clang_cl, vs_env, work_dir):
+    work_dir = Path(work_dir)
+    probe_c = work_dir / "_hobl_isa_probe.c"
+    probe_obj = work_dir / "_hobl_isa_probe.obj"
+    probe_c.write_text("int hobl_probe(int x) { return x * 3 + 1; }\n", encoding="utf-8")
+
+    def try_flags(extra):
+        probe_obj.unlink(missing_ok=True)
+        cmd = [
+            str(clang_cl), "--target=aarch64-pc-windows-msvc",
+            "/nologo", "/c", "/DNDEBUG", "/MD", *extra,
+            f"/Fo{probe_obj}", str(probe_c),
+        ]
+        res = subprocess.run(cmd, env=vs_env, capture_output=True, encoding="utf-8", errors="replace", timeout=60)
+        return res.returncode == 0 and probe_obj.is_file()
+
+    arch_flag = "-march=armv8.2-a+lse"
+    for cand in ("-mcpu=native", "-march=armv8.4-a+lse+crc+dotprod+rcpc+crypto", "-march=armv8.2-a+lse"):
+        if try_flags(["/O2", cand]):
+            arch_flag = cand
+            break
+
+    opt_flag = "/O2"
+    for cand in ("/clang:-O3", "/O2"):
+        if try_flags([cand, arch_flag]):
+            opt_flag = cand
+            break
+
+    omit_fp = "-fomit-frame-pointer" if try_flags([opt_flag, arch_flag, "-fomit-frame-pointer"]) else ""
+    probe_c.unlink(missing_ok=True)
+    probe_obj.unlink(missing_ok=True)
+    return arch_flag, opt_flag, omit_fp
+
+
+_NG_PGO_TRAIN_SCRIPT = r'''
+import ast, asyncio, dataclasses, inspect, io, json, pathlib, re, sqlite3, sys, time, typing, zlib
+try:
+    import _tokenize
+except ImportError:
+    _tokenize = None
+
+t0 = time.perf_counter()
+deadline = t0 + 11.0
+
+# 1. ast.parse + compile + _tokenize.TokenizerIter on stdlib modules
+lib_dir = pathlib.Path(ast.__file__).resolve().parent
+py_files = [p for p in sorted(lib_dir.glob("*.py"))[:35] if p.stat().st_size < 120_000]
+sources = [(p.name, p.read_text(encoding="utf-8", errors="ignore")) for p in py_files]
+for name, src in sources:
+    tree = ast.parse(src, filename=name)
+    compile(tree, name, "exec", dont_inherit=True)
+    if _tokenize is not None:
+        for _ in _tokenize.TokenizerIter(io.StringIO(src).readline, extra_tokens=False):
+            pass
+
+# 2. json + re + zlib (level=6, level=9, crc32, adler32)
+payload = {
+    "items": [
+        {"id": i, "name": f"item_{i:04d}", "tags": ["fast", "api", "arm64", str(i % 7)], "nested": {"ok": i % 2 == 0, "v": i * 1.25}}
+        for i in range(400)
+    ]
+}
+jtext = json.dumps(payload)
+jbytes = jtext.encode("utf-8") * 4
+pat = re.compile(r'"name":\s*"(item_\d+)"|(?:#\s*pragma[:\s]*no\s*cover)', re.MULTILINE)
+for _ in range(12):
+    obj = json.loads(jtext)
+    _ = json.dumps(obj)
+    _ = sum(1 for _ in pat.finditer(jtext))
+    c6 = zlib.compress(jbytes, level=6)
+    assert zlib.decompress(c6) == jbytes
+    c9 = zlib.compress(jbytes, level=9)
+    assert zlib.decompress(c9) == jbytes
+    _ = zlib.crc32(jbytes)
+    _ = zlib.adler32(jbytes)
+
+# 3. sqlite3 transactions & indexed lookups
+conn = sqlite3.connect(":memory:")
+conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, k TEXT, v BLOB)")
+conn.execute("CREATE INDEX idx_k ON t(k)")
+rows = [(i, f"key_{i % 64}", b"\xff\x01\x02" * 8) for i in range(3000)]
+with conn:
+    conn.executemany("INSERT INTO t VALUES (?, ?, ?)", rows)
+for i in range(64):
+    cur = conn.execute("SELECT id, v FROM t WHERE k = ?", (f"key_{i}",))
+    assert len(cur.fetchall()) > 0
+conn.close()
+
+# 4. asyncio ProactorEventLoop tasks & queues
+async def _async_work():
+    q = asyncio.Queue()
+    async def producer():
+        for i in range(400):
+            await q.put(i)
+            if i % 8 == 0:
+                await asyncio.sleep(0)
+        await q.put(None)
+    async def consumer():
+        acc = 0
+        while True:
+            v = await q.get()
+            if v is None:
+                return acc
+            acc += v
+    _, total = await asyncio.gather(producer(), consumer())
+    assert total == 400 * 399 // 2
+
+for _ in range(8):
+    asyncio.run(_async_work())
+
+# 5. inspect + typing + dataclasses
+@dataclasses.dataclass
+class _Rec:
+    x: int
+    y: typing.List[str]
+    z: typing.Optional[typing.Dict[str, int]] = None
+
+def _typed_fn(a: int, b: typing.Sequence[_Rec], c: typing.Optional[str] = None) -> typing.Tuple[int, str]:
+    return (a + len(b), c or "")
+
+for _ in range(300):
+    _ = inspect.signature(_typed_fn)
+    _ = typing.get_type_hints(_typed_fn)
+    _ = dataclasses.fields(_Rec)
+    _ = dataclasses.asdict(_Rec(1, ["a", "b"], {"k": 2}))
+
+# 6. sys.monitoring LINE events
+def _mon_target(n):
+    s = 0
+    for i in range(n):
+        s += (i * 3) ^ (i >> 1)
+    return s
+
+tool_id = 4
+hits = 0
+def _on_line(code, line):
+    global hits
+    hits += 1
+    return sys.monitoring.DISABLE
+
+sys.monitoring.use_tool_id(tool_id, "hobl_pgo_train")
+try:
+    sys.monitoring.register_callback(tool_id, sys.monitoring.events.LINE, _on_line)
+    sys.monitoring.set_events(tool_id, sys.monitoring.events.LINE)
+    for _ in range(40):
+        _mon_target(200)
+        sys.monitoring.restart_events()
+finally:
+    sys.monitoring.set_events(tool_id, 0)
+    sys.monitoring.register_callback(tool_id, sys.monitoring.events.LINE, None)
+    sys.monitoring.free_tool_id(tool_id)
+
+# Fill remaining budget up to ~11s with balanced mix so PGO counters are well-weighted
+rounds = 0
+while time.perf_counter() < deadline and rounds < 30:
+    for name, src in sources[:8]:
+        tree = ast.parse(src, filename=name)
+        compile(tree, name, "exec", dont_inherit=True)
+    c6 = zlib.compress(jbytes, level=6)
+    zlib.decompress(c6)
+    json.loads(jtext)
+    rounds += 1
+
+print(f"NG_PGO_TRAIN_OK elapsed={time.perf_counter()-t0:.2f}s hits={hits} rounds={rounds}")
+'''
 
 
 def _compile_clang_sources(clang_cl, sources, common_args, obj_dir, vs_env, stage_label):
@@ -707,8 +1009,11 @@ def _link_clang_dll(lld_link, objs, res_file, out_dll, out_lib, extra_libs, vs_e
     return out_dll
 
 
-def build_clang_pgo_dll(variant, cache_root, runtime_dir, vs_root, msbuild_toolset, src_tarball, llvm_info):
+def build_clang_pgo_dll(variant, cache_root, runtime_dir, vs_root, msbuild_toolset, src_tarball, llvm_info, zlib_ng_info=None):
     started = time.perf_counter()
+    is_ng = variant in NG_VARIANTS
+    if is_ng and zlib_ng_info is None:
+        raise ValueError(f"Variant {variant!r} requires provisioned zlib-ng info")
     if len(str(cache_root)) <= 80:
         build_root = Path(tempfile.mkdtemp(prefix=".c-", dir=str(cache_root)))
     else:
@@ -747,7 +1052,8 @@ def build_clang_pgo_dll(variant, cache_root, runtime_dir, vs_root, msbuild_tools
         rc_exe = shutil.which("rc.exe", path=vs_path)
         if not rc_exe:
             raise FileNotFoundError("rc.exe not found on Visual Studio ARM64 PATH")
-        sources = parse_pythoncore_sources(src_root, externals)
+        zlib_include = zlib_ng_info["include_dir"] if is_ng else (Path(externals) / ZLIB_DIR_NAME)
+        sources = parse_pythoncore_sources(src_root, externals, zlib_ng_include=(zlib_ng_info["include_dir"] if is_ng else None))
         field3 = compute_field3_value(src_root)
         res_file = build_root / "python_nt.res"
         rc_cmd = [
@@ -764,12 +1070,11 @@ def build_clang_pgo_dll(variant, cache_root, runtime_dir, vs_root, msbuild_tools
         if rc_res.returncode != 0 or not res_file.is_file():
             raise RuntimeError(f"rc.exe failed (rc={rc_res.returncode}):\n{(rc_res.stdout + rc_res.stderr)[-2000:]}")
 
-        zlib_dir = Path(externals) / ZLIB_DIR_NAME
         common_includes = [
             src_root / "Modules" / "_hacl" / "include",
             src_root / "Modules" / "_hacl" / "internal",
             src_root / "Python",
-            zlib_dir,
+            zlib_include,
             src_root / "Include",
             src_root / "Include" / "internal",
             src_root / "Include" / "internal" / "mimalloc",
@@ -791,10 +1096,27 @@ def build_clang_pgo_dll(variant, cache_root, runtime_dir, vs_root, msbuild_tools
             "HAVE_COMPUTED_GOTOS=1",
             "_Py_USING_PGO=1",
         ]
+        if is_ng:
+            arch_flag, opt_flag, omit_fp = probe_clang_ng_flags(llvm_info["clang_cl"], vs_env, build_root)
+            print(
+                f"py313_dll_lab: probed NG flags: arch={arch_flag} opt={opt_flag} omit_fp={omit_fp or 'none'} "
+                f"zlib=zlib-ng-{ZLIB_NG_VERSION}",
+                flush=True,
+            )
+            extra_ng_flags = [opt_flag, arch_flag] + ([omit_fp] if omit_fp else [])
+            zlib_extra_libs = [zlib_ng_info["static_lib"]]
+            zlib_impl = f"zlib-ng-{ZLIB_NG_VERSION}"
+        else:
+            arch_flag = "-march=armv8.2-a+lse"
+            opt_flag = "/O2"
+            extra_ng_flags = [opt_flag, arch_flag]
+            zlib_extra_libs = []
+            zlib_impl = ZLIB_DIR_NAME
+
         base_clang_args = [
             "--target=aarch64-pc-windows-msvc",
-            "/nologo", "/c", "/O2", "/DNDEBUG", "/MD", "/utf-8",
-            "-march=armv8.2-a+lse",
+            "/nologo", "/c", "/DNDEBUG", "/MD", "/utf-8",
+            *extra_ng_flags,
             "-Wno-deprecated-non-prototype",
             "-Wno-unused-label",
             "-Wno-pointer-sign",
@@ -821,7 +1143,7 @@ def build_clang_pgo_dll(variant, cache_root, runtime_dir, vs_root, msbuild_tools
             llvm_info["lld_link"], stage1_objs, res_file,
             build_root / "stage1" / "python313.dll",
             build_root / "stage1" / "python313.lib",
-            extra_libs=[llvm_info["profile_lib"]],
+            extra_libs=[llvm_info["profile_lib"], *zlib_extra_libs],
             vs_env=vs_env, stage_label="stage1",
         )
 
@@ -849,6 +1171,21 @@ def build_clang_pgo_dll(variant, cache_root, runtime_dir, vs_root, msbuild_tools
                 f"Clang PGO python -I -m test --pgo failed (rc={pgo_res.returncode}):\n"
                 f"{(pgo_res.stdout + '\n' + pgo_res.stderr)[-4000:]}"
             )
+        if is_ng:
+            train_script = build_root / "_hobl_ng_pgo_train.py"
+            train_script.write_text(_NG_PGO_TRAIN_SCRIPT, encoding="utf-8")
+            print("py313_dll_lab: [3b/4] running general-purpose stdlib/interpreter PGO training (~12s)", flush=True)
+            ng_res = subprocess.run(
+                [str(pgo_rt / "python.exe"), "-I", str(train_script)],
+                cwd=str(pgo_rt), env=train_env,
+                capture_output=True, encoding="utf-8", errors="replace", timeout=300,
+            )
+            if ng_res.returncode != 0 or "NG_PGO_TRAIN_OK" not in ng_res.stdout:
+                raise RuntimeError(
+                    f"NG general-purpose PGO training failed (rc={ng_res.returncode}):\n"
+                    f"{(ng_res.stdout + '\n' + ng_res.stderr)[-3000:]}"
+                )
+            print(f"py313_dll_lab: {ng_res.stdout.strip()}", flush=True)
         profraw_files = sorted(p for p in profraw_dir.glob("*.profraw") if p.is_file() and p.stat().st_size > 0)
         if not profraw_files:
             raise RuntimeError(f"Clang PGO training produced zero non-empty *.profraw files in {profraw_dir}")
@@ -859,7 +1196,7 @@ def build_clang_pgo_dll(variant, cache_root, runtime_dir, vs_root, msbuild_tools
         )
         if merge_res.returncode != 0 or not merged_profdata.is_file() or merged_profdata.stat().st_size == 0:
             raise RuntimeError(
-                f"llvm-profdata merge failed (rc={merge_res.returncode}): "
+                f"llvm-profdata merge failed (rc={merge_res.returncode}):\n"
                 f"{(merge_res.stdout + merge_res.stderr)[-2000:]}"
             )
         print(
@@ -869,7 +1206,7 @@ def build_clang_pgo_dll(variant, cache_root, runtime_dir, vs_root, msbuild_tools
         )
 
         print(
-            f"py313_dll_lab: [4/4] Clang-CL {LLVM_VERSION} Stage-2 Full-LTO + PGO + LSE + Computed Gotos compile & link",
+            f"py313_dll_lab: [4/4] Clang-CL {LLVM_VERSION} Stage-2 Full-LTO + PGO + {arch_flag} + {opt_flag} + Computed Gotos compile & link",
             flush=True,
         )
         stage2_args = [
@@ -886,13 +1223,13 @@ def build_clang_pgo_dll(variant, cache_root, runtime_dir, vs_root, msbuild_tools
             llvm_info["lld_link"], stage2_objs, res_file,
             build_root / "stage2" / "python313.dll",
             build_root / "stage2" / "python313.lib",
-            extra_libs=[],
+            extra_libs=zlib_extra_libs,
             vs_env=vs_env, stage_label="stage2",
         )
 
         dependents = verify_no_unexpected_dependents(vs_root, final_dll, cwd=build_root)
         smoke_rt = copy_temp_runtime(runtime_dir, src_root, build_root / "smoke_runtime", include_test=True)
-        smoke_out = smoke_test_dll(smoke_rt, final_dll)
+        smoke_out = smoke_test_dll(smoke_rt, final_dll, expect_zlib_ng=is_ng)
         tm_res = subprocess.run(
             [str(smoke_rt / "python.exe"), "-I", "-m", "test", "test_tracemalloc", "-q"],
             cwd=str(smoke_rt),
@@ -912,7 +1249,7 @@ def build_clang_pgo_dll(variant, cache_root, runtime_dir, vs_root, msbuild_tools
         dll_bytes = final_dll.read_bytes()
         dll_sha256 = hashlib.sha256(dll_bytes).hexdigest()
         elapsed = round(time.perf_counter() - started, 3)
-        return {
+        result = {
             "dll_bytes": dll_bytes,
             "dll_sha256": dll_sha256,
             "llvm_version": LLVM_VERSION,
@@ -926,9 +1263,15 @@ def build_clang_pgo_dll(variant, cache_root, runtime_dir, vs_root, msbuild_tools
             "profraw_count": len(profraw_files),
             "pgu_header": False,
             "ltcg_header": False,
+            "arch_flag": arch_flag,
+            "opt_flag": opt_flag,
+            "zlib_impl": zlib_impl,
             "dependents": dependents,
             "build_seconds": elapsed,
         }
+        if is_ng:
+            result["zlib_ng_sha256"] = ZLIB_NG_SHA256
+        return result
     finally:
         shutil.rmtree(build_root, ignore_errors=True)
 
@@ -957,19 +1300,29 @@ def copy_temp_runtime(runtime_dir, src_root, dest_dir, include_test=False):
     return dest_dir
 
 
-def smoke_test_dll(temp_runtime, dll_path):
+def smoke_test_dll(temp_runtime, dll_path, expect_zlib_ng=False):
     shutil.copy2(dll_path, Path(temp_runtime) / "python313.dll")
+    ng_check = (
+        "assert 'zlib-ng' in zlib.ZLIB_VERSION and 'zlib-ng' in zlib.ZLIB_RUNTIME_VERSION, "
+        "(zlib.ZLIB_VERSION, zlib.ZLIB_RUNTIME_VERSION); "
+        if expect_zlib_ng else ""
+    )
     code = (
-        "import ast, sys, tracemalloc, zlib; "
+        "import ast, gzip, sys, tracemalloc, zlib; "
         "assert sys.version_info[:3] == (3, 13, 17), sys.version_info; "
+        f"{ng_check}"
         "tracemalloc.start(); "
         "tree = ast.parse('x = sum(i * i for i in range(100))\\n'); "
-        "blob = zlib.compress(b'hobl-pgo-smoke' * 200); "
-        "assert zlib.decompress(blob) == b'hobl-pgo-smoke' * 200; "
+        "data = b'hobl-pgo-smoke' * 200; "
+        "assert zlib.decompress(zlib.compress(data, level=6)) == data; "
+        "assert zlib.decompress(zlib.compress(data, level=9)) == data; "
+        "assert gzip.decompress(gzip.compress(data)) == data; "
+        "assert zlib.crc32(b'123456789') == 0xCBF43926; "
+        "assert zlib.adler32(b'Wikipedia') == 0x11E60398; "
         "cur, peak = tracemalloc.get_traced_memory(); "
         "tracemalloc.stop(); "
         "assert peak > 0 and tree is not None; "
-        "print(f'SMOKE_OK {sys.version_info[:3]} peak={peak}')"
+        "print(f'SMOKE_OK {sys.version_info[:3]} zlib={zlib.ZLIB_VERSION}/{zlib.ZLIB_RUNTIME_VERSION} peak={peak}')"
     )
     result = subprocess.run(
         [str(Path(temp_runtime) / "python.exe"), "-I", "-B", "-c", code],
@@ -983,7 +1336,7 @@ def smoke_test_dll(temp_runtime, dll_path):
     return result.stdout.strip()
 
 
-def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL, llvm_url=LLVM_MSI_URL):
+def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL, llvm_url=LLVM_MSI_URL, zlib_ng_url=ZLIB_NG_URL):
     base_expected = check_runtime(variant, runtime_dir)
     vs_root = find_vs()
     msbuild_toolset = detect_platform_toolset(vs_root)
@@ -1012,6 +1365,9 @@ def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL, llvm_url=L
                 "lto": True,
                 "computed_gotos": True,
                 "lse": True,
+                "arch_flag": metadata.get("arch_flag", "-march=armv8.2-a+lse"),
+                "opt_flag": metadata.get("opt_flag", "/O2"),
+                "zlib_impl": metadata.get("zlib_impl", ZLIB_DIR_NAME),
                 "profraw_count": metadata.get("profraw_count", 0),
                 "cache_hit": True,
                 "build_seconds": 0.0,
@@ -1023,8 +1379,9 @@ def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL, llvm_url=L
 
         tarball = ensure_source_tarball(cache_root, url=src_url)
         llvm_info = ensure_llvm_toolchain(cache_root, url=llvm_url)
+        zlib_ng_info = ensure_zlib_ng(cache_root, url=zlib_ng_url) if variant in NG_VARIANTS else None
         built = build_clang_pgo_dll(
-            variant, cache_root, runtime_dir, vs_root, msbuild_toolset, tarball, llvm_info
+            variant, cache_root, runtime_dir, vs_root, msbuild_toolset, tarball, llvm_info, zlib_ng_info=zlib_ng_info,
         )
 
         staging = Path(tempfile.mkdtemp(prefix=f".stage-{key}-", dir=str(cache_root)))
@@ -1045,10 +1402,15 @@ def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL, llvm_url=L
                 "profraw_count": built["profraw_count"],
                 "pgu_header": False,
                 "ltcg_header": False,
+                "arch_flag": built["arch_flag"],
+                "opt_flag": built["opt_flag"],
+                "zlib_impl": built["zlib_impl"],
                 "build_seconds": built["build_seconds"],
                 "llvm_version": built["llvm_version"],
                 "dependents": built["dependents"],
             }
+            if "zlib_ng_sha256" in built:
+                metadata["zlib_ng_sha256"] = built["zlib_ng_sha256"]
             (staging / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
             os.replace(staging, entry_dir)
         except Exception:
@@ -1072,6 +1434,9 @@ def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL, llvm_url=L
             "lto": True,
             "computed_gotos": True,
             "lse": True,
+            "arch_flag": built["arch_flag"],
+            "opt_flag": built["opt_flag"],
+            "zlib_impl": built["zlib_impl"],
             "profraw_count": built["profraw_count"],
             "cache_hit": False,
             "build_seconds": built["build_seconds"],
@@ -1087,10 +1452,14 @@ def main(argv=None):
     prep.add_argument("--runtime", required=True)
     prep.add_argument("--src-url", default=PYTHON_SRC_URL)
     prep.add_argument("--llvm-url", default=LLVM_MSI_URL)
+    prep.add_argument("--zlib-ng-url", default=ZLIB_NG_URL)
     prep.add_argument("--json-out", default="")
     args = parser.parse_args(argv)
     if args.command == "prepare":
-        info = prepare(args.variant, args.cache, args.runtime, src_url=args.src_url, llvm_url=args.llvm_url)
+        info = prepare(
+            args.variant, args.cache, args.runtime,
+            src_url=args.src_url, llvm_url=args.llvm_url, zlib_ng_url=args.zlib_ng_url,
+        )
         if args.json_out:
             out = Path(args.json_out)
             out.parent.mkdir(parents=True, exist_ok=True)

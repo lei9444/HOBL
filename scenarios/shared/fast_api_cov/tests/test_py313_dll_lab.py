@@ -83,10 +83,16 @@ class Py313DllLabTests(unittest.TestCase):
                 patch.object(dll_lab.sys, "version_info", (3, 12, 10)):
             with self.assertRaisesRegex(ValueError, "3.13.17"):
                 dll_lab.check_runtime("clang_pgo")
-        # Preserve exact DUT cache keys for clang_pgo and clang_hybrid_pgo.
+        # Preserve exact DUT cache keys for clang_pgo, clang_hybrid_pgo, and distinct key for clang_hybrid_pgo_ng.
         self.assertEqual(dll_lab.cache_key("clang_pgo", "clang23", ""), "3.13.17-clang_pgo-clang23-00000000")
         self.assertEqual(dll_lab.cache_key("clang_hybrid_pgo", "clang23", dll_lab.PATCH_SHA256),
                          f"3.13.17-clang_hybrid_pgo-clang23-{dll_lab.PATCH_SHA256[:8]}")
+        self.assertEqual(dll_lab.cache_key("clang_hybrid_pgo_ng", "clang23", dll_lab.PATCH_SHA256),
+                         f"3.13.17-clang_hybrid_pgo_ng-clang23-{dll_lab.PATCH_SHA256[:8]}")
+        self.assertNotEqual(
+            dll_lab.cache_key("clang_hybrid_pgo", "clang23", dll_lab.PATCH_SHA256),
+            dll_lab.cache_key("clang_hybrid_pgo_ng", "clang23", dll_lab.PATCH_SHA256),
+        )
 
     def test_clang_pgo_url_guards_dependents_cache_and_vcxproj_parser(self):
         from urllib.request import Request
@@ -160,6 +166,71 @@ class Py313DllLabTests(unittest.TestCase):
             self.assertEqual(dll_lab.cached_metadata(entry, expected)["dll_sha256"], valid["dll_sha256"])
             for field, bad_val in (("pgo", False), ("lto", False), ("computed_gotos", False), ("lse", False),
                                    ("profraw_count", 0), ("llvm_version", "22.0.0"), ("dll_sha256", "0" * 64)):
+                (entry / "metadata.json").write_text(json.dumps(dict(valid, **{field: bad_val})), encoding="utf-8")
+                with self.subTest(field=field):
+                    self.assertIsNone(dll_lab.cached_metadata(entry, expected))
+
+    def test_zlib_ng_url_guards_dependents_and_ng_cache_metadata(self):
+        from urllib.request import Request
+        self.assertEqual(dll_lab.validate_zlib_ng_url(dll_lab.ZLIB_NG_URL), dll_lab.ZLIB_NG_URL)
+        for bad in (
+            "http://github.com/zlib-ng/zlib-ng/releases/download/2.3.3/zlib-ng-win-arm64-compat.zip",
+            "https://evil.example/zlib-ng-win-arm64-compat.zip",
+            "https://github.com/other/repo/releases/download/2.3.3/zlib.zip",
+            "https://user:pass@github.com/zlib-ng/zlib-ng/releases/download/2.3.3/zlib-ng-win-arm64-compat.zip",
+        ):
+            with self.subTest(url=bad), self.assertRaisesRegex(ValueError, "URL"):
+                dll_lab.validate_zlib_ng_url(bad)
+        handler = dll_lab._ApprovedZlibNgRedirectHandler()
+        for ok_host in ("https://objects.githubusercontent.com/z", "https://release-assets.githubusercontent.com/z"):
+            self.assertEqual(dll_lab.validate_zlib_ng_url(ok_host, allow_redirect_hosts=True), ok_host)
+        with self.assertRaisesRegex(ValueError, "Unapproved"):
+            handler.redirect_request(Request(dll_lab.ZLIB_NG_URL), None, 302, "", {}, "https://evil.example/z.zip")
+
+        # verify_no_unexpected_dependents rejects dynamic zlib1.dll as well as clang_rt/llvm/pgort.
+        dirty_zlib = (
+            "  Image has the following dependencies:\n\n"
+            "    KERNEL32.dll\n"
+            "    zlib1.dll\n\n"
+            "  Summary\n"
+        )
+        with patch.object(dll_lab, "_run_in_vs_env", return_value=dirty_zlib):
+            with self.assertRaisesRegex(RuntimeError, "unexpected runtime/profiler DLL"):
+                dll_lab.verify_no_unexpected_dependents(Path("vs"), Path("python313.dll"), Path("."))
+
+        # NG cached_metadata enforces zlib_impl, zlib_ng_sha256, arch_flag, and opt_flag.
+        with tempfile.TemporaryDirectory(prefix="ng-cache-") as temp:
+            entry = Path(temp) / "ng"
+            entry.mkdir()
+            dll = entry / "python313.dll"
+            dll.write_bytes(b"fake-ng-dll")
+            expected = {
+                "python_version": "3.13.17",
+                "architecture": "win-arm64",
+                "variant": "clang_hybrid_pgo_ng",
+                "src_sha256": dll_lab.PYTHON_SRC_SHA256,
+                "patch_sha256": dll_lab.PATCH_SHA256,
+                "toolset": "clang23",
+            }
+            valid = {
+                **expected,
+                "llvm_version": dll_lab.LLVM_VERSION,
+                "dll_sha256": dll_lab.digest(dll),
+                "pgo": True,
+                "lto": True,
+                "ltcg": False,
+                "computed_gotos": True,
+                "lse": True,
+                "profraw_count": 60,
+                "arch_flag": "-mcpu=native",
+                "opt_flag": "/clang:-O3",
+                "zlib_impl": f"zlib-ng-{dll_lab.ZLIB_NG_VERSION}",
+                "zlib_ng_sha256": dll_lab.ZLIB_NG_SHA256,
+            }
+            (entry / "metadata.json").write_text(json.dumps(valid), encoding="utf-8")
+            self.assertIsNotNone(dll_lab.cached_metadata(entry, expected))
+            for field, bad_val in (("zlib_impl", "zlib-1.3.1"), ("zlib_ng_sha256", "0" * 64),
+                                   ("arch_flag", ""), ("opt_flag", "")):
                 (entry / "metadata.json").write_text(json.dumps(dict(valid, **{field: bad_val})), encoding="utf-8")
                 with self.subTest(field=field):
                     self.assertIsNone(dll_lab.cached_metadata(entry, expected))

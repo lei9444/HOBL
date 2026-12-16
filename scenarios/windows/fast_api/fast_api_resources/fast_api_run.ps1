@@ -40,7 +40,7 @@ param(
     [ValidateSet('off', 'on')][string]$XdistFileDispatch = "on",
     [ValidateSet('off', 'on')][string]$WinDirectGit = "on",
     [ValidateSet('off', 'on', 'pool')][string]$Argon2Neon = "off",
-    [ValidateSet('off', 'clang_pgo', 'clang_hybrid_pgo')][string]$PythonDllBuild = "off",
+    [ValidateSet('off', 'clang_pgo', 'clang_hybrid_pgo', 'clang_hybrid_pgo_ng')][string]$PythonDllBuild = "off",
     [ValidateSet('off', 'high', 'foreground', 'foreground_high')][string]$ExecPriority = "off",
     [ValidateSet('off', 'on')][string]$SocketserverWakeup = "off",
     [ValidateSet('off', 'on')][string]$XdistFastDiscover = "off",
@@ -48,7 +48,8 @@ param(
     [ValidateSet('off', 'on')][string]$CovParallelParse = "off",
     [ValidateSet('off', 'on')][string]$WinDirectStdio = "off",
     [ValidateSet('off', 'on')][string]$WinPcoreSerial = "off",
-    [ValidateSet('off', 'on')][string]$SentryFastGit = "off"
+    [ValidateSet('off', 'on')][string]$SentryFastGit = "off",
+    [ValidateSet('off', 'on')][string]$InlineSnapshotLazy = "off"
 )
 if ($PythonDllBuild -ne 'off' -and ($PythonVersion -ne '3.13.17' -or -not $WorkloadDrive)) {
     throw " ERROR - python_dll_build=$PythonDllBuild requires Python 3.13.17 and a private workload drive."
@@ -1263,7 +1264,7 @@ try {
         --socketserver-wakeup $SocketserverWakeup.ToLowerInvariant() `
         --xdist-fast-discover $XdistFastDiscover.ToLowerInvariant() --cov-fast-parser $CovFastParser.ToLowerInvariant() `
         --cov-parallel-parse $CovParallelParse.ToLowerInvariant() --win-pcore-serial $WinPcoreSerial.ToLowerInvariant() `
-        --sentry-fast-git $SentryFastGit.ToLowerInvariant() 2>&1 | log
+        --sentry-fast-git $SentryFastGit.ToLowerInvariant() --inline-snapshot-lazy $InlineSnapshotLazy.ToLowerInvariant() 2>&1 | log
     if ($LASTEXITCODE -ne 0) { throw " ERROR - Could not prepare coverage variant '$CovVariant'; refusing to run." }
     Remove-HoblPytestTemps $workload.Checkout
     $pcoreCpuSets = $null
@@ -1427,6 +1428,7 @@ test_time,$testTime
         --xdist-fast-discover $XdistFastDiscover.ToLowerInvariant() --cov-fast-parser $CovFastParser.ToLowerInvariant() `
         --cov-parallel-parse $CovParallelParse.ToLowerInvariant() --win-pcore-serial $WinPcoreSerial.ToLowerInvariant() `
         --sentry-fast-git $SentryFastGit.ToLowerInvariant() --win-direct-stdio $WinDirectStdio.ToLowerInvariant() `
+        --inline-snapshot-lazy $InlineSnapshotLazy.ToLowerInvariant() `
         --python-dll-build $PythonDllBuild --python-dll-build-sha256 $pythonDllBuildSha256 --python-dll-build-toolset $pythonDllBuildToolset `
         --trials (Join-Path $latestLogDir "fast_api_cov_trials.jsonl") `
         --receipt (Join-Path $LOG_DIR "fast_api_cov_receipt.json") --workers $Workers --loop $LoopNum --exit-code $testExitCode 2>&1 | log

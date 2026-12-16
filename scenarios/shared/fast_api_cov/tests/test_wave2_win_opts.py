@@ -128,16 +128,21 @@ class SentryFastGitTests(unittest.TestCase):
             with patch.object(self.mod.subprocess, "Popen", side_effect=AssertionError("git subprocess invoked")):
                 self.assertEqual(self._run_in_dir(wt_dir), sha_common)
 
-    def test_nongit_dir_and_git_dir_env_fallback_to_stock_popen(self):
+    def test_nongit_dir_short_circuits_and_corrupt_or_env_falls_back(self):
         with tempfile.TemporaryDirectory(prefix="hobl-git-none-") as td:
             root = Path(td)
+            # Non-git directory with GIT_DIR/GIT_WORK_TREE unset returns None WITHOUT spawning git.
+            with patch.object(self.mod.subprocess, "Popen", side_effect=AssertionError("git subprocess invoked on non-git dir")):
+                self.assertIsNone(self._run_in_dir(root))
+            # Corrupt/unexpected .git HEAD falls back to stock git rev-parse HEAD.
             fake_proc = Mock()
             fake_proc.communicate.return_value = (b"9999999999999999999999999999999999999999\n", b"")
+            (root / ".git").mkdir()
+            (root / ".git" / "HEAD").write_text("ref: refs/heads/missing-branch\n", encoding="utf-8")
             with patch.object(self.mod.subprocess, "Popen", return_value=fake_proc) as popen:
                 self.assertEqual(self._run_in_dir(root), "9999999999999999999999999999999999999999")
                 self.assertEqual(popen.call_count, 1)
-            # GIT_DIR env forces fallback even when .git exists.
-            (root / ".git").mkdir()
+            # GIT_DIR env forces fallback even when .git/HEAD is valid.
             (root / ".git" / "HEAD").write_text("0123456789abcdef0123456789abcdef01234567\n", encoding="utf-8")
             with patch.object(self.mod.subprocess, "Popen", return_value=fake_proc) as popen:
                 self.assertEqual(
@@ -316,6 +321,61 @@ class CovParallelParseAndPcoreTests(unittest.TestCase):
         self.assertEqual(receipt["sentry_fast_git"], "on")
         self.assertEqual(receipt["sentry_utils_path"], str(overlay / "sentry_sdk" / "utils.py"))
         self.assertEqual(receipt["sentry_utils_sha256"], lab.SENTRY_UTILS_SHA256["fast_git"])
+
+    @unittest.skipUnless(_has_package("inline-snapshot", "0.35.4"), "Requires inline-snapshot 0.35.4")
+    def test_inline_snapshot_lazy_defers_heavy_imports_preserves_snapshots_and_attests(self):
+        off_root = self.root / "cov-lab-isnap-off"
+        off_root.mkdir()
+        off_overlay = off_root / "combined"
+        prev = os.getcwd()
+        try:
+            os.chdir(self.root)
+            with patch.object(lab.subprocess, "check_output", return_value="5add7a458d629b07311d48261f696b5ac2bb9a5f\n"):
+                lab.prepare(off_overlay, inline_snapshot_lazy="off")
+        finally:
+            os.chdir(prev)
+        (off_overlay / "inline_snapshot").mkdir()
+        with self.assertRaisesRegex(ValueError, "Disabled inline_snapshot_lazy"):
+            lab.identity(off_overlay)
+
+        # Stage overlay and verify zero eager rich/executing/asttokens imports on plugin load.
+        receipt, _, overlay = self._prepare_and_run("isnap-on", inline_snapshot_lazy="on")
+        self.assertEqual(receipt["inline_snapshot_lazy"], "on")
+        self.assertEqual(receipt["inline_snapshot_plugin_path"], str(overlay / "inline_snapshot" / "pytest_plugin.py"))
+        self.assertEqual(len(receipt["inline_snapshot_hashes"]), len(lab.INLINE_SNAPSHOT_FILES))
+
+        probe = (
+            "import sys, pytest, inline_snapshot.pytest_plugin\n"
+            "heavy = [m for m in sys.modules if m.split('.')[0] in ('rich', 'executing', 'asttokens')]\n"
+            "assert not heavy, f'Unexpected eager heavy imports: {heavy}'\n"
+        )
+        env = {**os.environ, "PYTHONPATH": str(overlay)}
+        proc = subprocess.run([sys.executable, "-B", "-c", probe], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+        # Verify passing and failing/diffing snapshot() tests work identically.
+        snap_dir = self.root / "snap_proj"
+        snap_dir.mkdir()
+        (snap_dir / "test_snap_ok.py").write_text(
+            "from inline_snapshot import snapshot\n"
+            "def test_ok():\n"
+            "    assert {'k': [1, 2]} == snapshot({'k': [1, 2]})\n",
+            encoding="utf-8",
+        )
+        (snap_dir / "test_snap_diff.py").write_text(
+            "from inline_snapshot import snapshot\n"
+            "def test_diff():\n"
+            "    assert {'k': [1, 2, 3]} == snapshot({'k': [1, 2]})\n",
+            encoding="utf-8",
+        )
+        r_ok = subprocess.run([sys.executable, "-m", "pytest", "test_snap_ok.py"], cwd=snap_dir, env=env,
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
+        r_diff = subprocess.run([sys.executable, "-m", "pytest", "--inline-snapshot=report", "test_snap_diff.py"],
+                                cwd=snap_dir, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r_diff.returncode, 1, r_diff.stdout + r_diff.stderr)
+        self.assertIn("Fix snapshots", r_diff.stdout)
+        self.assertIn("[1, 2, 3]", r_diff.stdout)
 
 
 if __name__ == "__main__":

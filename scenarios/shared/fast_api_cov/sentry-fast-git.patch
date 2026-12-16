@@ -3,11 +3,14 @@ The MIT License (Copyright (c) 2018 Functional Software, Inc. dba Sentry).
 
 --- a/sentry_sdk/utils.py
 +++ b/sentry_sdk/utils.py
-@@ -121,7 +121,91 @@ def json_dumps(data: "Any") -> bytes:
+@@ -121,7 +121,96 @@ def json_dumps(data: "Any") -> bytes:
      return json.dumps(data, allow_nan=False, separators=(",", ":")).encode("utf-8")
  
  
-+def _fast_git_revision() -> "Optional[str]":
++_NO_GIT_REPO = object()
++
++
++def _fast_git_revision() -> "Any":
 +    if os.environ.get("GIT_DIR") or os.environ.get("GIT_WORK_TREE"):
 +        return None
 +    try:
@@ -33,7 +36,7 @@ The MIT License (Copyright (c) 2018 Functional Software, Inc. dba Sentry).
 +            break
 +        parent = os.path.dirname(cur)
 +        if parent == cur:
-+            return None
++            return _NO_GIT_REPO
 +        cur = parent
 +    try:
 +        with open(os.path.join(git_dir, "HEAD"), "r", encoding="utf-8") as fh:
@@ -90,6 +93,8 @@ The MIT License (Copyright (c) 2018 Functional Software, Inc. dba Sentry).
 +
  def get_git_revision() -> "Optional[str]":
 +    fast = _fast_git_revision()
++    if fast is _NO_GIT_REPO:
++        return None
 +    if fast is not None:
 +        return fast
      try:
