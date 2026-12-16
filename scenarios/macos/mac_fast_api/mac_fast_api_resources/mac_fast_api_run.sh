@@ -27,6 +27,8 @@ ANYIO_THREAD_CACHE="on"
 COLLECT_STAT_CACHE="on"
 XDIST_FAST_LOADGROUP="on"
 XDIST_FILE_DISPATCH="on"
+SOCKETSERVER_WAKEUP="off"
+XDIST_SLOW_INTERLEAVE="off"
 if [ "$#" -gt 0 ]; then shift; fi
 if [ "$#" -gt 0 ]; then shift; fi
 POSITION=0
@@ -40,7 +42,7 @@ while [ "$#" -gt 0 ]; do
             esac
             shift 2
             ;;
-        --python-jit|--cpu-only|--cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit|--cov-bulk-combine|--pytest-no-double-gc|--pytest-fast-ctrl-exit|--python-mimalloc|--anyio-thread-cache|--collect-stat-cache|--xdist-fast-loadgroup|--xdist-file-dispatch)
+        --python-jit|--cpu-only|--cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit|--cov-bulk-combine|--pytest-no-double-gc|--pytest-fast-ctrl-exit|--python-mimalloc|--anyio-thread-cache|--collect-stat-cache|--xdist-fast-loadgroup|--xdist-file-dispatch|--socketserver-wakeup|--xdist-slow-interleave)
             case "${2:-}" in
                 on|off) ;;
                 *) echo " ERROR - $1 requires on or off."; exit 1 ;;
@@ -64,6 +66,8 @@ while [ "$#" -gt 0 ]; do
                 --collect-stat-cache) COLLECT_STAT_CACHE="$2" ;;
                 --xdist-fast-loadgroup) XDIST_FAST_LOADGROUP="$2" ;;
                 --xdist-file-dispatch) XDIST_FILE_DISPATCH="$2" ;;
+                --socketserver-wakeup) SOCKETSERVER_WAKEUP="$2" ;;
+                --xdist-slow-interleave) XDIST_SLOW_INTERLEAVE="$2" ;;
             esac
             shift 2
             ;;
@@ -100,6 +104,10 @@ if [ "$PYTHON_JIT_SELECTION" = on ]; then
         3.14.10|3.15.2) ;;
         *) echo " ERROR - python_jit=on requires Python 3.14.10 or 3.15.2."; exit 1 ;;
     esac
+fi
+if [ "$XDIST_SLOW_INTERLEAVE" = on ] && [ "$XDIST_FILE_DISPATCH" != on ]; then
+    echo " ERROR - xdist_slow_interleave=on requires xdist_file_dispatch=on."
+    exit 1
 fi
 VENV_NAME=".venv"
 if [ "$TARGET_PYTHON_VERSION" != "3.12.10" ]; then VENV_NAME=".venv-$TARGET_PYTHON_VERSION"; fi
@@ -386,7 +394,8 @@ COVERAGE_HELPER="$SCRIPT_DIR/hobl_cov_lab.py"
     --cov-buffered-lines "$COV_BUFFERED_LINES" --xdist-no-dup-cov "$XDIST_NO_DUP_COV" \
     --cov-sysmon "$COV_SYSMON" --xdist-fast-worker-exit "$XDIST_FAST_WORKER_EXIT" --python-jit "$PYTHON_JIT_SELECTION" \
     --cov-bulk-combine "$COV_BULK_COMBINE" --pytest-no-double-gc "$PYTEST_NO_DOUBLE_GC" --pytest-fast-ctrl-exit "$PYTEST_FAST_CTRL_EXIT" --python-mimalloc "$PYTHON_MIMALLOC" \
-    --anyio-thread-cache "$ANYIO_THREAD_CACHE" --collect-stat-cache "$COLLECT_STAT_CACHE" --xdist-fast-loadgroup "$XDIST_FAST_LOADGROUP" --xdist-file-dispatch "$XDIST_FILE_DISPATCH"
+    --anyio-thread-cache "$ANYIO_THREAD_CACHE" --collect-stat-cache "$COLLECT_STAT_CACHE" --xdist-fast-loadgroup "$XDIST_FAST_LOADGROUP" --xdist-file-dispatch "$XDIST_FILE_DISPATCH" \
+    --socketserver-wakeup "$SOCKETSERVER_WAKEUP" --xdist-slow-interleave "$XDIST_SLOW_INTERLEAVE"
 if [ $? -ne 0 ]; then
     log " ERROR - Could not prepare coverage variant $COV_VARIANT; refusing to run."
     exit 1
@@ -439,7 +448,7 @@ case "$WORKERS" in
     *) DISTRIBUTION="no" ;;
 esac
 trace_mark phase.run_test.start || exit $?
-( export PYTHONMALLOC="$PYTEST_ALLOCATOR"
+( export PYTHONMALLOC="$PYTEST_ALLOCATOR" HOBL_XDIST_SLOW_INTERLEAVE="$XDIST_SLOW_INTERLEAVE"
   /usr/bin/time -p -o "$LOG_DIR/mac_fast_api_test_time.log" "$VENV_PYTHON" -m pytest -n "$WORKERS" --dist "$DISTRIBUTION" --cov --cov-context=test --cov-report=term tests scripts/tests > "$TEST_LOG" 2>&1
 )
 test_status=$?
@@ -503,6 +512,7 @@ EOF
     --cov-bulk-combine "$COV_BULK_COMBINE" --pytest-no-double-gc "$PYTEST_NO_DOUBLE_GC" --pytest-fast-ctrl-exit "$PYTEST_FAST_CTRL_EXIT" \
     --python-mimalloc "$PYTHON_MIMALLOC" \
     --anyio-thread-cache "$ANYIO_THREAD_CACHE" --collect-stat-cache "$COLLECT_STAT_CACHE" --xdist-fast-loadgroup "$XDIST_FAST_LOADGROUP" --xdist-file-dispatch "$XDIST_FILE_DISPATCH" \
+    --socketserver-wakeup "$SOCKETSERVER_WAKEUP" --xdist-slow-interleave "$XDIST_SLOW_INTERLEAVE" \
     --python-jit "$PYTHON_JIT_SELECTION" \
     --trials "$ROOT_LOG_DIR/mac_fast_api_cov_trials.jsonl" --receipt "$LOG_DIR/mac_fast_api_cov_receipt.json" \
     --workers "$WORKERS" --loop "$LOOP_NUM" --exit-code "$test_status"

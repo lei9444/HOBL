@@ -47,6 +47,8 @@ class MacFastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'collect_stat_cache', 'on', desc="Reduce collection filesystem work with scoped caches and coverage matcher reuse.", valOptions=['off', 'on'])
     Params.setDefault(module, 'xdist_fast_loadgroup', 'on', desc="Optimize xdist loadscope/loadgroup with O(1) index and pending tracking while preserving stock 1-by-1 scheduling.", valOptions=['off', 'on'])
     Params.setDefault(module, 'xdist_file_dispatch', 'on', desc="Use controller file-unit discovery with on-demand worker collection and time-adaptive sub-file splitting.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'socketserver_wakeup', 'off', desc="Wake socketserver.BaseServer.serve_forever immediately on shutdown() instead of waiting for poll_interval (off, on); independent of opt_profile.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'xdist_slow_interleave', 'off', desc="Propagate slow hints from referenced local packages (e.g. docs_src) and interleave slow slices with normal file units (off, on); independent of opt_profile.", valOptions=['off', 'on'])
     Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
 
     def _ensure_askpass(self):
@@ -125,7 +127,8 @@ class MacFastApi(core.app_scenario.Scenario):
         if self.xdist_fast_worker_exit not in ('off', 'on'):
             raise ValueError(f"{self.module}:xdist_fast_worker_exit must be 'off' or 'on'.")
         for name in ('cov_bulk_combine', 'pytest_no_double_gc', 'pytest_fast_ctrl_exit', 'python_mimalloc',
-                     'anyio_thread_cache', 'collect_stat_cache', 'xdist_fast_loadgroup', 'xdist_file_dispatch'):
+                     'anyio_thread_cache', 'collect_stat_cache', 'xdist_fast_loadgroup', 'xdist_file_dispatch',
+                     'socketserver_wakeup', 'xdist_slow_interleave'):
             value = Params.get(self.module, name)
             if value not in ('off', 'on'):
                 raise ValueError(f"{self.module}:{name} must be 'off' or 'on'.")
@@ -141,8 +144,10 @@ class MacFastApi(core.app_scenario.Scenario):
         if self.opt_profile != 'custom':
             for name, enabled_value in optimizations.items():
                 setattr(self, name, enabled_value if self.opt_profile == 'all' else ('stock' if name == 'cov_variant' else 'off'))
+        if self.xdist_slow_interleave == 'on' and self.xdist_file_dispatch != 'on':
+            raise ValueError(f"{self.module}:xdist_slow_interleave=on requires xdist_file_dispatch=on.")
         logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,
-                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'cpu_only', 'python_jit', 'python_mimalloc')))
+                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'socketserver_wakeup', 'xdist_slow_interleave', 'cpu_only', 'python_jit', 'python_mimalloc')))
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -229,7 +234,8 @@ class MacFastApi(core.app_scenario.Scenario):
                          "--cov-bulk-combine", self.cov_bulk_combine, "--pytest-no-double-gc", self.pytest_no_double_gc,
                          "--pytest-fast-ctrl-exit", self.pytest_fast_ctrl_exit, "--python-mimalloc", self.python_mimalloc,
                          "--anyio-thread-cache", self.anyio_thread_cache, "--collect-stat-cache", self.collect_stat_cache,
-                         "--xdist-fast-loadgroup", self.xdist_fast_loadgroup, "--xdist-file-dispatch", self.xdist_file_dispatch])
+                         "--xdist-fast-loadgroup", self.xdist_fast_loadgroup, "--xdist-file-dispatch", self.xdist_file_dispatch,
+                         "--socketserver-wakeup", self.socketserver_wakeup, "--xdist-slow-interleave", self.xdist_slow_interleave])
             if i + 1 == self.trace_loop:
                 args.extend([self.trace_dir, self.trace_token])
                 self.trace_pending = True

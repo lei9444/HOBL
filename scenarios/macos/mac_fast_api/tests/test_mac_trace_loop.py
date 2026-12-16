@@ -26,7 +26,8 @@ RESOURCES = SCENARIO / 'mac_fast_api_resources'
 CROSS_PLATFORM_SWITCHES = ('cov_numbits', 'cov_sqlite_keepopen', 'xdist_parallel_start',
                            'xdist_early_exit', 'cov_buffered_lines', 'xdist_no_dup_cov', 'cov_sysmon', 'xdist_fast_worker_exit',
                            'cov_bulk_combine', 'pytest_no_double_gc', 'pytest_fast_ctrl_exit', 'python_mimalloc',
-                           'anyio_thread_cache', 'collect_stat_cache', 'xdist_fast_loadgroup', 'xdist_file_dispatch')
+                           'anyio_thread_cache', 'collect_stat_cache', 'xdist_fast_loadgroup', 'xdist_file_dispatch',
+                           'socketserver_wakeup', 'xdist_slow_interleave')
 SHARED_FILES = ['hobl_cov_lab.py', 'hobl_cpu_probe.py', 'report-reuse.patch', 'coverage-bitmap.patch',
                 'coverage-numbits.patch', 'coverage-sqlite-keepopen.patch', 'coverage-buffered-lines.patch',
                 'xdist-parallel-start.patch', 'xdist-early-exit.patch', 'xdist-no-dup-cov.patch',
@@ -38,10 +39,13 @@ SHARED_FILES = ['hobl_cov_lab.py', 'hobl_cpu_probe.py', 'report-reuse.patch', 'c
                 'hobl_xdist_file_dispatch.py', 'xdist-file-dispatch.patch', 'pytest-direct-file-collect.patch']
 
 
+DEFAULT_OFF_SWITCHES = ('python_mimalloc', 'socketserver_wakeup', 'xdist_slow_interleave')
+
+
 def switch_args(values=None):
     values = values or {}
     return [token for name in CROSS_PLATFORM_SWITCHES
-            for token in ('--' + name.replace('_', '-'), values.get(name, 'off' if name == 'python_mimalloc' else 'on'))]
+            for token in ('--' + name.replace('_', '-'), values.get(name, 'off' if name in DEFAULT_OFF_SWITCHES else 'on'))]
 
 
 def load(name, path):
@@ -77,7 +81,7 @@ class HostTests(unittest.TestCase):
         s._check_remote_file_exists = Mock(return_value=True)
 
     def test_optimization_profiles_resolve_exact_values_and_log_forwarded_switches(self):
-        presets = tuple(name for name in CROSS_PLATFORM_SWITCHES if name != 'python_mimalloc')
+        presets = tuple(name for name in CROSS_PLATFORM_SWITCHES if name not in ('python_mimalloc', 'socketserver_wakeup', 'xdist_slow_interleave'))
         all_on = dict(cov_variant='combined', **dict.fromkeys(presets, 'on'))
         stock = dict(cov_variant='stock', **dict.fromkeys(presets, 'off'))
         self.assertEqual(self.values['mac_fast_api', 'opt_profile'], 'custom')
@@ -99,7 +103,7 @@ class HostTests(unittest.TestCase):
                     self.assertEqual({name: getattr(s, name) for name in all_on}, expected)
                     profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
                     logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
-                    self.assertEqual(logged, {**expected, 'cpu_only': 'off', 'python_jit': 'off', 'python_mimalloc': 'off'})
+                    self.assertEqual(logged, {**expected, 'socketserver_wakeup': 'off', 'xdist_slow_interleave': 'off', 'cpu_only': 'off', 'python_jit': 'off', 'python_mimalloc': 'off'})
                     self.assertEqual({name: self.values['mac_fast_api', name] for name in all_on}, individual)
                     s.checkPrepStatus.assert_called_once_with(['mac_fast_api11_py3_13_17'])
                     s.runTest()
@@ -332,13 +336,13 @@ class HostTests(unittest.TestCase):
 
     def test_cross_platform_switches_validate_before_remote_operations(self):
         for name in CROSS_PLATFORM_SWITCHES:
-            self.assertEqual(self.values['mac_fast_api', name], 'off' if name == 'python_mimalloc' else 'on')
+            self.assertEqual(self.values['mac_fast_api', name], 'off' if name in DEFAULT_OFF_SWITCHES else 'on')
             for value in ('', 'ON', 'invalid', 'off --other'):
                 with self.subTest(name=name, value=value):
                     self.values['mac_fast_api', name] = value
                     with self.assertRaisesRegex(ValueError, name):
                         self.scenario.setUp()
-            self.values['mac_fast_api', name] = 'on'
+            self.values['mac_fast_api', name] = 'off' if name in DEFAULT_OFF_SWITCHES else 'on'
         for name in ('cov_winabs', 'realpath_variant', 'proactor_wakeup', 'win_nt_finalpath'):
             self.assertNotIn(('mac_fast_api', name), self.values)
         self.scenario._call.assert_not_called()
@@ -352,7 +356,8 @@ class HostTests(unittest.TestCase):
         self.values['mac_fast_api', 'workers'] = '2'
         for selection, name in itertools.product(('0', '2'), CROSS_PLATFORM_SWITCHES):
             with self.subTest(trace_loop=selection, switch=name):
-                values = {key: 'off' if key == name else 'on' for key in CROSS_PLATFORM_SWITCHES}
+                values = {key: ('off' if key in DEFAULT_OFF_SWITCHES else 'on') for key in CROSS_PLATFORM_SWITCHES}
+                values[name] = 'on' if name in DEFAULT_OFF_SWITCHES else 'off'
                 self.values.update({('mac_fast_api', key): value for key, value in values.items()})
                 self.values['mac_fast_api', 'trace_loop'] = selection
                 s._call.reset_mock()
@@ -1048,10 +1053,10 @@ exit 7
             ['auto', '2', '/trace/dir', 'token', 'stock', 'unexpected'],
             ['auto', '2', '--unknown', 'on'],
         ]
-        defaults = ['off' if name == 'python_mimalloc' else 'on' for name in CROSS_PLATFORM_SWITCHES]
+        defaults = ['off' if name in DEFAULT_OFF_SWITCHES else 'on' for name in CROSS_PLATFORM_SWITCHES]
         accepted = [(args, expected + defaults) for args, expected in accepted]
         for name in CROSS_PLATFORM_SWITCHES:
-            value = 'on' if name == 'python_mimalloc' else 'off'
+            value = 'on' if name in DEFAULT_OFF_SWITCHES else 'off'
             options = switch_args({name: value})
             expected = ['2', '3', 'combined', '/trace/dir', 'token']
             expected += [value if key == name else default for key, default in zip(CROSS_PLATFORM_SWITCHES, defaults)]
@@ -1062,6 +1067,7 @@ exit 7
             flag = '--' + name.replace('_', '-')
             rejected.extend([['auto', '1', flag], ['auto', '1', 'combined', flag, '--other']])
             rejected.extend(['auto', '1', 'combined', flag, value] for value in ('', 'ON', 'invalid', 'on;exit 0'))
+        rejected.append(['auto', '1', '--xdist-file-dispatch', 'off', '--xdist-slow-interleave', 'on'])
         off_args = switch_args(dict.fromkeys(CROSS_PLATFORM_SWITCHES, 'off'))
         accepted.extend([
             (['auto', '1'] + off_args, ['auto', '1', 'combined', '', ''] + ['off'] * len(CROSS_PLATFORM_SWITCHES)),
@@ -1273,7 +1279,7 @@ fixture_python() {
                 --metrics) metrics="$2" ;;
                 --trials) trials="$2" ;;
                 --receipt) receipt="$2" ;;
-                --cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit|--cov-bulk-combine|--pytest-no-double-gc|--pytest-fast-ctrl-exit|--python-mimalloc|--anyio-thread-cache|--collect-stat-cache|--xdist-fast-loadgroup|--xdist-file-dispatch)
+                --cov-numbits|--cov-sqlite-keepopen|--xdist-parallel-start|--xdist-early-exit|--cov-buffered-lines|--xdist-no-dup-cov|--cov-sysmon|--xdist-fast-worker-exit|--cov-bulk-combine|--pytest-no-double-gc|--pytest-fast-ctrl-exit|--python-mimalloc|--anyio-thread-cache|--collect-stat-cache|--xdist-fast-loadgroup|--xdist-file-dispatch|--socketserver-wakeup|--xdist-slow-interleave)
                     printf '%s %s\n' "$1" "$2" >> "$action-options.log" ;;
             esac
             shift 2
