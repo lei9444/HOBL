@@ -13,8 +13,7 @@ param(
     [string]$BoostPolicy = '',
     [string]$HeteroContainment = '',
     [string]$MinState = '',
-    [string]$MinState1 = '',
-    [string]$IdleDisable = ''
+    [string]$MinState1 = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -46,7 +45,6 @@ function Get-PpmTargets {
     $hetero = ConvertTo-OptionalPpmInt 'HeteroContainment' $HeteroContainment 1
     $minStateVal = ConvertTo-OptionalPpmInt 'MinState' $MinState 100
     $minState1Val = ConvertTo-OptionalPpmInt 'MinState1' $MinState1 100
-    $idleDisableVal = ConvertTo-OptionalPpmInt 'IdleDisable' $IdleDisable 1
     return @(
         @{ Name = 'CPMINCORES';              Guid = '0cc5b647-c1df-4637-891a-dec35c318583'; Value = $CpMinCores;  Max = 100; Core = $true;  Active = $true },
         @{ Name = 'CPMINCORES1';             Guid = '0cc5b647-c1df-4637-891a-dec35c318584'; Value = $(if ($null -ne $cp1) { $cp1 } else { $CpMinCores }); Max = 100; Core = $true; Active = $true },
@@ -57,8 +55,7 @@ function Get-PpmTargets {
         @{ Name = 'PERFBOOSTPOL';            Guid = '45bcc044-d885-43e2-8605-ee0ec6e96b59'; Value = $boost;       Max = 100; Core = $false; Active = ($null -ne $boost) },
         @{ Name = 'HETEROCONTAINMENTPOLICY'; Guid = '60fbe21b-efd9-49f2-b066-8674d8e9f423'; Value = $hetero;      Max = 1;   Core = $false; Active = ($null -ne $hetero) },
         @{ Name = 'PROCTHROTTLEMIN';         Guid = '893dee8e-2bef-41e0-89c6-b55d0929964c'; Value = $minStateVal; Max = 100; Core = $false; Active = ($null -ne $minStateVal) },
-        @{ Name = 'PROCTHROTTLEMIN1';        Guid = '893dee8e-2bef-41e0-89c6-b55d0929964d'; Value = $(if ($null -ne $minState1Val) { $minState1Val } else { $minStateVal }); Max = 100; Core = $false; Active = ($null -ne $minState1Val -or $null -ne $minStateVal) },
-        @{ Name = 'IDLEDISABLE';             Guid = '5d76a2ca-e8c0-402f-a133-2158492d58ad'; Value = $idleDisableVal; Max = 1; Core = $false; Active = ($null -ne $idleDisableVal) }
+        @{ Name = 'PROCTHROTTLEMIN1';        Guid = '893dee8e-2bef-41e0-89c6-b55d0929964d'; Value = $(if ($null -ne $minState1Val) { $minState1Val } else { $minStateVal }); Max = 100; Core = $false; Active = ($null -ne $minState1Val -or $null -ne $minStateVal) }
     )
 }
 

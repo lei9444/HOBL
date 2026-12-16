@@ -34,8 +34,8 @@ untuned FastAPI baseline. This is AC-only tuning:
 `PERFEPP1`), `boost_policy` (0-100, sets `PERFBOOSTPOL`),
 `hetero_containment` (0=Disabled, 1=Enabled, sets `HETEROCONTAINMENTPOLICY`),
 `min_state` (0-100, sets `PROCTHROTTLEMIN` and `PROCTHROTTLEMIN1` unless
-`min_state1` overrides), `min_state1` (0-100, independent `PROCTHROTTLEMIN1`
-override), and `idle_disable` (0=Enable idle, 1=Disable idle, sets `IDLEDISABLE`). Values are read at `initCallback`, after CLI
+`min_state1` overrides), and `min_state1` (0-100, independent `PROCTHROTTLEMIN1`
+override). Values are read at `initCallback`, after CLI
 overrides, and applied at `testBeginCallback`, after power-mode initialization.
 No default global tools, measured commands or prep versions change. FastAPI's
 scenario-owned Apply runs after base scenario setup and power-mode initialization;

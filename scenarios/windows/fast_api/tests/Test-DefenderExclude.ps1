@@ -38,7 +38,7 @@ try {
 } finally { $process.Dispose() }
 $binding = [scriptblock]::Create($ast.ParamBlock.Extent.Text + "`n`$PythonVersion")
 Assert ((& $binding -Action Apply) -eq '3.13.17') 'Default Python version changed.'
-foreach ($version in '3.12.10', '3.13.17', '3.14.10', '3.15.2') {
+foreach ($version in '3.12.10', '3.13.17') {
     Assert ((& $binding -Action Apply -PythonVersion $version) -eq $version) 'Supported Python version rejected.'
 }
 foreach ($definition in $ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] }) {
@@ -259,7 +259,7 @@ try {
     $Action = 'Restore'; Invoke-FastApiDefender
     Assert ($model.Paths.Count + $model.Processes.Count -eq 0) 'Drive exclusions were not restored.'
 
-    foreach ($version in '3.12.10', '3.13.17', '3.14.10', '3.15.2') {
+    foreach ($version in '3.12.10', '3.13.17') {
         foreach ($suffix in '', '-arm') {
             Reset-Case "version-$version$suffix"
             $PythonVersion = $version
@@ -278,7 +278,7 @@ try {
     Expect-Failure { Get-DefenderTargets } 'base Python is missing'
     Reset-Case 'wrong-home'
     $WorkloadDrive = 'Q:'
-    $model.Home = 'Q:\hobl_workloads\fast_api\python-3.14.10-arm'
+    $model.Home = 'Q:\hobl_workloads\fast_api\python-3.12.10-arm'
     Expect-Failure { Invoke-FastApiDefender } 'matching private workload runtime'
     Assert ($model.Reads -eq 0) 'Wrong-runtime config reached Defender.'
 

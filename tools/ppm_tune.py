@@ -20,7 +20,6 @@ class Tool(Scenario):
     Params.setDefault(module, 'hetero_containment', '', desc="Optional HETEROCONTAINMENTPOLICY AC setting (0=Disabled, 1=Enabled; empty leaves unchanged).")
     Params.setDefault(module, 'min_state', '', desc="Optional PROCTHROTTLEMIN (and PROCTHROTTLEMIN1 unless min_state1 overrides) AC setting (0-100; empty leaves unchanged).")
     Params.setDefault(module, 'min_state1', '', desc="Optional Class 1 PROCTHROTTLEMIN1 AC override (0-100; can be set independently of min_state).")
-    Params.setDefault(module, 'idle_disable', '', desc="Optional IDLEDISABLE AC setting (0=Enable idle, 1=Disable idle; empty leaves unchanged).")
 
     _is_windows = False
     _ppm = None
@@ -46,7 +45,6 @@ class Tool(Scenario):
             hetero_containment=Params.get(self.module, 'hetero_containment'),
             min_state=Params.get(self.module, 'min_state'),
             min_state1=Params.get(self.module, 'min_state1'),
-            idle_disable=Params.get(self.module, 'idle_disable'),
         )
         self._ppm = PpmTuning(self, settings)
         self._ppm.upload()

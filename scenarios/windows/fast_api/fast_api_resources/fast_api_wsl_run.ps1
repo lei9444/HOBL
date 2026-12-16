@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory)][string]$startTime,
     [ValidatePattern('\A(?:auto|[0-9]+)\z')][string]$Workers = 'auto',
     [ValidateRange(1, 2147483647)][int]$LoopNum = 1,
-    [ValidateSet('3.12.10', '3.13.17', '3.14.10', '3.15.2')][string]$PythonVersion = '3.13.17',
+    [ValidateSet('3.12.10', '3.13.17')][string]$PythonVersion = '3.13.17',
     [ValidatePattern('\A(?:[A-Za-z0-9][A-Za-z0-9._-]{0,63})?\z')][string]$Distro = '',
     [Parameter(Mandatory)][ValidatePattern('\Afast_api13_wsl[A-Za-z0-9._-]*\.ready\z')][string]$PrepReceipt,
     [ValidateSet('off', 'on')][string]$CpuOnly = 'off',
@@ -21,13 +21,11 @@ param(
     [ValidateSet('off', 'on')][string]$CovBulkCombine = 'on',
     [ValidateSet('off', 'on')][string]$PytestNoDoubleGc = 'on',
     [ValidateSet('off', 'on')][string]$PytestFastCtrlExit = 'on',
-    [ValidateSet('off', 'on')][string]$PythonMimalloc = 'off',
     [ValidateSet('off', 'on')][string]$AnyioThreadCache = 'on',
     [ValidateSet('off', 'on')][string]$CollectStatCache = 'on',
     [ValidateSet('off', 'on')][string]$XdistFastLoadgroup = 'on',
     [ValidateSet('off', 'on')][string]$XdistFileDispatch = 'on',
     [ValidateSet('off', 'on')][string]$SocketserverWakeup = 'off',
-    [ValidateSet('off', 'on')][string]$XdistSlowInterleave = 'off',
     [string]$TraceConfig = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -67,10 +65,10 @@ $arguments = @('-d', $context.Distro, '-u', $context.User, '--exec', 'bash', "$(
     '--cov-buffered-lines', $CovBufferedLines, '--xdist-no-dup-cov', $XdistNoDupCov,
     '--cov-sysmon', $CovSysmon, '--xdist-fast-worker-exit', $XdistFastWorkerExit,
     '--cov-bulk-combine', $CovBulkCombine, '--pytest-no-double-gc', $PytestNoDoubleGc,
-    '--pytest-fast-ctrl-exit', $PytestFastCtrlExit, '--python-mimalloc', $PythonMimalloc,
+    '--pytest-fast-ctrl-exit', $PytestFastCtrlExit,
     '--anyio-thread-cache', $AnyioThreadCache, '--collect-stat-cache', $CollectStatCache,
     '--xdist-fast-loadgroup', $XdistFastLoadgroup, '--xdist-file-dispatch', $XdistFileDispatch,
-    '--socketserver-wakeup', $SocketserverWakeup, '--xdist-slow-interleave', $XdistSlowInterleave)
+    '--socketserver-wakeup', $SocketserverWakeup)
 $state = @{ Started = $false; Stopped = $false; ExitCode = 1 }
 $callback = {
     param($line, $process)

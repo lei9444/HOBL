@@ -14,10 +14,6 @@ from time import perf_counter_ns
 
 
 SOURCE_SHA256 = {
-    (3, 15, 2): {
-        "stock": "dd1dd79af505c9324fe455fa766a48c0fa7d91ac6e08d99f4e73a375c2fa6c83",
-        "exact": "bf74cb59ead5b8c2c78c97d16c741c27f6553349bcd868bc1b3018e75fa7a75e",
-    },
     (3, 12, 10): {
         "stock": "0ddb6ebfe8cb6e2d2af73136a0792bd99c951a909635d79fe9d931980ed2986e",
         "exact": "e86de2efdc74fbe159399039a0daa783b693565f4a8ddbd8d70513d88ad20f91",
@@ -26,16 +22,8 @@ SOURCE_SHA256 = {
         "stock": "724d595af8f305ffd58e957a4001bdd7ea1a407576731b496ab03b345762e515",
         "exact": "f74f9a68d2c20a708f6d5629629687241870b1564723a4a2603fdff4cba93539",
     },
-    (3, 14, 10): {
-        "stock": "724d595af8f305ffd58e957a4001bdd7ea1a407576731b496ab03b345762e515",
-        "exact": "f74f9a68d2c20a708f6d5629629687241870b1564723a4a2603fdff4cba93539",
-    },
 }
 CODE_SHA256 = {
-    (3, 15, 2): {
-        "stock": "c6cc71d1b263bc8d0c2460a936ce3a87a4c083603daf54f829e84c3362e29f76",
-        "exact": "35de8b96f8c578948d1b073b3aa9b66ff4f1fdec54f352ab46a00e47f01b9c88",
-    },
     (3, 12, 10): {
         "stock": "85fc0a53f086f345e4a1fe54827641bb05689c6cb42edab45f81ee0a706b1f87",
         "exact": "e1262d03abf1eab340060dd94240c6cc8c8a1b6297d284cf33d4373af580de18",
@@ -44,16 +32,10 @@ CODE_SHA256 = {
         "stock": "f7e9111b2350f4a29383e459e3bb212fa34c9302fa384932bc01b93b72fb3a21",
         "exact": "87cbd59f541b478607dc9da0c4279bd6d18370cf4e7919cf78f507e9b907163e",
     },
-    (3, 14, 10): {
-        "stock": "e57e054e7e07f73dc60bd4f94edc8a427bb1dd372962ed63f838318a8720d6e9",
-        "exact": "c309357a2e39113a47e6c585cd12f1777d659d7a6d7f9385aa0554d7d8edcd1b",
-    },
 }
 PATCHES = {
-    (3, 15, 2): "ntpath-315-realpath.patch",
     (3, 12, 10): "ntpath-312-realpath.patch",
     (3, 13, 17): "ntpath-313-realpath.patch",
-    (3, 14, 10): "ntpath-313-realpath.patch",
 }
 _activation = None
 
@@ -69,7 +51,7 @@ def read(path):
 def check_runtime():
     version = sys.version_info[:3]
     if sys.platform != "win32" or sys.implementation.name != "cpython" or version not in PATCHES:
-        raise ValueError("The realpath overlay requires Windows CPython 3.12.10, 3.13.17, 3.14.10 or 3.15.2")
+        raise ValueError("The realpath overlay requires Windows CPython 3.12.10 or 3.13.17")
     return version
 
 

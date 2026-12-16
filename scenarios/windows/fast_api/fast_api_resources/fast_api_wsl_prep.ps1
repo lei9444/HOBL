@@ -2,7 +2,7 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 #Requires -Version 7.0
 param(
-    [ValidateSet('3.12.10', '3.13.17', '3.14.10', '3.15.2')][string]$PythonVersion = '3.13.17',
+    [ValidateSet('3.12.10', '3.13.17')][string]$PythonVersion = '3.13.17',
     [ValidatePattern('\A(?:[A-Za-z0-9][A-Za-z0-9._-]{0,63})?\z')][string]$Distro = '',
     [Parameter(Mandatory)][ValidatePattern('\Afast_api13_wsl[A-Za-z0-9._-]*\.ready\z')][string]$PrepReceipt,
     [switch]$CheckReady

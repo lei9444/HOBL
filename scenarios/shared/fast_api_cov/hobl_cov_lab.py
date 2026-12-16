@@ -106,7 +106,7 @@ LOADSCOPE_SHA256 = {
     "stock": "1eb3b1031d74b120e0537593a7cfcedc9ca8142d41eda0eb22c3df6dc8dc0951",
     "fast_loadgroup": "2490988ce5c6e6d6ca8daf8360a931ad5bfebdeb2e4033c57e386c58cea1f16e",
 }
-FILE_DISPATCH_HELPER_SHA256 = "959d6182eae5fe16528c5638ff78bd5a4e69f4f430d4fc9765466edf2bfa88e3"
+FILE_DISPATCH_HELPER_SHA256 = "9d8381775b6f57974d4c89490c6860989202bd86a18173f3f74e4a69b6d19040"
 PYTEST_MAIN_SHA256 = {
     "stock": "8ee2725057ff1811e2ae9ebdf1befb7518195f8f333f9f8ca024d76a4b80780e",
     "direct_collect": "8d390bfc92baf30af2dd56bf4acbd6362a7a6ae269fb26d1304864eb83605557",
@@ -127,8 +127,7 @@ NUMBITS_SHA256 = {
 }
 VARIANTS = {"stock": ("stock", "stock"), "reuse": ("reuse", "stock"), "combined": ("reuse", "bitmap")}
 TIMINGS = ("coverage_report_time_s", "coverage_bitmap_read_time_s")
-FINALPATH_SHA256 = "f5749347e8329cff1c40b9ddd99274f7c9e476c37c9820309f9be9962b62ccb5"
-JIT_SELECTION = "on" if os.environ.get("PYTHON_JIT") == "1" else "off"
+FINALPATH_SHA256 = "585ad4a9162b0690631d9bc764a35d8e64222cbd5c9a13163bc0fc90f396f3e8"
 WIN_STDLIB_SHA256 = "03e15af2d3aaa0820662864e078e93a69817b8a3341ba7be96bda54131d702f3"
 THREAD_FILES = {
     "anyio/from_thread.py": ("258b1b68268807f222b7a90d86d5d2b5e246b783dc43b9dcab49c8a5c7a522b8", "d6a3c69519d2c7e8e666971965c161da61271c47a89bba1994bb43fe6f658843"),
@@ -342,24 +341,6 @@ def prepare_startup(overlay, proactor_wakeup, win_nt_finalpath, win_fast_platfor
         f"except Exception as error:\n    raise SystemExit(' ERROR - {label} startup activation: ' + str(error)) from error\n"
         for module, label in modules)
     (overlay / "sitecustomize.py").write_text(startup, encoding="utf-8")
-
-
-def select_mimalloc(requested):
-    if requested == "off":
-        return "off"
-    if sys.version_info < (3, 13):
-        print("python_mimalloc=on unavailable before Python 3.13; effective=off")
-        return "off"
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("PYTHON")}
-    env["PYTHONMALLOC"] = "mimalloc"
-    # -I/-E ignore PYTHONMALLOC and would make an unsupported allocator look supported.
-    probe = subprocess.run([sys.executable, "-s", "-P", "-B", "-c", "pass"],
-                           env=env, capture_output=True, text=True, errors="replace", timeout=30)
-    if probe.returncode:
-        print(f"python_mimalloc=on probe failed ({probe.returncode}); effective=off: {probe.stderr.strip()}")
-        return "off"
-    print("python_mimalloc=on verified; effective=on")
-    return "on"
 
 
 def check_finalpath_loaded(overlay):
@@ -577,13 +558,13 @@ def xdist_remote_variant(fast_exit, file_dispatch="off"):
 def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="off", cov_numbits="off",
             cov_sqlite_keepopen="off", xdist_parallel_start="off", xdist_early_exit="off", cov_buffered_lines="off",
             xdist_no_dup_cov="off", win_nt_finalpath="off", protobuf_upb="off", protobuf_cache=None, protobuf_index_url=None,
-            cov_sysmon="off", xdist_fast_worker_exit="off", python_jit=JIT_SELECTION,
+            cov_sysmon="off", xdist_fast_worker_exit="off",
             cov_bulk_combine="off", pytest_no_double_gc="off", pytest_fast_ctrl_exit="off", pytest_parallel_rmrf="off",
-            win_fast_platform="off", win_lazy_mimetypes="off", python_mimalloc="off",
+            win_fast_platform="off", win_lazy_mimetypes="off",
             win_timeout_watchdog="off", win_venv_symlink="off", anyio_thread_cache="off", collect_stat_cache="off",
             xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off",
             argon2_neon="off", argon2_cache=None, argon2_index_url=None,
-            socketserver_wakeup="off", xdist_slow_interleave="off"):
+            socketserver_wakeup="off"):
     if overlay.name not in VARIANTS:
         raise ValueError(f"Unknown coverage lab variant: {overlay.name}")
     if (cov_winabs not in ("off", "on") or realpath_variant not in ("off", "stock", "exact")
@@ -592,15 +573,13 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
             or xdist_early_exit not in ("off", "on") or cov_buffered_lines not in ("off", "on")
             or xdist_no_dup_cov not in ("off", "on") or win_nt_finalpath not in ("off", "on")
             or protobuf_upb not in ("off", "on") or cov_sysmon not in ("off", "on")
-            or xdist_fast_worker_exit not in ("off", "on") or python_jit not in ("off", "on")
+            or xdist_fast_worker_exit not in ("off", "on")
             or any(value not in ("off", "on") for value in (cov_bulk_combine, pytest_no_double_gc, pytest_fast_ctrl_exit, pytest_parallel_rmrf,
-                                                            win_fast_platform, win_lazy_mimetypes, python_mimalloc,
+                                                            win_fast_platform, win_lazy_mimetypes,
                                                             win_timeout_watchdog, win_venv_symlink, anyio_thread_cache, collect_stat_cache,
                                                             xdist_fast_loadgroup, win_direct_git, xdist_file_dispatch, argon2_neon,
-                                                            socketserver_wakeup, xdist_slow_interleave))):
+                                                            socketserver_wakeup))):
         raise ValueError("Invalid Windows path optimization selection")
-    if xdist_slow_interleave == "on" and xdist_file_dispatch != "on":
-        raise ValueError("xdist_slow_interleave=on requires xdist_file_dispatch=on")
     if (cov_winabs != "off" or realpath_variant != "off" or proactor_wakeup != "off" or win_nt_finalpath != "off") and sys.platform != "win32":
         raise ValueError("Path optimizations require Windows")
     if protobuf_upb == "on":
@@ -614,7 +593,6 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
     if "on" in (win_timeout_watchdog, win_venv_symlink, win_direct_git) and sys.platform != "win32":
         raise ValueError("Watchdog/venv symlink/direct Git controls require native Windows")
     venv_symlink_identity(win_venv_symlink, probe=True)
-    effective_mimalloc = select_mimalloc(python_mimalloc)
     thread_settings = dict(win_timeout_watchdog=win_timeout_watchdog, win_venv_symlink=win_venv_symlink,
                            anyio_thread_cache=anyio_thread_cache, collect_stat_cache=collect_stat_cache,
                            xdist_file_dispatch=xdist_file_dispatch)
@@ -788,13 +766,13 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
          "cov_buffered_lines": cov_buffered_lines, "xdist_no_dup_cov": xdist_no_dup_cov,
          "win_nt_finalpath": win_nt_finalpath, "protobuf_upb": protobuf_upb,
          "cov_sysmon": cov_sysmon, "xdist_fast_worker_exit": xdist_fast_worker_exit,
-         "python_jit": python_jit, "cov_bulk_combine": cov_bulk_combine, **pytest_settings,
+         "cov_bulk_combine": cov_bulk_combine, **pytest_settings,
          "win_fast_platform": win_fast_platform, "win_lazy_mimetypes": win_lazy_mimetypes,
-         "python_mimalloc": python_mimalloc, "python_mimalloc_effective": effective_mimalloc, **thread_settings,
+         **thread_settings,
          "xdist_fast_loadgroup": xdist_fast_loadgroup, "win_direct_git": win_direct_git,
          "argon2_neon": argon2_neon,
-         "socketserver_wakeup": socketserver_wakeup, "xdist_slow_interleave": xdist_slow_interleave}), encoding="utf-8")
-    if "on" in (win_fast_platform, win_lazy_mimetypes, python_mimalloc,
+         "socketserver_wakeup": socketserver_wakeup}), encoding="utf-8")
+    if "on" in (win_fast_platform, win_lazy_mimetypes,
                 win_timeout_watchdog, win_venv_symlink, anyio_thread_cache, collect_stat_cache,
                 xdist_fast_loadgroup, win_direct_git, xdist_file_dispatch):
         (overlay / "runtime_receipts").mkdir()
@@ -815,34 +793,28 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
 def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="off", cov_numbits="off",
              cov_sqlite_keepopen="off", xdist_parallel_start="off", xdist_early_exit="off", cov_buffered_lines="off",
              xdist_no_dup_cov="off", win_nt_finalpath="off", protobuf_upb="off", cov_sysmon="off", xdist_fast_worker_exit="off",
-             python_jit=JIT_SELECTION, cov_bulk_combine="off", pytest_no_double_gc="off",
+             cov_bulk_combine="off", pytest_no_double_gc="off",
              pytest_fast_ctrl_exit="off", pytest_parallel_rmrf="off",
-             win_fast_platform="off", win_lazy_mimetypes="off", python_mimalloc="off", python_mimalloc_effective=None,
+             win_fast_platform="off", win_lazy_mimetypes="off",
              win_timeout_watchdog="off", win_venv_symlink="off", anyio_thread_cache="off", collect_stat_cache="off",
              xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off", argon2_neon="off",
-             socketserver_wakeup="off", xdist_slow_interleave="off"):
+             socketserver_wakeup="off"):
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
-    effective_mimalloc = settings.get("python_mimalloc_effective")
-    if python_mimalloc_effective is not None and python_mimalloc_effective != effective_mimalloc:
-        raise ValueError("Effective mimalloc selection changed")
-    if effective_mimalloc not in ("off", "on") or (effective_mimalloc == "on" and (python_mimalloc != "on" or sys.version_info < (3, 13))):
-        raise ValueError("Invalid effective mimalloc selection")
     if settings != {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup,
                     "cov_numbits": cov_numbits, "cov_sqlite_keepopen": cov_sqlite_keepopen,
                     "xdist_parallel_start": xdist_parallel_start, "xdist_early_exit": xdist_early_exit,
                     "cov_buffered_lines": cov_buffered_lines, "xdist_no_dup_cov": xdist_no_dup_cov,
                     "win_nt_finalpath": win_nt_finalpath, "protobuf_upb": protobuf_upb,
                     "cov_sysmon": cov_sysmon, "xdist_fast_worker_exit": xdist_fast_worker_exit,
-                    "python_jit": python_jit, "cov_bulk_combine": cov_bulk_combine,
+                    "cov_bulk_combine": cov_bulk_combine,
                     "pytest_no_double_gc": pytest_no_double_gc, "pytest_fast_ctrl_exit": pytest_fast_ctrl_exit,
                     "pytest_parallel_rmrf": pytest_parallel_rmrf,
                     "win_fast_platform": win_fast_platform, "win_lazy_mimetypes": win_lazy_mimetypes,
-                    "python_mimalloc": python_mimalloc, "python_mimalloc_effective": effective_mimalloc,
                     "win_timeout_watchdog": win_timeout_watchdog, "win_venv_symlink": win_venv_symlink,
                     "anyio_thread_cache": anyio_thread_cache, "collect_stat_cache": collect_stat_cache,
                     "xdist_fast_loadgroup": xdist_fast_loadgroup, "win_direct_git": win_direct_git,
                     "xdist_file_dispatch": xdist_file_dispatch, "argon2_neon": argon2_neon,
-                    "socketserver_wakeup": socketserver_wakeup, "xdist_slow_interleave": xdist_slow_interleave}:
+                    "socketserver_wakeup": socketserver_wakeup}:
         raise ValueError("Overlay path settings do not match requested variants")
     report, reader = VARIANTS[overlay.name]
     engine = overlay / "pytest_cov" / "engine.py"
@@ -862,7 +834,6 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
     plugin = overlay / "pytest_cov" / "plugin.py"
     plugin_variant = xdist_session_variant(xdist_early_exit, xdist_no_dup_cov)
     result = dict(variant=overlay.name, pytest_cov="7.1.0", report_variant=report,
-                python_jit=python_jit, python_jit_enabled=python_jit == "on",
                 cov_sysmon=cov_sysmon, tracer_class="SysMonitor" if cov_sysmon == "on" else "CTracer",
                 core_sha256=check_source(core, CORE_SHA256[tracer_variant]), core_path=str(core),
                 sysmon_sha256=check_source(sysmon, SYSMON_SHA256[tracer_variant]), sysmon_path=str(sysmon),
@@ -889,9 +860,7 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
                 xdist_no_dup_cov=xdist_no_dup_cov, win_nt_finalpath=win_nt_finalpath, protobuf_upb=protobuf_upb)
     result.update(pytest_no_double_gc=pytest_no_double_gc, pytest_fast_ctrl_exit=pytest_fast_ctrl_exit,
                   pytest_parallel_rmrf=pytest_parallel_rmrf)
-    result.update(win_fast_platform=win_fast_platform, win_lazy_mimetypes=win_lazy_mimetypes,
-                  python_mimalloc=python_mimalloc, python_mimalloc_effective=effective_mimalloc,
-                  pythonmalloc_observed="mimalloc" if effective_mimalloc == "on" else "default")
+    result.update(win_fast_platform=win_fast_platform, win_lazy_mimetypes=win_lazy_mimetypes)
     helper = overlay / "_hobl_win_stdlib_lab.py"
     if "on" in (win_fast_platform, win_lazy_mimetypes):
         result.update(win_stdlib_path=str(helper), win_stdlib_sha256=check_source(helper, WIN_STDLIB_SHA256))
@@ -938,7 +907,6 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
         )
     elif (overlay / "socketserver.py").exists():
         raise ValueError("Disabled socketserver_wakeup overlay must not contain socketserver.py")
-    result["xdist_slow_interleave"] = xdist_slow_interleave
     if win_nt_finalpath == "on":
         helper = overlay / "_hobl_finalpath_lab.py"
         result.update(finalpath_path=str(helper), finalpath_sha256=check_source(helper, FINALPATH_SHA256))
@@ -1151,14 +1119,6 @@ def pytest_sessionstart(session):
         if loaded != overlay / relative:
             raise RuntimeError(f"Thread/collection optimization loaded outside the overlay: {loaded}")
         check_source(loaded, digest)
-    jit = getattr(sys, "_jit", None)
-    enabled = bool(jit is not None and jit.is_enabled())
-    if enabled != (settings["python_jit"] == "on") or (enabled and not jit.is_available()):
-        raise RuntimeError("Python JIT runtime does not match the requested selection")
-    allocator = os.environ.get("PYTHONMALLOC") or "default"
-    expected_allocator = "mimalloc" if settings["python_mimalloc_effective"] == "on" else "default"
-    if allocator != expected_allocator or (sys.flags.ignore_environment and allocator == "mimalloc"):
-        raise RuntimeError("Actual pytest allocator environment does not match the prepared mimalloc selection")
     if "on" in (settings["win_fast_platform"], settings["win_lazy_mimetypes"]):
         helper = sys.modules.get("_hobl_win_stdlib_lab")
         expected = overlay / "_hobl_win_stdlib_lab.py"
@@ -1173,8 +1133,6 @@ def pytest_sessionstart(session):
             raise RuntimeError("Unexpected pytest worker identity")
         git_info = direct_git_identity(settings["win_direct_git"])
         receipt = dict(win_fast_platform=settings["win_fast_platform"], win_lazy_mimetypes=settings["win_lazy_mimetypes"],
-                       python_mimalloc=settings["python_mimalloc"], python_mimalloc_effective=settings["python_mimalloc_effective"],
-                       pythonmalloc_observed=allocator, pythonmalloc_environment=os.environ.get("PYTHONMALLOC"),
                        win_venv_symlink=settings["win_venv_symlink"], venv_symlink_active=symlink_active,
                        win_timeout_watchdog=settings["win_timeout_watchdog"], anyio_thread_cache=settings["anyio_thread_cache"],
                        collect_stat_cache=settings["collect_stat_cache"],
@@ -1197,9 +1155,6 @@ def pytest_sessionstart(session):
             raise RuntimeError(f"pytest loaded {loaded_ss.__file__}, not the patched socketserver overlay")
     elif (overlay / "socketserver.py").exists():
         raise RuntimeError("Disabled socketserver_wakeup overlay must not contain socketserver.py")
-    if settings["xdist_slow_interleave"] == "on":
-        if os.environ.get("HOBL_XDIST_SLOW_INTERLEAVE", "off").lower() != "on":
-            raise RuntimeError("xdist_slow_interleave=on requires HOBL_XDIST_SLOW_INTERLEAVE=on in pytest environment")
     for name, (relative, _, hashes) in PYTEST_PATCHES.items():
         expected = overlay / relative
         if expected.exists():
@@ -1322,23 +1277,23 @@ def pytest_sessionstart(session):
 def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, cov_winabs="off", realpath_variant="off",
              proactor_wakeup="off", cov_numbits="off", cov_sqlite_keepopen="off", xdist_parallel_start="off", xdist_early_exit="off",
              cov_buffered_lines="off", xdist_no_dup_cov="off", win_nt_finalpath="off", protobuf_upb="off",
-             cov_sysmon="off", xdist_fast_worker_exit="off", python_jit=JIT_SELECTION,
+             cov_sysmon="off", xdist_fast_worker_exit="off",
              cov_bulk_combine="off", pytest_no_double_gc="off", pytest_fast_ctrl_exit="off", pytest_parallel_rmrf="off",
-             win_fast_platform="off", win_lazy_mimetypes="off", python_mimalloc="off",
+             win_fast_platform="off", win_lazy_mimetypes="off",
              win_timeout_watchdog="off", win_venv_symlink="off", anyio_thread_cache="off", collect_stat_cache="off",
              xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off", argon2_neon="off",
              python_dll_build="off", python_dll_build_sha256="", python_dll_build_toolset="",
-             socketserver_wakeup="off", xdist_slow_interleave="off"):
+             socketserver_wakeup="off"):
     expected = identity(overlay, cov_winabs, realpath_variant, proactor_wakeup, cov_numbits, cov_sqlite_keepopen,
                         xdist_parallel_start, xdist_early_exit, cov_buffered_lines, xdist_no_dup_cov, win_nt_finalpath, protobuf_upb,
-                        cov_sysmon, xdist_fast_worker_exit, python_jit,
+                        cov_sysmon, xdist_fast_worker_exit,
                         cov_bulk_combine, pytest_no_double_gc, pytest_fast_ctrl_exit, pytest_parallel_rmrf,
-                        win_fast_platform, win_lazy_mimetypes, python_mimalloc,
+                        win_fast_platform, win_lazy_mimetypes,
                         win_timeout_watchdog=win_timeout_watchdog, win_venv_symlink=win_venv_symlink,
                         anyio_thread_cache=anyio_thread_cache, collect_stat_cache=collect_stat_cache,
                         xdist_fast_loadgroup=xdist_fast_loadgroup, win_direct_git=win_direct_git,
                         xdist_file_dispatch=xdist_file_dispatch, argon2_neon=argon2_neon,
-                        socketserver_wakeup=socketserver_wakeup, xdist_slow_interleave=xdist_slow_interleave)
+                        socketserver_wakeup=socketserver_wakeup)
     path = overlay / "loaded.json"
     if not path.is_file():
         raise ValueError("The pytest controller did not attest the requested coverage variant; see the test log")
@@ -1362,7 +1317,7 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
                 }
         except (OSError, ValueError):
             pass
-    if "on" in (win_fast_platform, win_lazy_mimetypes, python_mimalloc,
+    if "on" in (win_fast_platform, win_lazy_mimetypes,
                 win_timeout_watchdog, win_venv_symlink, anyio_thread_cache, collect_stat_cache,
                 xdist_fast_loadgroup, win_direct_git, xdist_file_dispatch):
         try:
@@ -1377,16 +1332,14 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
                 raise ValueError("Missing worker runtime receipts")
             for record in records.values():
                 if any(record.get(key) != expected[key] for key in ("win_fast_platform", "win_lazy_mimetypes",
-                       "python_mimalloc", "python_mimalloc_effective", "pythonmalloc_observed",
                        "win_venv_symlink", "venv_symlink_active", "win_timeout_watchdog", "anyio_thread_cache", "collect_stat_cache",
                        "xdist_fast_loadgroup", "win_direct_git", "xdist_file_dispatch")):
-                    raise ValueError("Worker stdlib/allocator receipt mismatch")
+                    raise ValueError("Worker stdlib/runtime receipt mismatch")
                 if any(record.get(key) != runtime.get(key) for key in ("win_direct_git_effective", "win_direct_git_direct", "win_direct_git_status")):
                     raise ValueError("Worker direct-Git status mismatch")
                 if (record.get("win_direct_git_path") or "").lower() != (runtime.get("win_direct_git_path") or "").lower():
                     raise ValueError("Worker direct-Git resolved path mismatch")
-            receipt.update(runtime_workers=len(records) - 1, pythonmalloc_environment=runtime["pythonmalloc_environment"],
-                           pythonmalloc_processes={role: record["pythonmalloc_environment"] for role, record in records.items()},
+            receipt.update(runtime_workers=len(records) - 1,
                            win_direct_git_effective=runtime["win_direct_git_effective"],
                            win_direct_git_direct=runtime["win_direct_git_direct"],
                            win_direct_git_status=runtime["win_direct_git_status"],
@@ -1438,9 +1391,6 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
         stream.write(encoded + "\n")
     rows = [row for row in rows if row[0] not in TIMINGS]
     rows.extend([key, "" if receipt[key] is None else format(receipt[key], ".9f")] for key in TIMINGS)
-    runtime_keys = ("python_jit", "python_jit_enabled", "python_mimalloc", "python_mimalloc_effective", "pythonmalloc_observed")
-    rows = [row for row in rows if row[0] not in runtime_keys]
-    rows.extend([key, str(receipt[key]).lower()] for key in runtime_keys)
     with metrics.open("w", encoding="utf-8", newline="") as stream:
         csv.writer(stream, lineterminator="\n").writerows(rows)
     print(f"Coverage trial: {encoded}")
@@ -1463,7 +1413,7 @@ if __name__ == "__main__":
     result.add_argument("--workers", required=True)
     result.add_argument("--loop", type=int, required=True)
     result.add_argument("--exit-code", type=int, required=True)
-    result.add_argument("--python-dll-build", choices=("off", "stock_pgo", "hybrid_pgo", "stock_ltcg", "hybrid_ltcg", "clang_pgo", "clang_hybrid_pgo"), default="off")
+    result.add_argument("--python-dll-build", choices=("off", "clang_pgo", "clang_hybrid_pgo"), default="off")
     result.add_argument("--python-dll-build-sha256", default="")
     result.add_argument("--python-dll-build-toolset", default="")
     for command in (prep, result):
@@ -1480,14 +1430,12 @@ if __name__ == "__main__":
         command.add_argument("--protobuf-upb", choices=("off", "on"), default="off")
         command.add_argument("--cov-sysmon", choices=("off", "on"), default="off")
         command.add_argument("--xdist-fast-worker-exit", choices=("off", "on"), default="off")
-        command.add_argument("--python-jit", choices=("off", "on"), default=JIT_SELECTION)
         command.add_argument("--cov-bulk-combine", choices=("off", "on"), default="off")
         command.add_argument("--pytest-no-double-gc", choices=("off", "on"), default="off")
         command.add_argument("--pytest-fast-ctrl-exit", choices=("off", "on"), default="off")
         command.add_argument("--pytest-parallel-rmrf", choices=("off", "on"), default="off")
         command.add_argument("--win-fast-platform", choices=("off", "on"), default="off")
         command.add_argument("--win-lazy-mimetypes", choices=("off", "on"), default="off")
-        command.add_argument("--python-mimalloc", choices=("off", "on"), default="off")
         command.add_argument("--win-timeout-watchdog", choices=("off", "on"), default="off")
         command.add_argument("--win-venv-symlink", choices=("off", "on"), default="off")
         command.add_argument("--anyio-thread-cache", choices=("off", "on"), default="off")
@@ -1497,31 +1445,30 @@ if __name__ == "__main__":
         command.add_argument("--xdist-file-dispatch", choices=("off", "on"), default="off")
         command.add_argument("--argon2-neon", choices=("off", "on"), default="off")
         command.add_argument("--socketserver-wakeup", choices=("off", "on"), default="off")
-        command.add_argument("--xdist-slow-interleave", choices=("off", "on"), default="off")
     args = parser.parse_args()
     try:
         if args.action == "prepare":
             prepare(args.overlay.resolve(), args.cov_winabs, args.realpath_variant, args.proactor_wakeup, args.cov_numbits,
                     args.cov_sqlite_keepopen, args.xdist_parallel_start, args.xdist_early_exit, args.cov_buffered_lines,
                     args.xdist_no_dup_cov, args.win_nt_finalpath, args.protobuf_upb, args.protobuf_cache, args.protobuf_index_url,
-                    args.cov_sysmon, args.xdist_fast_worker_exit, args.python_jit,
+                    args.cov_sysmon, args.xdist_fast_worker_exit,
                     args.cov_bulk_combine, args.pytest_no_double_gc, args.pytest_fast_ctrl_exit, args.pytest_parallel_rmrf,
-                    args.win_fast_platform, args.win_lazy_mimetypes, args.python_mimalloc,
+                    args.win_fast_platform, args.win_lazy_mimetypes,
                     args.win_timeout_watchdog, args.win_venv_symlink, args.anyio_thread_cache, args.collect_stat_cache,
                     args.xdist_fast_loadgroup, args.win_direct_git, args.xdist_file_dispatch,
                     args.argon2_neon, args.argon2_cache, args.argon2_index_url,
-                    args.socketserver_wakeup, args.xdist_slow_interleave)
+                    args.socketserver_wakeup)
         else:
             finalize(args.overlay.resolve(), args.metrics, args.trials, args.receipt,
                      args.workers, args.loop, args.exit_code, args.cov_winabs, args.realpath_variant, args.proactor_wakeup,
                      args.cov_numbits, args.cov_sqlite_keepopen, args.xdist_parallel_start, args.xdist_early_exit,
                      args.cov_buffered_lines, args.xdist_no_dup_cov, args.win_nt_finalpath, args.protobuf_upb,
-                     args.cov_sysmon, args.xdist_fast_worker_exit, args.python_jit,
+                     args.cov_sysmon, args.xdist_fast_worker_exit,
                      args.cov_bulk_combine, args.pytest_no_double_gc, args.pytest_fast_ctrl_exit, args.pytest_parallel_rmrf,
-                     args.win_fast_platform, args.win_lazy_mimetypes, args.python_mimalloc,
+                     args.win_fast_platform, args.win_lazy_mimetypes,
                      args.win_timeout_watchdog, args.win_venv_symlink, args.anyio_thread_cache, args.collect_stat_cache,
                      args.xdist_fast_loadgroup, args.win_direct_git, args.xdist_file_dispatch, args.argon2_neon,
                      args.python_dll_build, args.python_dll_build_sha256, args.python_dll_build_toolset,
-                     args.socketserver_wakeup, args.xdist_slow_interleave)
+                     args.socketserver_wakeup)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f" ERROR - Coverage variant: {error}")

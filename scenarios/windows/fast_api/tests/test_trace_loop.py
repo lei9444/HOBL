@@ -135,9 +135,9 @@ class TraceLoopTests(unittest.TestCase):
                     'win_timeout_watchdog': 'WinTimeoutWatchdog', 'win_venv_symlink': 'WinVenvSymlink',
                     'anyio_thread_cache': 'AnyioThreadCache', 'collect_stat_cache': 'CollectStatCache',
                     'xdist_fast_loadgroup': 'XdistFastLoadgroup', 'xdist_file_dispatch': 'XdistFileDispatch',
-                    'win_direct_git': 'WinDirectGit', 'python_mimalloc': 'PythonMimalloc'}
+                    'win_direct_git': 'WinDirectGit'}
         for name, flag in switches.items():
-            self.assertEqual(self.values['fast_api', name], 'off' if name == 'python_mimalloc' else 'on')
+            self.assertEqual(self.values['fast_api', name], 'on')
             self.values['fast_api', name] = 'invalid'
             with self.assertRaisesRegex(ValueError, name):
                 s.setUp()
@@ -168,31 +168,6 @@ class TraceLoopTests(unittest.TestCase):
                                    'xdist-fast-loadgroup.patch', 'hobl_xdist_file_dispatch.py',
                                    'xdist-file-dispatch.patch', 'pytest-direct-file-collect.patch'):
                     self.assertIn(patch_name, files)
-
-    def test_mimalloc_is_explicit_optin_independent_of_presets_native_and_wsl(self):
-        s = self.scenario
-        self.assertEqual(self.values['fast_api', 'python_mimalloc'], 'off')
-        s._call.side_effect = self.wsl_rpc
-        for wsl in ('off', 'on'):
-            for profile in ('custom', 'all', 'windows_only', 'stock'):
-                for selection in ('off', 'on'):
-                    with self.subTest(wsl=wsl, profile=profile, selection=selection):
-                        self.values.update({('fast_api', 'wsl'): wsl, ('fast_api', 'opt_profile'): profile,
-                                            ('fast_api', 'python_mimalloc'): selection})
-                        s._call.reset_mock()
-                        with self.assertLogs(level='INFO') as logs:
-                            s.setUp()
-                        self.assertEqual(s.python_mimalloc, selection)
-                        self.assertEqual(self.values['fast_api', 'python_mimalloc'], selection)
-                        self.assertTrue(any('effective switches:' in row and f'python_mimalloc={selection}' in row
-                                            for row in logs.output))
-                        expected_p1 = 'on' if wsl == 'off' and profile != 'stock' else 'off'
-                        self.assertEqual(s.win_fast_platform, expected_p1)
-                        self.assertEqual(s.win_lazy_mimetypes, expected_p1)
-                        s.runTest()
-                        runs = self.commands('fast_api_wsl_run.ps1' if wsl == 'on' else 'fast_api_run.ps1')
-                        self.assertEqual(len(runs), 5)
-                        self.assertTrue(all(f'-PythonMimalloc {selection}' in cmd for cmd in runs))
 
     def test_defender_recovery_probe_accepts_only_explicit_status_and_propagates_rpc_failure(self):
         s = self.scenario
@@ -471,11 +446,9 @@ class TraceLoopTests(unittest.TestCase):
             {'wsl': 'ON'}, {'wsl': 'on', 'wsl_distro': 'Ubuntu;whoami'},
             {'wsl': 'on', 'wsl_distro': '-Ubuntu'}, {'wsl': 'on', 'wsl_distro': 'a' * 65},
             {'wsl': 'on', 'wsl_distro': 'Ubuntu 24'}, {'wsl': 'on', 'wsl_distro': 'Ubuntu\n'},
-            {'wsl': 'on', 'python_dll_clang': 'on', 'workload_drive': 'devdrive'},
-            {'wsl': 'on', 'python_dll_build': 'hybrid_pgo', 'workload_drive': 'devdrive'},
+            {'wsl': 'on', 'python_dll_build': 'clang_hybrid_pgo', 'workload_drive': 'devdrive'},
             {'wsl': 'on', 'argon2_neon': 'on'},
             {'wsl': 'on', 'exec_priority': 'high'},
-            {'wsl': 'on', 'python_jit': 'on', 'python_version': '3.15.2'},
         ]
         original = self.values.copy()
         for options in cases:
@@ -493,7 +466,7 @@ class TraceLoopTests(unittest.TestCase):
         self.values.update({('fast_api', 'wsl'): 'on', ('fast_api', 'workload_drive'): 'devdrive'})
         s._call.side_effect = self.wsl_rpc
         for distro in ('', 'Ubuntu-26.10'):
-            for version in ('3.12.10', '3.13.17', '3.14.10', '3.15.2'):
+            for version in ('3.12.10', '3.13.17'):
                 with self.subTest(distro=distro, version=version):
                     self.values.update({('fast_api', 'wsl_distro'): distro, ('fast_api', 'python_version'): version})
                     s._call.reset_mock()
@@ -515,7 +488,7 @@ class TraceLoopTests(unittest.TestCase):
         s._call.side_effect = lambda command, **kw: 'missing' if '-CheckReady' in command[1] else self.wsl_rpc(command, **kw)
         s.setUp()
         self.assertEqual(len([c for c in self.commands('fast_api_wsl_prep.ps1') if '-CheckReady' not in c]), 1)
-        s.createPrepStatusControlFile.assert_called_once_with('13_wsl_pgo_Ubuntu-26.10_py3_15_2')
+        s.createPrepStatusControlFile.assert_called_once_with('13_wsl_pgo_Ubuntu-26.10_py3_13_17')
 
     def test_wsl_profiles_forward_only_portable_options_cpu_and_selected_trace(self):
         s = self.scenario
@@ -533,7 +506,7 @@ class TraceLoopTests(unittest.TestCase):
                 for cmd in runs:
                     self.assertIn('-CpuOnly on', cmd)
                     self.assertIn('-CovSysmon ' + ('off' if profile in ('stock', 'windows_only') else 'on'), cmd)
-                    self.assertNotRegex(cmd, r'-(CovWinabs|RealpathVariant|ProactorWakeup|WinNtFinalpath|ProtobufUpb|WorkloadDrive|PythonJit|PythonDllClang)\b')
+                    self.assertNotRegex(cmd, r'-(CovWinabs|RealpathVariant|ProactorWakeup|WinNtFinalpath|ProtobufUpb|WorkloadDrive|PythonDllBuild)\b')
                 for name in ('cov_winabs', 'realpath_variant', 'proactor_wakeup', 'win_nt_finalpath', 'protobuf_upb'):
                     self.assertEqual(getattr(s, name), 'off')
 
@@ -596,43 +569,6 @@ class TraceLoopTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Non-root runner required', result.stdout)
 
-    @unittest.skipUnless(shutil.which('bash'), 'bash required for portable allocator-scope test')
-    def test_wsl_mimalloc_subshell_scopes_only_pytest_and_preserves_failure(self):
-        path = Path(__file__).parents[1] / 'fast_api_resources' / 'fast_api_wsl_run.sh'
-        source = path.read_text(encoding='utf-8')
-        start = source.index('    ( export PYTHONMALLOC=')
-        block = source[start:source.index('    control phase.run_test.end', start)]
-        setup = '''
-export PYTHONMALLOC=malloc
-pytest_allocator="$CHOICE"
-test_status=0
-measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
-'''
-        for choice in ('mimalloc', 'default'):
-            with tempfile.TemporaryDirectory() as temp:
-                result = subprocess.run([shutil.which('bash'), '-c', setup + block +
-                                         '\nprintf "%s|%s" "$test_status" "$PYTHONMALLOC"'],
-                                        cwd=temp, env={**os.environ, 'CHOICE': choice},
-                                        capture_output=True, text=True, timeout=15)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout, '7|malloc')
-                self.assertEqual((Path(temp) / 'allocator.txt').read_text(), choice)
-
-    @unittest.skipUnless(shutil.which('bash'), 'bash required for WSL parser test')
-    def test_wsl_shell_mimalloc_defaults_off_but_accepts_explicit_on(self):
-        source = (Path(__file__).parents[1] / 'fast_api_resources' / 'fast_api_wsl_run.sh').read_text(encoding='utf-8')
-        parser = source[:source.index('[[ $(id -u)')]
-        for selection in ('', 'on', 'off'):
-            with self.subTest(selection=selection):
-                args = f'--python-mimalloc {selection}' if selection else ''
-                result = subprocess.run([shutil.which('bash'), '-c', f'set -- {args}\n' + parser +
-                                         '\nprintf "%s\\n" "${options[@]}"'], capture_output=True, text=True, timeout=15)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                options = result.stdout.splitlines()
-                parsed = dict(zip(options[::2], options[1::2]))
-                self.assertEqual(parsed['--python-mimalloc'], selection or 'off')
-                self.assertEqual(parsed['--cov-bulk-combine'], 'on')
-
     def test_ppm_default_on_orders_apply_after_base_and_restore_before_collection(self):
         self.assertEqual(self.ppm_default, 'on')
         s = self.scenario
@@ -689,7 +625,7 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
                            ('ppm_sched_policy', '6'), ('ppm_verify', 'true'),
                            ('ppm_cp_min_cores1', '101'), ('ppm_epp1', '-1'),
                            ('ppm_boost_policy', '101'), ('ppm_hetero_containment', '2'),
-                           ('ppm_min_state', '101'), ('ppm_min_state1', '-1'), ('ppm_idle_disable', '2')):
+                           ('ppm_min_state', '101'), ('ppm_min_state1', '-1')):
             original = self.values['fast_api', key]
             self.values['fast_api', key] = value
             with self.assertRaisesRegex(ValueError, key):
@@ -708,18 +644,17 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
             ('fast_api', 'ppm_epp'): '50', ('fast_api', 'ppm_epp1'): '0',
             ('fast_api', 'ppm_boost_policy'): '100', ('fast_api', 'ppm_hetero_containment'): '0',
             ('fast_api', 'ppm_min_state'): '5', ('fast_api', 'ppm_min_state1'): '100',
-            ('fast_api', 'ppm_idle_disable'): '1',
         })
         with patch.object(base, 'setUp'), patch.object(base, 'tearDown'):
             s.setUp()
             apply_cmd, = self.commands('-Action Apply')
             self.assertIn(
-                '-CpMinCores 0 -Epp 50 -SchedPolicy 2 -Verify 1 -CpMinCores1 100 -Epp1 0 -BoostPolicy 100 -HeteroContainment 0 -MinState 5 -MinState1 100 -IdleDisable 1',
+                '-CpMinCores 0 -Epp 50 -SchedPolicy 2 -Verify 1 -CpMinCores1 100 -Epp1 0 -BoostPolicy 100 -HeteroContainment 0 -MinState 5 -MinState1 100',
                 apply_cmd,
             )
             s.tearDown()
             restore_cmd, = self.commands('-Action Restore')
-            for flag in ('-CpMinCores1', '-Epp1', '-BoostPolicy', '-HeteroContainment', '-MinState', '-MinState1', '-IdleDisable'):
+            for flag in ('-CpMinCores1', '-Epp1', '-BoostPolicy', '-HeteroContainment', '-MinState', '-MinState1'):
                 self.assertNotIn(flag, restore_cmd)
 
     def test_ppm_partial_setup_rollback_and_teardown_failure_keep_restore_retryable(self):
@@ -808,7 +743,7 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
                     self.assertEqual({name: getattr(self.scenario, name) for name in all_on}, expected)
                     profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
                     logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
-                    self.assertEqual(logged, {**expected, 'socketserver_wakeup': 'off', 'xdist_slow_interleave': 'off', 'argon2_neon': 'off', 'python_dll_build': 'off', 'python_dll_clang': 'off', 'exec_priority': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'python_jit': 'off', 'python_mimalloc': 'off', 'wsl': 'off', 'defender_exclude': 'off'})
+                    self.assertEqual(logged, {**expected, 'socketserver_wakeup': 'off', 'argon2_neon': 'off', 'python_dll_build': 'off', 'exec_priority': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'wsl': 'off', 'defender_exclude': 'off'})
                     self.assertEqual({name: self.values['fast_api', name] for name in all_on}, individual)
                     self.scenario.checkPrepStatus.assert_called_once_with(['fast_api13_py3_13_17'])
                     self.scenario.runTest()
@@ -859,7 +794,7 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
             'F: \\\\?\\Volume{%s}\\' % volume if 'fast_api_dev_drive.ps1' in command[1] else self.rpc(command, **kw))
         self.assertEqual(self.values['fast_api', 'python_dll_build'], 'off')
         for profile in ('custom', 'all', 'windows_only', 'stock'):
-            for selection in ('off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg', 'clang_pgo', 'clang_hybrid_pgo'):
+            for selection in ('off', 'clang_pgo', 'clang_hybrid_pgo'):
                 with self.subTest(profile=profile, selection=selection):
                     self.values.update({('fast_api', 'opt_profile'): profile, ('fast_api', 'python_dll_build'): selection,
                                         ('fast_api', 'python_version'): '3.13.17',
@@ -878,14 +813,13 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
                     self.assertTrue(all(f'-PythonDllBuild {selection}' in cmd for cmd in self.commands('fast_api_run.ps1')))
         for bad in (
             {'python_dll_build': 'invalid', 'python_version': '3.13.17', 'workload_drive': 'devdrive'},
-            {'python_dll_build': 'hybrid_pgo', 'python_version': '3.13.17', 'workload_drive': ''},
-            {'python_dll_build': 'stock_pgo', 'python_version': '3.14.10', 'workload_drive': 'devdrive'},
-            {'python_dll_build': 'hybrid_pgo', 'python_dll_clang': 'on', 'python_version': '3.13.17', 'workload_drive': 'devdrive'},
-            {'python_dll_build': 'stock_pgo', 'python_jit': 'on', 'python_version': '3.14.10', 'workload_drive': 'devdrive'},
+            {'python_dll_build': 'stock_pgo', 'python_version': '3.13.17', 'workload_drive': 'devdrive'},
+            {'python_dll_build': 'hybrid_ltcg', 'python_version': '3.13.17', 'workload_drive': 'devdrive'},
+            {'python_dll_build': 'clang_hybrid_pgo', 'python_version': '3.13.17', 'workload_drive': ''},
+            {'python_dll_build': 'clang_pgo', 'python_version': '3.12.10', 'workload_drive': 'devdrive'},
         ):
             with self.subTest(bad=bad):
-                self.values.update({('fast_api', 'python_dll_clang'): 'off', ('fast_api', 'python_jit'): 'off',
-                                    ('fast_api', 'python_dll_build'): 'off'})
+                self.values.update({('fast_api', 'python_dll_build'): 'off'})
                 self.values.update({('fast_api', k): v for k, v in bad.items()})
                 s._call.reset_mock()
                 s._upload.reset_mock()
@@ -894,17 +828,15 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
                 s._call.assert_not_called()
                 s._upload.assert_not_called()
 
-    def test_socketserver_wakeup_and_slow_interleave_independent_validation_and_forwarding(self):
+    def test_socketserver_wakeup_independent_validation_and_forwarding(self):
         s = self.scenario
         self.assertEqual(self.values['fast_api', 'socketserver_wakeup'], 'off')
-        self.assertEqual(self.values['fast_api', 'xdist_slow_interleave'], 'off')
         for profile in ('custom', 'all', 'windows_only', 'stock'):
             for ss in ('off', 'on'):
                 with self.subTest(profile=profile, ss=ss):
                     self.values.update({
                         ('fast_api', 'opt_profile'): profile,
                         ('fast_api', 'socketserver_wakeup'): ss,
-                        ('fast_api', 'xdist_slow_interleave'): 'off',
                     })
                     s._call.reset_mock()
                     with self.assertLogs(level='INFO') as captured:
@@ -912,21 +844,8 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
                     self.assertEqual(s.socketserver_wakeup, ss)
                     self.assertTrue(any(f'socketserver_wakeup={ss}' in row for row in captured.output))
                     s.runTest()
-                    self.assertTrue(all(f'-SocketserverWakeup {ss}' in cmd and '-XdistSlowInterleave off' in cmd
+                    self.assertTrue(all(f'-SocketserverWakeup {ss}' in cmd
                                         for cmd in self.commands('fast_api_run.ps1')))
-        # xdist_slow_interleave=on succeeds with xdist_file_dispatch=on and rejects xdist_file_dispatch=off (or stock profile).
-        self.values.update({('fast_api', 'opt_profile'): 'all', ('fast_api', 'xdist_slow_interleave'): 'on'})
-        s._call.reset_mock()
-        s.setUp()
-        s.runTest()
-        self.assertTrue(all('-XdistSlowInterleave on' in cmd for cmd in self.commands('fast_api_run.ps1')))
-        for profile, fd in (('stock', 'on'), ('custom', 'off')):
-            self.values.update({('fast_api', 'opt_profile'): profile, ('fast_api', 'xdist_file_dispatch'): fd,
-                                ('fast_api', 'xdist_slow_interleave'): 'on'})
-            s._call.reset_mock()
-            with self.assertRaisesRegex(ValueError, 'xdist_slow_interleave'):
-                s.setUp()
-            s._call.assert_not_called()
 
     def test_exec_priority_validation_forwarding_and_rpc_priority(self):
         s = self.scenario
@@ -957,67 +876,6 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
             with self.assertRaisesRegex(ValueError, 'exec_priority'):
                 s.setUp()
             s._call.assert_not_called()
-
-    def test_clang_dll_toggle_is_independent_of_every_profile(self):
-        s = self.scenario
-        volume = '11111111-2222-3333-4444-555555555555'
-        s._check_remote_file_exists = Mock(return_value=True)
-        s._call.side_effect = lambda command, **kw: (
-            '\\\\?\\Volume{%s}\\' % volume if command[0] == 'mountvol.exe' else
-            'F: \\\\?\\Volume{%s}\\' % volume if 'fast_api_dev_drive.ps1' in command[1] else self.rpc(command, **kw))
-        self.assertEqual(self.values['fast_api', 'python_dll_clang'], 'off')
-        for profile in ('custom', 'all', 'windows_only', 'stock'):
-            for selection in ('off', 'on'):
-                for drive in ('F:', 'devdrive'):
-                    with self.subTest(profile=profile, selection=selection, drive=drive):
-                        self.values.update({('fast_api', 'opt_profile'): profile, ('fast_api', 'python_dll_clang'): selection,
-                                            ('fast_api', 'workload_drive'): drive})
-                        s._call.reset_mock()
-                        with self.assertLogs(level='INFO') as captured:
-                            s.setUp()
-                        self.assertEqual(s.python_dll_clang, selection)
-                        self.assertTrue(any(f'python_dll_clang={selection}' in row and f'opt_profile={profile};' in row
-                                            for row in captured.output))
-                        s.runTest()
-                        self.assertTrue(all(f'-PythonDllClang {selection}' in command for command in self.commands('fast_api_run.ps1')))
-        s.createPrepStatusControlFile.assert_not_called()
-
-    def test_clang_dll_rejects_invalid_selection_or_unsafe_runtime_before_rpc(self):
-        for selection, version, drive in (
-            ('', '3.13.17', 'F:'), ('ON', '3.13.17', 'devdrive'), ('invalid', '3.13.17', 'F:'),
-            ('off -Other', '3.13.17', 'F:'), ('on', '3.12.10', 'F:'),
-            ('on', '3.13.17', ''), ('on', '3.13.17', '   '),
-        ):
-            with self.subTest(selection=selection, version=version, drive=drive):
-                self.values.update({('fast_api', 'python_dll_clang'): selection, ('fast_api', 'python_version'): version,
-                                    ('fast_api', 'workload_drive'): drive})
-                with self.assertRaisesRegex(ValueError, 'python_dll_clang'):
-                    self.scenario.setUp()
-        self.scenario._call.assert_not_called()
-        self.scenario._upload.assert_not_called()
-        self.scenario.checkPrepStatus.assert_not_called()
-
-    def test_python314_clang_preserves_selected_runtime_and_cpu_flags(self):
-        self.values.update({('fast_api', 'python_version'): '3.14.10',
-                            ('fast_api', 'python_dll_clang'): 'on', ('fast_api', 'cpu_only'): 'on',
-                            ('fast_api', 'workload_drive'): 'F:', ('fast_api', 'opt_profile'): 'stock'})
-        s = self.scenario
-        volume = '11111111-2222-3333-4444-555555555555'
-        s._check_remote_file_exists = Mock(return_value=True)
-        s._call.side_effect = lambda command, **kw: ('\\\\?\\Volume{%s}\\' % volume
-                                                   if command[0] == 'mountvol.exe' else self.rpc(command, **kw))
-        s.setUp()
-        s.checkPrepStatus.assert_called_once_with(['fast_api13_py3_14_10_drive_v2_F_' + volume])
-        s._check_remote_file_exists.assert_called_once_with(
-            fr'F:\hobl_workloads\fast_api\.venv-3.14.10\fast_api13_py3_14_10_drive_v2_F_{volume}.ready',
-            in_exec_path=False)
-        s.runTest()
-        for command in self.commands('fast_api_run.ps1'):
-            self.assertIn('-PythonVersion 3.14.10', command)
-            self.assertIn('-PythonDllClang on', command)
-            self.assertIn('-CpuOnly on', command)
-            self.assertIn('-CovVariant stock', command)
-        s.createPrepStatusControlFile.assert_not_called()
 
     def test_cpu_only_independent_selection_and_rpc_forwarding(self):
         self.assertEqual(self.values['fast_api', 'cpu_only'], 'off')
@@ -1082,7 +940,7 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
         self.assertTrue(all('-XdistNoDupCov on' in command for command in runners))
         self.assertTrue(all('-WinNtFinalpath on' in command for command in runners))
         self.assertTrue(all('-ProtobufUpb on' in command for command in runners))
-        self.assertTrue(all('-PythonDllClang off' in command for command in runners))
+        self.assertTrue(all('-PythonDllBuild off' in command for command in runners))
         self.assertTrue(all('-CpuOnly off' in command for command in runners))
         self.assertTrue(all('-CovSysmon on -XdistFastWorkerExit on' in command for command in runners))
         self.assertTrue(all('-PythonVersion 3.13.17' in command for command in runners))
@@ -1305,8 +1163,8 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
                     s._call.reset_mock()
                     s.setUp()
                     for name in ('hobl_cov_lab.py', 'hobl_cpu_probe.py', 'report-reuse.patch', 'coverage-bitmap.patch',
-                                 'coverage-winabs.patch', 'ntpath-312-realpath.patch', 'ntpath-313-realpath.patch', 'ntpath-315-realpath.patch', 'hobl_realpath_lab.py',
-                                 'proactor-312-iocp-wakeup.patch', 'proactor-313-iocp-wakeup.patch', 'proactor-314-iocp-wakeup.patch', 'proactor-315-iocp-wakeup.patch', 'hobl_proactor_lab.py', 'coverage-numbits.patch',
+                                 'coverage-winabs.patch', 'ntpath-312-realpath.patch', 'ntpath-313-realpath.patch', 'hobl_realpath_lab.py',
+                                 'proactor-312-iocp-wakeup.patch', 'proactor-313-iocp-wakeup.patch', 'hobl_proactor_lab.py', 'coverage-numbits.patch',
                                  'coverage-sqlite-keepopen.patch', 'xdist-parallel-start.patch', 'xdist-early-exit.patch',
                                  'coverage-buffered-lines.patch', 'xdist-no-dup-cov.patch', 'hobl_finalpath_lab.py', 'hobl_protobuf_upb.py',
                                  'coverage-sysmon-ctx.patch', 'xdist-fast-worker-exit.patch',
@@ -1528,14 +1386,14 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
         resources = Path(__file__).parents[1] / 'fast_api_resources'
         for name in ('fast_api_prep.ps1', 'fast_api_run.ps1'):
             text = (resources / name).read_text(encoding='utf-8-sig')
-            self.assertIn('[ValidateSet(\'3.12.10\', \'3.13.17\', \'3.14.10\', \'3.15.2\')][string]$PythonVersion = "3.13.17"', text)
+            self.assertIn('[ValidateSet(\'3.12.10\', \'3.13.17\')][string]$PythonVersion = "3.13.17"', text)
             self.assertIn('$pyenvVersion = $PythonVersion', text)
             self.assertIn('$pyenvVersion = "$PythonVersion-arm"', text)
             self.assertNotRegex(text, r'(?m)^\s*pyenv install[^\n]*(?:\s-f(?:\s|$)|--force)')
         runner = (resources / 'fast_api_run.ps1').read_text(encoding='utf-8-sig')
         code = re.search(r'\$validationCode = @"\n(.*?)\n"@', runner, re.S)[1]
-        for expected in ('3.12.10', '3.13.17', '3.14.10', '3.15.2'):
-            for version in ('3.12.10', '3.13.17', '3.14.10', '3.15.2'):
+        for expected in ('3.12.10', '3.13.17'):
+            for version in ('3.12.10', '3.13.17'):
                 with self.subTest(version=version, expected=expected):
                     fixture = (
                         "import sys, types; "
@@ -1559,7 +1417,7 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
             s._call.side_effect = lambda command, **kw: (
                 '\\\\?\\Volume{%s}\\' % volume if command[0] == 'mountvol.exe' else
                 'F: \\\\?\\Volume{%s}\\' % volume if 'fast_api_dev_drive.ps1' in command[1] else self.rpc(command, **kw))
-            for version in ('3.12.10', '3.13.17', '3.14.10', '3.15.2'):
+            for version in ('3.12.10', '3.13.17'):
                 for fresh in (False, True):
                     with self.subTest(drive=drive, version=version, fresh=fresh):
                         self.values.update({('fast_api', 'workload_drive'): drive, ('fast_api', 'python_version'): version})
@@ -1590,7 +1448,7 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
                         self.assertTrue(all('-PythonVersion ' + version in cmd for cmd in self.commands('fast_api_run.ps1')))
 
     def test_invalid_python_version_precedes_devdrive_and_prep(self):
-        for version in ('', '3.13', '3.13.17-arm', '3.12.11', '3.13.17 -Other', '3.14.9', '3.14.10-arm'):
+        for version in ('', '3.13', '3.13.17-arm', '3.12.11', '3.13.17 -Other', '3.14.10', '3.15.2'):
             with self.subTest(version=version):
                 self.values.update({('fast_api', 'python_version'): version, ('fast_api', 'workload_drive'): 'devdrive'})
                 with self.assertRaisesRegex(ValueError, 'python_version'):
@@ -1598,38 +1456,6 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
         self.scenario._call.assert_not_called()
         self.scenario._upload.assert_not_called()
         self.scenario.checkPrepStatus.assert_not_called()
-
-    def test_jit_validation_forwarding_and_preset_independence(self):
-        self.assertEqual(self.values['fast_api', 'python_jit'], 'off')
-        for version in ('3.14.10', '3.15.2'):
-            for profile in ('custom', 'all', 'stock', 'windows_only'):
-                self.values.update({('fast_api', 'python_jit'): 'on', ('fast_api', 'python_version'): version,
-                                    ('fast_api', 'opt_profile'): profile, ('fast_api', 'cpu_only'): 'on'})
-                self.scenario._call.reset_mock()
-                self.scenario.setUp()
-                self.scenario.runTest()
-                self.assertTrue(all('-PythonJit on' in command for command in self.commands('fast_api_run.ps1')))
-        for mode, version, clang in (('', '3.15.2', 'off'), ('ON', '3.15.2', 'off'),
-                                     ('on', '3.12.10', 'off'), ('on', '3.13.17', 'off'),
-                                     ('on', '3.14.10', 'on'), ('off', '3.15.2', 'on')):
-            self.values.update({('fast_api', 'python_jit'): mode, ('fast_api', 'python_version'): version,
-                                ('fast_api', 'python_dll_clang'): clang, ('fast_api', 'workload_drive'): 'devdrive'})
-            self.scenario._call.reset_mock()
-            self.scenario._upload.reset_mock()
-            with self.assertRaises(ValueError):
-                self.scenario.setUp()
-            self.scenario._call.assert_not_called()
-            self.scenario._upload.assert_not_called()
-
-    def test_jit_runtime_guard_checks_actual_availability_and_enabled_state(self):
-        runner = (Path(__file__).parents[1] / 'fast_api_resources' / 'fast_api_run.ps1').read_text(encoding='utf-8-sig')
-        guard = re.search(r'\$validationCode \+= @"\n(.*?)\n"@', runner, re.S)[1]
-        for selection in ('off', 'on'):
-            for available, enabled in ((False, False), (True, False), (True, True)):
-                fixture = f"import sys, types; sys._jit=types.SimpleNamespace(is_available=lambda:{available},is_enabled=lambda:{enabled}); "
-                result = subprocess.run([sys.executable, '-I', '-B', '-c', fixture + guard.replace('$PythonJit', selection)],
-                                        capture_output=True, text=True)
-                self.assertEqual(result.returncode == 0, (available and enabled) if selection == 'on' else not enabled)
 
 
 @unittest.skipUnless(sys.platform == 'win32', 'Windows runtime verification')

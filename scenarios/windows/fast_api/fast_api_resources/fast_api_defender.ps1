@@ -4,7 +4,7 @@
 param(
     [Parameter(Mandatory)][ValidateSet('Apply', 'Restore')][string]$Action,
     [ValidatePattern('\A(?:[A-Za-z]:)?\z')][string]$WorkloadDrive = '',
-    [ValidateSet('3.12.10', '3.13.17', '3.14.10', '3.15.2')][string]$PythonVersion = '3.13.17',
+    [ValidateSet('3.12.10', '3.13.17')][string]$PythonVersion = '3.13.17',
     [string]$StateDir = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -174,7 +174,7 @@ function Get-DefenderTargets {
 function Read-DefenderState {
     Assert-DefenderNoReparse $stateFile
     $state = Get-Content -LiteralPath $stateFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-    if ($state.version -ne 1 -or $state.python_version -notin '3.12.10', '3.13.17', '3.14.10', '3.15.2' -or
+    if ($state.version -ne 1 -or $state.python_version -notin '3.12.10', '3.13.17' -or
         $state.paths -isnot [array] -or $state.processes -isnot [array] -or
         $state.added_paths -isnot [array] -or $state.added_processes -isnot [array] -or $state.paths.Count -notin 1, 2) {
         throw " ERROR - Invalid Defender recovery state; preserving $stateFile"

@@ -8,7 +8,7 @@ version=${2:?Python version required}
 receipt=${3:?receipt required}
 root=${4:-/home/$runner/hobl_fast_api}
 [[ $runner =~ ^[a-z_][a-z0-9_-]{0,63}$ && $runner != root ]] || { echo " ERROR - Non-root runner required"; exit 1; }
-case "$version" in 3.12.10|3.13.17|3.14.10|3.15.2) ;; *) echo " ERROR - Unsupported Python"; exit 1 ;; esac
+case "$version" in 3.12.10|3.13.17) ;; *) echo " ERROR - Unsupported Python"; exit 1 ;; esac
 [[ $receipt =~ ^fast_api13_wsl[A-Za-z0-9._-]*\.ready$ ]] || { echo " ERROR - Invalid receipt"; exit 1; }
 case "$root" in "/home/$runner/hobl_fast_api"|"/home/$runner/hobl_fast_api-"*) ;; *) echo " ERROR - Unsafe WSL workload root"; exit 1 ;; esac
 [[ $(id -u) == 0 ]] || { echo " ERROR - Bootstrap must run via wsl.exe -u root"; exit 1; }
@@ -45,7 +45,7 @@ root=$1 version=$2 receipt=$3
 export HOME
 HOME=$(getent passwd "$(id -un)" | cut -d: -f6)
 unset PYTHONHOME PYTHONPATH PIP_EXTRA_INDEX_URL PIP_FIND_LINKS
-export PYTHON_JIT=0 PIP_CONFIG_FILE=/dev/null PIP_DISABLE_PIP_VERSION_CHECK=1
+export PIP_CONFIG_FILE=/dev/null PIP_DISABLE_PIP_VERSION_CHECK=1
 export PIP_INDEX_URL=https://packagefeedproxy.microsoft.io/pypi/simple
 export PIP_CACHE_DIR="$root/cache/pip" UV_CACHE_DIR="$root/cache/uv"
 build=

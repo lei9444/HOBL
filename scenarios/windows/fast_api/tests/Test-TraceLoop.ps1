@@ -145,7 +145,6 @@ if ($Case) {
     }
     function Invoke-FakeUv {
         Assert-ActiveDll
-        if ($env:PYTHONMALLOC -ne 'malloc') { throw 'Allocator selection leaked into Build.' }
         if (Test-Path -LiteralPath (Join-Path $cacheDirectory 'before.pyc.123')) {
             throw 'Previous-loop pytest temporary file entered Build.'
         }
@@ -170,14 +169,12 @@ if ($Case) {
                 throw 'CPU probe selection or worker forwarding failed.'
             }
             if ($Case -eq 'CpuFailure') { $global:LASTEXITCODE = 7; return }
-            if ($args[[array]::IndexOf($args, '--python-jit') + 1] -ne $PythonJit) { throw 'CPU JIT option not forwarded.' }
             Set-Content -LiteralPath $METRICS_FILE -Value "scenario_runtime,5`ncpu_1core_time_s,2`ncpu_allcore_time_s,3"
             Set-Content -LiteralPath $args[[array]::IndexOf($args, '--json') + 1] -Value '{"cpu":"fixture"}'
             $global:LASTEXITCODE = 0
             return
         }
         if ($args[0] -eq '-I') {
-            if ($env:PYTHONMALLOC -ne 'malloc') { throw 'Allocator selection leaked into prepare/finalize.' }
             if ($args[[array]::IndexOf($args, '--cov-winabs') + 1] -ne $CovWinabs -or
                 $args[[array]::IndexOf($args, '--realpath-variant') + 1] -ne $RealpathVariant -or
                 $args[[array]::IndexOf($args, '--proactor-wakeup') + 1] -ne $ProactorWakeup -or
@@ -198,7 +195,6 @@ if ($Case) {
                 $args[[array]::IndexOf($args, '--pytest-parallel-rmrf') + 1] -ne $PytestParallelRmrf -or
                 $args[[array]::IndexOf($args, '--win-fast-platform') + 1] -ne $WinFastPlatform -or
                 $args[[array]::IndexOf($args, '--win-lazy-mimetypes') + 1] -ne $WinLazyMimetypes -or
-                $args[[array]::IndexOf($args, '--python-mimalloc') + 1] -ne $PythonMimalloc -or
                 $args[[array]::IndexOf($args, '--win-timeout-watchdog') + 1] -ne $WinTimeoutWatchdog -or
                 $args[[array]::IndexOf($args, '--win-venv-symlink') + 1] -ne $WinVenvSymlink -or
                 $args[[array]::IndexOf($args, '--anyio-thread-cache') + 1] -ne $AnyioThreadCache -or
@@ -206,9 +202,7 @@ if ($Case) {
                 $args[[array]::IndexOf($args, '--xdist-fast-loadgroup') + 1] -ne $XdistFastLoadgroup -or
                 $args[[array]::IndexOf($args, '--xdist-file-dispatch') + 1] -ne $XdistFileDispatch -or
                 $args[[array]::IndexOf($args, '--socketserver-wakeup') + 1] -ne $SocketserverWakeup -or
-                $args[[array]::IndexOf($args, '--xdist-slow-interleave') + 1] -ne $XdistSlowInterleave -or
-                $args[[array]::IndexOf($args, '--win-direct-git') + 1] -ne $WinDirectGit -or
-                $args[[array]::IndexOf($args, '--python-jit') + 1] -ne $PythonJit) {
+                $args[[array]::IndexOf($args, '--win-direct-git') + 1] -ne $WinDirectGit) {
                 throw 'Path variant options not passed to overlay preparation/finalization.'
             }
             if ($args[3] -eq 'prepare') {
@@ -229,8 +223,6 @@ if ($Case) {
                 New-Item -ItemType Directory -Path $cache -Force | Out-Null
                 Set-Content -LiteralPath (Join-Path $cache 'sentinel.txt') -Value 'preserve cache'
                 New-Item -ItemType Directory -Path $args[4] -ErrorAction Stop | Out-Null
-                $effective = if ($Case -eq 'Default') { 'off' } else { 'on' }
-                Set-Content -LiteralPath (Join-Path $args[4] 'settings.json') -Value ('{"python_mimalloc_effective":"' + $effective + '"}')
                 $global:LASTEXITCODE = if ($Case -eq 'OverlayFailure') { 1 } else { 0 }
                 return
             }
@@ -257,8 +249,6 @@ if ($Case) {
             throw 'Coverage overlay did not activate for pytest.'
         }
         Record ('pytest ' + ($args -join ' '))
-        $expectedAllocator = if ($effectiveMimalloc -eq 'on') { 'mimalloc' } else { 'default' }
-        if ($env:PYTHONMALLOC -ne $expectedAllocator) { throw 'pytest did not inherit the verified allocator.' }
         Set-Content -LiteralPath (Join-Path $cacheDirectory 'after.pyc.456') -Value 'pytest temporary fixture'
         "$Case test output"
         $global:LASTEXITCODE = if ($Case -in 'TestFailure', 'DllRestoreTestFailure') { 7 } else { 0 }
@@ -310,12 +300,12 @@ if ($Case) {
     $venvPython = 'Invoke-FakePython'
     $env:PYTEST_PLUGINS = 'fixture_plugin'
     $env:PYTHONPATH = 'fixture_path'
-    $env:PYTHONMALLOC = 'malloc'
     $workloadRoot = (New-Item -ItemType Directory -Path (Join-Path $Fixture 'workload volume') -Force).FullName
     $runtime = (New-Item -ItemType Directory -Path (Join-Path $workloadRoot 'python-3.13.17-arm') -Force).FullName
     Set-Content -LiteralPath (Join-Path $runtime '.hobl-runtime') -Value 'private'
     $runtimeDll = Join-Path $runtime 'python313.dll'
-    $overrideDll = Join-Path $workloadRoot 'python313_clang23_full_lto_lse_pgo.dll'
+    $overrideDir = (New-Item -ItemType Directory -Path (Join-Path $workloadRoot 'py313-dll-cache\3.13.17-clang_hybrid_pgo-clang23-3d5cd8df') -Force).FullName
+    $overrideDll = Join-Path $overrideDir 'python313.dll'
     Set-Content -LiteralPath $runtimeDll -Value 'stock DLL fixture'
     Set-Content -LiteralPath $overrideDll -Value 'clang DLL fixture'
     $checkout = (New-Item -ItemType Directory -Path (Join-Path $workloadRoot 'checkout') -Force).FullName
@@ -324,13 +314,15 @@ if ($Case) {
     Set-Content -LiteralPath (Join-Path $cacheDirectory 'keep.pyc') -Value 'normal bytecode fixture'
     $workload = @{ Venv = Join-Path $workloadRoot '.venv-3.13.17'; Runtime = $runtime; Checkout = $checkout }
     $PythonVersion = '3.13.17'
-    $PythonJit = 'off'
     $WorkloadDrive = if ($Case -in 'Default', 'CpuDefault') { '' } else { Split-Path -Qualifier $runtime }
-    $PythonDllClang = if ($Case -in 'Default', 'CpuDefault') { 'off' } else { 'on' }
+    $PythonDllBuild = if ($Case -in 'Default', 'CpuDefault') { 'off' } else { 'clang_hybrid_pgo' }
+    $pythonDllBuildSha256 = ''
+    $pythonDllBuildToolset = if ($PythonDllBuild -ne 'off') { 'clang23' } else { '' }
+    $overrideDllPath = if ($PythonDllBuild -ne 'off') { $overrideDll } else { '' }
+    $overrideDllLabel = if ($PythonDllBuild -ne 'off') { 'Clang-CL PGO (clang_hybrid_pgo/clang23)' } else { 'Clang-CL PGO' }
     $CpuOnly = if ($Case -like 'Cpu*') { 'on' } else { 'off' }
     function Assert-ActiveDll {
-        if ($env:PYTHON_JIT -ne '0') { throw 'Ambient JIT enabled an off run.' }
-        if ($PythonDllClang -eq 'on' -and (Get-Content -LiteralPath $runtimeDll -Raw).Trim() -ne 'clang DLL fixture') {
+        if ($PythonDllBuild -ne 'off' -and (Get-Content -LiteralPath $runtimeDll -Raw).Trim() -ne 'clang DLL fixture') {
             throw 'Clang DLL was not active before a Python/build invocation.'
         }
     }
@@ -353,7 +345,6 @@ if ($Case) {
     $PytestParallelRmrf = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $WinFastPlatform = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $WinLazyMimetypes = if ($Case -eq 'Default') { 'off' } else { 'on' }
-    $PythonMimalloc = 'on'
     $WinTimeoutWatchdog = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $WinVenvSymlink = 'off' # Real transactional symlink behavior is exercised in Test-VenvLink.
     $AnyioThreadCache = if ($Case -eq 'Default') { 'off' } else { 'on' }
@@ -361,15 +352,9 @@ if ($Case) {
     $XdistFastLoadgroup = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $XdistFileDispatch = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $SocketserverWakeup = if ($Case -eq 'Selected') { 'on' } else { 'off' }
-    $XdistSlowInterleave = if ($Case -eq 'Selected') { 'on' } else { 'off' }
     $WinDirectGit = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $ProtobufUpb = if ($Case -eq 'SelectedSerial') { 'off' } else { 'on' }
     $Argon2Neon = if ($Case -eq 'Selected') { 'on' } else { 'off' }
-    $PythonDllBuild = 'off'
-    $pythonDllBuildSha256 = ''
-    $pythonDllBuildToolset = ''
-    $overrideDllPath = ''
-    $overrideDllLabel = 'Clang-CL'
     $logSuffix = if ($Case -in 'Default', 'CpuDefault') { 'x64' } else { 'ARM64' }
     $env:PIP_INDEX_URL = 'https://packagefeedproxy.microsoft.io/pypi/simple'
     $LoopNum = 2
@@ -384,20 +369,14 @@ if ($Case) {
     $body = ($runStatements | Where-Object { $_.Extent.StartOffset -ge $begin } |
         ForEach-Object { $_.Extent.Text }) -join "`n"
     $initialize = ($runStatements | Where-Object { $_.Extent.Text.StartsWith('Initialize-HoblPythonDll -State') }).Extent.Text
-    $jitEnvironment = ($runStatements | Where-Object { $_.Extent.Text.StartsWith('$env:PYTHON_JIT =') }).Extent.Text
     $cpuBranch = ($runStatements | Where-Object { $_.Extent.Text.StartsWith("if (`$CpuOnly -eq 'on')") -and
         $_.Extent.Text.Contains('hobl_cpu_probe.py') }).Extent.Text
     $dllState = @{ RestoreRequired = $false; Lock = $null }
     $venvLinkState = @{ RestoreRequired = $false; Lock = $null }
     $testExitCode = $null
-    $env:PYTHON_JIT = '1'
-    $savedPythonJit = [Environment]::GetEnvironmentVariable('PYTHON_JIT', 'Process')
-    $wrapped = "try {`n$jitEnvironment`n$initialize`nInvoke-FakePython runtime-verify`n$cpuBranch`n$body`n} finally " + $transaction.Finally.Extent.Text
-    try { Invoke-Expression ($wrapped.Replace('$PSScriptRoot', '$resources')) }
-    finally {
-        Set-Content -LiteralPath (Join-Path $Fixture 'jit-after.txt') -Value $env:PYTHON_JIT
-        Set-Content -LiteralPath (Join-Path $Fixture 'malloc-after.txt') -Value $env:PYTHONMALLOC
-    }
+    $savedExecPriority = [Environment]::GetEnvironmentVariable('HOBL_EXEC_PRIORITY', 'Process')
+    $wrapped = "try {`n$initialize`nInvoke-FakePython runtime-verify`n$cpuBranch`n$body`n} finally " + $transaction.Finally.Extent.Text
+    Invoke-Expression ($wrapped.Replace('$PSScriptRoot', '$resources'))
     throw 'Runner did not exit with its workload status.'
 }
 
@@ -538,7 +517,7 @@ $pwsh = (Get-Process -Id $PID).Path
     $outside = (New-Item -ItemType Directory -Path (Join-Path $root 'outside')).FullName
     $checkout = (New-Item -ItemType Directory -Path (Join-Path $root 'checkout')).FullName
     $cache = (New-Item -ItemType Directory -Path (Join-Path $checkout 'tests\__pycache__') -Force).FullName
-    $venv = (New-Item -ItemType Directory -Path (Join-Path $checkout '.venv-3.15.2\__pycache__') -Force).FullName
+    $venv = (New-Item -ItemType Directory -Path (Join-Path $checkout '.venv-3.13.17\__pycache__') -Force).FullName
     function log { process { Write-Host $_ } }
     try {
         foreach ($name in 'a.pyc.12', 'b.pyc.999', 'a.pyc', 'a.py', 'a.pyc.keep') {
@@ -563,13 +542,14 @@ $pwsh = (Get-Process -Id $PID).Path
     } finally { Remove-Item -LiteralPath $root -Recurse -Force }
 }
 function Test-DllVersion {
-    param([string]$RuntimeVersion, [string]$DllName, [string]$OverrideName)
+    param([string]$RuntimeVersion, [string]$DllName)
     $root = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('hobl-dll-tests-' + [guid]::NewGuid()))).FullName
     $runtime = (New-Item -ItemType Directory -Path (Join-Path $root "python-$RuntimeVersion-arm")).FullName
     Set-Content -LiteralPath (Join-Path $runtime '.hobl-runtime') -Value 'managed'
     $runtimeDll = Join-Path $runtime $DllName
     $backupDll = Join-Path $runtime "$DllName.stock.bak"
-    $overrideDll = Join-Path $root $OverrideName
+    $cacheDir = (New-Item -ItemType Directory -Path (Join-Path $root 'py313-dll-cache\3.13.17-clang_hybrid_pgo-clang23-3d5cd8df') -Force).FullName
+    $overrideDll = Join-Path $cacheDir $DllName
     $workload = @{ Runtime = $runtime; Venv = Join-Path $root ".venv-$RuntimeVersion" }
     $drive = Split-Path -Qualifier $root
     $messages = [System.Collections.Generic.List[string]]::new()
@@ -582,11 +562,14 @@ function Test-DllVersion {
         [IO.File]::WriteAllText($overrideDll, 'clang')
     }
     function Invoke-DllFixture([string]$Selection, [scriptblock]$Body, [string]$Version = $RuntimeVersion,
-                               [string]$Architecture = 'ARM64', [string]$Drive = $drive) {
+                               [string]$Architecture = 'ARM64', [string]$Drive = $drive,
+                               [string]$Override = $overrideDll) {
         $state = @{ RestoreRequired = $false; Lock = $null }
         try {
             Initialize-HoblPythonDll -State $state -Workload $workload -WorkloadDrive $Drive `
-                -PythonVersion $Version -Architecture $Architecture -Selection $Selection
+                -PythonVersion $Version -Architecture $Architecture -Selection $Selection `
+                -OverrideDllPath $(if ($Selection -eq 'on') { $Override } else { '' }) `
+                -OverrideLabel 'Clang-CL PGO (clang_hybrid_pgo/clang23)'
             & $Body
         } finally {
             try { Restore-HoblPythonDll $state } finally { if ($state.Lock) { $state.Lock.Dispose() } }
@@ -690,7 +673,7 @@ function Test-DllVersion {
             $state = @{ RestoreRequired = $false; Lock = $null }
             $held = $null
             try {
-                Initialize-HoblPythonDll $state $workload $drive $RuntimeVersion 'ARM64' on
+                Initialize-HoblPythonDll $state $workload $drive $RuntimeVersion 'ARM64' on $overrideDll 'Clang-CL PGO (clang_hybrid_pgo/clang23)'
                 $competing = $false
                 try { Invoke-DllFixture off {} } catch { $competing = $true }
                 Assert ($competing -and [IO.File]::ReadAllText($runtimeDll) -eq 'clang') 'Concurrent off run restored a running transaction.'
@@ -704,23 +687,6 @@ function Test-DllVersion {
             }
         }
         Assert (-not @(Get-ChildItem -LiteralPath $runtime -Filter '*.tmp').Count) 'DLL transaction leaked a partial copy.'
-        # Verify explicit -OverrideDllPath (used by python_dll_build) swaps/restores cleanly and rejects paths outside workload root.
-        $customDir = Join-Path $root 'py313-dll-cache\3.13.17-hybrid_pgo-v145-3d5cd8df'
-        New-Item -ItemType Directory -Path $customDir -Force | Out-Null
-        $customDll = Join-Path $customDir $DllName
-        [IO.File]::WriteAllText($customDll, 'hybrid-pgo')
-        $customHash = Get-HoblPythonDllHash $customDll
-        $cState = @{ RestoreRequired = $false; Lock = $null }
-        try {
-            Initialize-HoblPythonDll -State $cState -Workload $workload -WorkloadDrive $drive `
-                -PythonVersion $RuntimeVersion -Architecture 'ARM64' -Selection on `
-                -OverrideDllPath $customDll -OverrideLabel 'MSVC PGO (hybrid_pgo/v145)'
-            Assert ((Get-HoblPythonDllHash $runtimeDll) -eq $customHash) 'Explicit OverrideDllPath did not activate.'
-            Assert ((Get-HoblPythonDllHash $backupDll) -eq $stockHash) 'Explicit OverrideDllPath did not preserve stock backup.'
-        } finally {
-            try { Restore-HoblPythonDll $cState } finally { if ($cState.Lock) { $cState.Lock.Dispose() } }
-        }
-        Assert ((Get-HoblPythonDllHash $runtimeDll) -eq $stockHash -and -not (Test-Path -LiteralPath $backupDll)) 'Explicit OverrideDllPath did not restore stock DLL.'
         $outside = Join-Path ([IO.Path]::GetTempPath()) "outside-$DllName"
         [IO.File]::WriteAllText($outside, 'outside')
         $outsideRejected = $false
@@ -728,7 +694,7 @@ function Test-DllVersion {
         try {
             Initialize-HoblPythonDll -State $oState -Workload $workload -WorkloadDrive $drive `
                 -PythonVersion $RuntimeVersion -Architecture 'ARM64' -Selection on `
-                -OverrideDllPath $outside -OverrideLabel 'MSVC PGO'
+                -OverrideDllPath $outside -OverrideLabel 'Clang-CL PGO'
         } catch { $outsideRejected = $true }
         finally {
             if ($oState.Lock) { $oState.Lock.Dispose() }
@@ -736,16 +702,14 @@ function Test-DllVersion {
         }
         Assert $outsideRejected 'OverrideDllPath outside the private workload root was not refused.'
         Assert (($messages -join "`n").Contains("Recovering stock $DllName")) 'Recovery was not logged.'
-        Assert (($messages -join "`n").Contains("Activated Clang-CL $DllName")) 'Activation was not logged.'
-        Assert (($messages -join "`n").Contains("Activated MSVC PGO (hybrid_pgo/v145) $DllName")) 'MSVC PGO override activation was not logged.'
+        Assert (($messages -join "`n").Contains("Activated Clang-CL PGO (clang_hybrid_pgo/clang23) $DllName")) 'Activation was not logged.'
         Assert (($messages -join "`n").Contains("Restored stock $DllName")) 'Restoration was not logged.'
         Write-Host "PASS: $RuntimeVersion $DllName activation, restore, interrupted recovery and lock/reparse refusal."
     } finally {
         Remove-Item -LiteralPath $root -Recurse -Force
     }
 }
-Test-DllVersion '3.13.17' 'python313.dll' 'python313_clang23_full_lto_lse_pgo.dll'
-Test-DllVersion '3.14.10' 'python314.dll' 'python314_clang23_tailcall_full_lto_lse_pgo.dll'
+Test-DllVersion '3.13.17' 'python313.dll'
 Write-Host 'PASS: private DLL activation, verified atomic backup, failure restore, interrupted recovery, reparse refusal and lock retries (temporary files only).'
 foreach ($name in 'fast_api_prep.ps1', 'fast_api_run.ps1') {
     $ast = (Get-Command (Join-Path $resources $name)).ScriptBlock.Ast
@@ -756,7 +720,7 @@ foreach ($name in 'fast_api_prep.ps1', 'fast_api_run.ps1') {
         'param($Version, $Processor)' + "`n" +
         '$PythonVersion = $Version; $arch = "64-bit"; $processorArch = $Processor' + "`n" +
         $architecture + "`n" + '[pscustomobject]@{ Requested = $PythonVersion; Pyenv = $pyenvVersion }')
-    foreach ($version in '3.12.10', '3.13.17', '3.14.10', '3.15.2') {
+    foreach ($version in '3.12.10', '3.13.17') {
         Assert ((& $binding -PythonVersion $version) -eq $version) "$name rejected a supported Python."
         foreach ($processor in 'AMD64', 'ARM64') {
             $chosen = & $selection $version $processor
@@ -764,21 +728,20 @@ foreach ($name in 'fast_api_prep.ps1', 'fast_api_run.ps1') {
             Assert ($chosen.Requested -eq $version -and $chosen.Pyenv -eq $expected) "$name overwrote the version parameter."
         }
     }
-    foreach ($version in '', '3.13', '3.13.17-arm', '3.12.11', '3.13.17 -Other', '3.14.9', '3.14.10-arm') {
+    foreach ($version in '', '3.13', '3.13.17-arm', '3.12.11', '3.13.17 -Other', '3.14.10', '3.15.2') {
         $rejected = $false
         try { & $binding -PythonVersion $version | Out-Null } catch { $rejected = $true }
         Assert $rejected "$name accepted invalid Python version."
     }
     if ($name -eq 'fast_api_prep.ps1') {
         & $binding -PrepReceipt 'fast_api13_py3_13_17_drive_v2_R_11111111-2222-3333-4444-555555555555.ready' | Out-Null
-        & $binding -PrepReceipt 'fast_api13_py3_14_10_drive_v2_R_11111111-2222-3333-4444-555555555555.ready' | Out-Null
     }
 }
 & {
     $layout = Join-Path $resources 'fast_api_workload.ps1'
     $volumeId = '11111111-2222-3333-4444-555555555555'
     $scriptDrive = Split-Path -Qualifier $resources
-    foreach ($version in '3.12.10', '3.12.10-arm', '3.13.17', '3.13.17-arm', '3.14.10', '3.14.10-arm', '3.15.2', '3.15.2-arm') {
+    foreach ($version in '3.12.10', '3.12.10-arm', '3.13.17', '3.13.17-arm') {
         $venv = if ($version -like '3.12.10*') { '.venv' } else { '.venv-' + ($version -replace '-arm$', '') }
         $paths = & $layout -PythonVersion $version -ValidateOnly
         Assert ($paths.Venv -eq "$scriptDrive\hobl_bin\fast_api_resources\$venv") 'Default-drive venv isolation failed.'
@@ -795,7 +758,7 @@ foreach ($name in 'fast_api_prep.ps1', 'fast_api_run.ps1') {
             UniqueId = if ($FilePath -and $FilePath -eq $layoutFixture.ForeignPath) { 'wrong-volume' } else { $volumeId }
         }
     }
-    foreach ($version in '3.12.10', '3.12.10-arm', '3.13.17', '3.13.17-arm', '3.14.10', '3.14.10-arm', '3.15.2', '3.15.2-arm') {
+    foreach ($version in '3.12.10', '3.12.10-arm', '3.13.17', '3.13.17-arm') {
         $venv = if ($version -like '3.12.10*') { '.venv' } else { '.venv-' + ($version -replace '-arm$', '') }
         $layoutFixture.Checked.Clear()
         $paths = & $layout -WorkloadDrive 'R:' -ExpectedVolumeId $volumeId -PythonVersion $version -ValidateOnly
@@ -844,9 +807,9 @@ $bindSysmon = [scriptblock]::Create($runnerParameters + "`n`$CovSysmon")
 Assert ((& $bindSysmon) -eq 'on' -and (& $bindSysmon -CovSysmon off) -eq 'off') 'Sysmon defaults/override changed.'
 $bindFastExit = [scriptblock]::Create($runnerParameters + "`n`$XdistFastWorkerExit")
 Assert ((& $bindFastExit) -eq 'on' -and (& $bindFastExit -XdistFastWorkerExit off) -eq 'off') 'Fast worker exit defaults/override changed.'
-foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf', 'WinFastPlatform', 'WinLazyMimetypes', 'PythonMimalloc', 'WinTimeoutWatchdog', 'WinVenvSymlink', 'AnyioThreadCache', 'CollectStatCache', 'XdistFastLoadgroup', 'XdistFileDispatch', 'WinDirectGit', 'Argon2Neon', 'SocketserverWakeup', 'XdistSlowInterleave') {
+foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf', 'WinFastPlatform', 'WinLazyMimetypes', 'WinTimeoutWatchdog', 'WinVenvSymlink', 'AnyioThreadCache', 'CollectStatCache', 'XdistFastLoadgroup', 'XdistFileDispatch', 'WinDirectGit', 'Argon2Neon', 'SocketserverWakeup') {
     $binding = [scriptblock]::Create($runnerParameters + "`n`$$name")
-    $default = if ($name -in 'PythonMimalloc', 'Argon2Neon', 'SocketserverWakeup', 'XdistSlowInterleave') { 'off' } else { 'on' }
+    $default = if ($name -in 'Argon2Neon', 'SocketserverWakeup') { 'off' } else { 'on' }
     $override = if ($default -eq 'off') { 'on' } else { 'off' }
     $arguments = @{}; $arguments[$name] = $override
     Assert ((& $binding) -eq $default -and (& $binding @arguments) -eq $override) "$name runner binding/default incorrect."
@@ -856,10 +819,7 @@ foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'P
     Assert $rejected "$name accepted invalid input."
 }
 $wslParameters = (Get-Command (Join-Path $resources 'fast_api_wsl_run.ps1')).ScriptBlock.Ast.ParamBlock.Extent.Text
-$bindWslAllocator = [scriptblock]::Create($wslParameters + "`n`$PythonMimalloc")
 $wslOptions = @{ startTime = '2026-12-13T00:00:00+00:00'; PrepReceipt = 'fast_api13_wsl_pgo_py3_13_17.ready' }
-Assert ((& $bindWslAllocator @wslOptions) -eq 'off' -and
-    (& $bindWslAllocator @wslOptions -PythonMimalloc on) -eq 'on') 'WSL mimalloc must be an explicit opt-in.'
 $bindWslLoadgroup = [scriptblock]::Create($wslParameters + "`n`$XdistFastLoadgroup")
 Assert ((& $bindWslLoadgroup @wslOptions) -eq 'on' -and
     (& $bindWslLoadgroup @wslOptions -XdistFastLoadgroup off) -eq 'off') 'WSL xdist_fast_loadgroup default/override incorrect.'
@@ -958,13 +918,8 @@ Assert ((& $bindWslFileDispatch @wslOptions) -eq 'on' -and
         Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop
     }
 }
-$bindClang = [scriptblock]::Create($runnerParameters + "`n`$PythonDllClang")
-Assert ((& $bindClang) -eq 'off' -and (& $bindClang -PythonDllClang on) -eq 'on') 'Clang DLL defaults/override changed.'
-$invalidClang = $false
-try { & $bindClang -PythonDllClang invalid | Out-Null } catch { $invalidClang = $true }
-Assert $invalidClang 'Runner accepted an invalid Clang DLL selection.'
 $bindDllBuild = [scriptblock]::Create($runnerParameters + "`n`$PythonDllBuild")
-Assert ((& $bindDllBuild) -eq 'off' -and (& $bindDllBuild -PythonDllBuild stock_pgo) -eq 'stock_pgo' -and (& $bindDllBuild -PythonDllBuild hybrid_pgo) -eq 'hybrid_pgo' -and (& $bindDllBuild -PythonDllBuild stock_ltcg) -eq 'stock_ltcg' -and (& $bindDllBuild -PythonDllBuild hybrid_ltcg) -eq 'hybrid_ltcg' -and (& $bindDllBuild -PythonDllBuild clang_pgo) -eq 'clang_pgo' -and (& $bindDllBuild -PythonDllBuild clang_hybrid_pgo) -eq 'clang_hybrid_pgo') 'PythonDllBuild defaults/override changed.'
+Assert ((& $bindDllBuild) -eq 'off' -and (& $bindDllBuild -PythonDllBuild clang_pgo) -eq 'clang_pgo' -and (& $bindDllBuild -PythonDllBuild clang_hybrid_pgo) -eq 'clang_hybrid_pgo') 'PythonDllBuild defaults/override changed.'
 $invalidDllBuild = $false
 try { & $bindDllBuild -PythonDllBuild invalid | Out-Null } catch { $invalidDllBuild = $true }
 Assert $invalidDllBuild 'Runner accepted an invalid PythonDllBuild selection.'
@@ -978,14 +933,6 @@ Assert ((& $bindCpu) -eq 'off' -and (& $bindCpu -CpuOnly on) -eq 'on') 'CPU-only
 $invalidCpu = $false
 try { & $bindCpu -CpuOnly invalid | Out-Null } catch { $invalidCpu = $true }
 Assert $invalidCpu 'Runner accepted invalid CPU-only selection.'
-$bindJit = [scriptblock]::Create($runnerParameters + "`n`$PythonJit")
-Assert ((& $bindJit) -eq 'off' -and (& $bindJit -PythonJit on) -eq 'on') 'JIT default/binding changed.'
-$jitGuard = ($runnerAst.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith("if (`$PythonJit -eq 'on'") }).Extent.Text
-foreach ($jitOptions in @(@{PythonJit='on';PythonVersion='3.13.17';PythonDllClang='off'}, @{PythonJit='on';PythonVersion='3.14.10';PythonDllClang='on'})) {
-    $rejected = $false
-    try { & ([scriptblock]::Create('param($PythonJit,$PythonVersion,$PythonDllClang)' + "`n" + $jitGuard)) @jitOptions } catch { $rejected = $true }
-    Assert $rejected 'Runner allowed incompatible JIT selection.'
-}
 foreach ($options in @(@{CovWinabs='off'; RealpathVariant='stock'}, @{CovWinabs='on'; RealpathVariant='off'})) {
     $bound = & $bindRunner @options
     Assert ($bound.CovWinabs -eq $options.CovWinabs -and $bound.RealpathVariant -eq $options.RealpathVariant) 'Path overrides not bound.'
@@ -1057,8 +1004,6 @@ try {
         $selected = Join-Path $data 'fast_api_loop_2_fixture'
         $workloadRoot = Join-Path $fixturePath 'workload volume'
         if (Test-Path -LiteralPath $workloadRoot) {
-            Assert ((Get-Content -LiteralPath (Join-Path $fixturePath 'jit-after.txt') -Raw).Trim() -eq '1') 'Runner did not restore ambient JIT after exit/failure.'
-            Assert ((Get-Content -LiteralPath (Join-Path $fixturePath 'malloc-after.txt') -Raw).Trim() -eq 'malloc') 'Runner did not restore ambient allocator after exit/failure.'
             $cacheDirectory = Join-Path $workloadRoot 'checkout\__pycache__'
             Assert (Test-Path -LiteralPath (Join-Path $cacheDirectory 'keep.pyc')) 'Runner removed normal bytecode.'
             Assert (-not (Test-Path -LiteralPath (Join-Path $cacheDirectory 'after.pyc.456'))) 'Final-loop pytest temporary file leaked.'

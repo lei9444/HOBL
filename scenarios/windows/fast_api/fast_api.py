@@ -27,8 +27,7 @@ class FastApi(core.app_scenario.Scenario):
     # Set default parameters
     Params.setDefault(module, 'loops', '5')
     Params.setDefault(module, 'workers', 'auto')
-    Params.setDefault(module, 'python_version', '3.13.17', desc="Python runtime with an isolated per-version environment.", valOptions=['3.12.10', '3.13.17', '3.14.10', '3.15.2'])
-    Params.setDefault(module, 'python_jit', 'off', desc="Require an enabled JIT in Python 3.14.10/3.15.2; independent of optimization presets.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'python_version', '3.13.17', desc="Python runtime with an isolated per-version environment.", valOptions=['3.12.10', '3.13.17'])
     Params.setDefault(module, 'wsl', 'off', desc="Run inside a WSL2 distro's native Linux filesystem; independent of optimization presets.", valOptions=['off', 'on'])
     Params.setDefault(module, 'wsl_distro', '', desc="Optional installed WSL2 distro name; empty uses the DUT default.")
     Params.setDefault(module, 'defender_exclude', 'on', desc="Temporarily exclude native FastAPI paths and exact Python/uv executable paths from Defender; restore helper-owned entries after the run. Disabled in WSL.", valOptions=['off', 'on'])
@@ -55,7 +54,6 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'pytest_parallel_rmrf', 'on', desc="Remove independent pytest temp subdirectories in parallel on native Windows.", valOptions=['off', 'on'])
     Params.setDefault(module, 'win_fast_platform', 'on', desc="Avoid Windows WMI for platform information with verified OS/environment fallbacks.", valOptions=['off', 'on'])
     Params.setDefault(module, 'win_lazy_mimetypes', 'on', desc="Read Windows MIME registry entries on demand; preserve reverse lookups and overrides.", valOptions=['off', 'on'])
-    Params.setDefault(module, 'python_mimalloc', 'off', desc="Opt into mimalloc only during pytest when supported; independent of optimization presets, otherwise log effective off.", valOptions=['off', 'on'])
     Params.setDefault(module, 'win_timeout_watchdog', 'on', desc="Reuse one daemon pytest-timeout watchdog on native Windows.", valOptions=['off', 'on'])
     Params.setDefault(module, 'win_venv_symlink', 'on', desc="Temporarily use a verified single-process venv Python symlink; restore the launcher after each run.", valOptions=['off', 'on'])
     Params.setDefault(module, 'anyio_thread_cache', 'on', desc="Reuse idle daemon threads for isolated AnyIO portal/worker jobs.", valOptions=['off', 'on'])
@@ -64,10 +62,8 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'xdist_file_dispatch', 'on', desc="Use controller file-unit discovery with on-demand worker collection and time-adaptive sub-file splitting.", valOptions=['off', 'on'])
     Params.setDefault(module, 'win_direct_git', 'on', desc="Bypass Windows Git cmd wrapper during pytest by inserting native Git bin immediately before Git\\cmd on process PATH.", valOptions=['off', 'on'])
     Params.setDefault(module, 'socketserver_wakeup', 'off', desc="Wake socketserver.BaseServer.serve_forever immediately on shutdown() instead of waiting for poll_interval (off, on); independent of opt_profile.", valOptions=['off', 'on'])
-    Params.setDefault(module, 'xdist_slow_interleave', 'off', desc="Propagate slow hints from referenced local packages (e.g. docs_src) and interleave slow slices with normal file units (off, on); independent of opt_profile.", valOptions=['off', 'on'])
     Params.setDefault(module, 'argon2_neon', 'off', desc="Build and stage native Windows ARM64 NEON Argon2 CFFI binding from approved feed; independent of opt_profile.", valOptions=['off', 'on'])
-    Params.setDefault(module, 'python_dll_build', 'off', desc="Build/cache MSVC PGO/LTCG or Clang-CL 23 PGO+LTO python313.dll (stock_pgo, hybrid_pgo, stock_ltcg, hybrid_ltcg, clang_pgo or clang_hybrid_pgo) and temporarily swap into the private workload runtime (Windows ARM64 Python 3.13.17 + workload_drive only); independent of opt_profile.", valOptions=['off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg', 'clang_pgo', 'clang_hybrid_pgo'])
-    Params.setDefault(module, 'python_dll_clang', 'off', desc="Temporarily use the DUT-staged python313_clang23_full_lto_lse_pgo.dll or python314_clang23_tailcall_full_lto_lse_pgo.dll in the matching private workload runtime (Windows ARM64 3.13.17/3.14.10).", valOptions=['off', 'on'])
+    Params.setDefault(module, 'python_dll_build', 'off', desc="Build/cache Clang-CL 23 PGO+LTO python313.dll (clang_pgo or clang_hybrid_pgo) and temporarily swap into the private workload runtime (Windows ARM64 Python 3.13.17 + workload_drive only); independent of opt_profile.", valOptions=['off', 'clang_pgo', 'clang_hybrid_pgo'])
     Params.setDefault(module, 'exec_priority', 'off', desc="Windows process priority/foreground mode for Build/Test (off, high, foreground, foreground_high); independent of opt_profile.", valOptions=['off', 'high', 'foreground', 'foreground_high'])
     Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
     Params.setDefault(module, 'ppm_tune', 'on', desc="Temporarily tune Windows AC PPM and restore original scheme/overlay values; defer to the global ppm_tune tool when enabled.", valOptions=['off', 'on'])
@@ -81,7 +77,6 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'ppm_hetero_containment', '', desc="Optional AC HETEROCONTAINMENTPOLICY setting (0=Disabled, 1=Enabled; empty leaves unchanged).")
     Params.setDefault(module, 'ppm_min_state', '', desc="Optional AC PROCTHROTTLEMIN (and PROCTHROTTLEMIN1 unless ppm_min_state1 overrides) setting (0-100; empty leaves unchanged).")
     Params.setDefault(module, 'ppm_min_state1', '', desc="Optional AC Class 1 PROCTHROTTLEMIN1 override (0-100; can be set independently of ppm_min_state).")
-    Params.setDefault(module, 'ppm_idle_disable', '', desc="Optional AC IDLEDISABLE setting (0=Enable idle, 1=Disable idle; empty leaves unchanged).")
 
 
     def setUp(self):
@@ -141,7 +136,6 @@ class FastApi(core.app_scenario.Scenario):
             hetero_containment=Params.get(self.module, 'ppm_hetero_containment'),
             min_state=Params.get(self.module, 'ppm_min_state'),
             min_state1=Params.get(self.module, 'ppm_min_state1'),
-            idle_disable=Params.get(self.module, 'ppm_idle_disable'),
         )
         global_ppm = 'ppm_tune' in (Params.get('global', 'tools') or '').lower().split()
         if self.ppm_tune == 'on' and global_ppm:
@@ -150,43 +144,26 @@ class FastApi(core.app_scenario.Scenario):
         if self.opt_profile not in ('custom', 'all', 'windows_only', 'stock'):
             raise ValueError(f"{self.module}:opt_profile must be 'custom', 'all', 'windows_only', or 'stock'.")
         self.python_version = Params.get(self.module, 'python_version')
-        if self.python_version not in ('3.12.10', '3.13.17', '3.14.10', '3.15.2'):
-            raise ValueError(f"{self.module}:python_version must be '3.12.10', '3.13.17', '3.14.10', or '3.15.2'.")
-        self.python_jit = Params.get(self.module, 'python_jit')
-        if self.python_jit not in ('off', 'on'):
-            raise ValueError(f"{self.module}:python_jit must be 'off' or 'on'.")
-        if self.python_jit == 'on' and self.python_version not in ('3.14.10', '3.15.2'):
-            raise ValueError(f"{self.module}:python_jit=on requires Python 3.14.10 or 3.15.2.")
+        if self.python_version not in ('3.12.10', '3.13.17'):
+            raise ValueError(f"{self.module}:python_version must be '3.12.10' or '3.13.17'.")
         self.argon2_neon = Params.get(self.module, 'argon2_neon')
         if self.argon2_neon not in ('off', 'on'):
             raise ValueError(f"{self.module}:argon2_neon must be 'off' or 'on'.")
         self.socketserver_wakeup = Params.get(self.module, 'socketserver_wakeup')
         if self.socketserver_wakeup not in ('off', 'on'):
             raise ValueError(f"{self.module}:socketserver_wakeup must be 'off' or 'on'.")
-        self.xdist_slow_interleave = Params.get(self.module, 'xdist_slow_interleave')
-        if self.xdist_slow_interleave not in ('off', 'on'):
-            raise ValueError(f"{self.module}:xdist_slow_interleave must be 'off' or 'on'.")
         self.python_dll_build = Params.get(self.module, 'python_dll_build')
-        if self.python_dll_build not in ('off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg', 'clang_pgo', 'clang_hybrid_pgo'):
-            raise ValueError(f"{self.module}:python_dll_build must be 'off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg', 'clang_pgo' or 'clang_hybrid_pgo'.")
-        self.python_dll_clang = Params.get(self.module, 'python_dll_clang')
-        if self.python_dll_clang not in ('off', 'on'):
-            raise ValueError(f"{self.module}:python_dll_clang must be 'off' or 'on'.")
+        if self.python_dll_build not in ('off', 'clang_pgo', 'clang_hybrid_pgo'):
+            raise ValueError(f"{self.module}:python_dll_build must be 'off', 'clang_pgo' or 'clang_hybrid_pgo'.")
         self.exec_priority = Params.get(self.module, 'exec_priority')
         if self.exec_priority not in ('off', 'high', 'foreground', 'foreground_high'):
             raise ValueError(f"{self.module}:exec_priority must be 'off', 'high', 'foreground', or 'foreground_high'.")
-        if self.python_dll_build != 'off' and self.python_dll_clang == 'on':
-            raise ValueError(f"{self.module}:python_dll_build cannot be combined with python_dll_clang=on.")
-        if self.python_jit == 'on' and (self.python_dll_clang == 'on' or self.python_dll_build != 'off'):
-            raise ValueError(f"{self.module}:python_jit=on cannot be combined with python_dll_clang=on or python_dll_build.")
-        if self.wsl == 'on' and (self.python_jit == 'on' or self.python_dll_clang == 'on' or self.python_dll_build != 'off' or self.argon2_neon == 'on' or self.exec_priority != 'off'):
-            raise ValueError(f"{self.module}:wsl=on requires python_jit=off, python_dll_clang=off, python_dll_build=off, argon2_neon=off and exec_priority=off.")
+        if self.wsl == 'on' and (self.python_dll_build != 'off' or self.argon2_neon == 'on' or self.exec_priority != 'off'):
+            raise ValueError(f"{self.module}:wsl=on requires python_dll_build=off, argon2_neon=off and exec_priority=off.")
         drive = Params.get(self.module, 'workload_drive').strip()
         if self.wsl == 'on':
             logging.info("FastAPI WSL2 uses native Linux ext4, ignoring workload_drive=%s; no Windows drive probe.", drive)
             drive = ''
-        if self.python_dll_clang == 'on' and (self.python_version not in ('3.13.17', '3.14.10') or not drive):
-            raise ValueError(f"{self.module}:python_dll_clang requires python_version=3.13.17 or 3.14.10 and a workload_drive.")
         if self.python_dll_build != 'off' and (self.python_version != '3.13.17' or not drive):
             raise ValueError(f"{self.module}:python_dll_build requires python_version=3.13.17 and a workload_drive.")
         venv_name = '.venv' if self.python_version == '3.12.10' else '.venv-' + self.python_version
@@ -237,7 +214,7 @@ class FastApi(core.app_scenario.Scenario):
         if self.xdist_fast_worker_exit not in ('off', 'on'):
             raise ValueError(f"{self.module}:xdist_fast_worker_exit must be 'off' or 'on'.")
         for name in ('cov_bulk_combine', 'pytest_no_double_gc', 'pytest_fast_ctrl_exit', 'pytest_parallel_rmrf',
-                     'win_fast_platform', 'win_lazy_mimetypes', 'python_mimalloc',
+                     'win_fast_platform', 'win_lazy_mimetypes',
                      'win_timeout_watchdog', 'win_venv_symlink', 'anyio_thread_cache', 'collect_stat_cache',
                      'xdist_fast_loadgroup', 'xdist_file_dispatch', 'win_direct_git'):
             value = Params.get(self.module, name)
@@ -267,10 +244,8 @@ class FastApi(core.app_scenario.Scenario):
         if self.wsl == 'on':
             for name in windows_only:
                 setattr(self, name, 'off')
-        if self.xdist_slow_interleave == 'on' and self.xdist_file_dispatch != 'on':
-            raise ValueError(f"{self.module}:xdist_slow_interleave=on requires xdist_file_dispatch=on.")
         logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,
-                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'socketserver_wakeup', 'xdist_slow_interleave', 'argon2_neon', 'python_dll_build', 'python_dll_clang', 'exec_priority', 'cpu_only', 'ppm_tune', 'python_jit', 'python_mimalloc', 'wsl', 'defender_exclude')))
+                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'socketserver_wakeup', 'argon2_neon', 'python_dll_build', 'exec_priority', 'cpu_only', 'ppm_tune', 'wsl', 'defender_exclude')))
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -346,8 +321,8 @@ class FastApi(core.app_scenario.Scenario):
         for name in files:
             self._upload(os.path.join(source, name), self.target, check_modified=False)
         for name in ("hobl_cov_lab.py", "hobl_cpu_probe.py", "report-reuse.patch", "coverage-bitmap.patch",
-                     "coverage-winabs.patch", "ntpath-312-realpath.patch", "ntpath-313-realpath.patch", "ntpath-315-realpath.patch", "hobl_realpath_lab.py",
-                     "proactor-312-iocp-wakeup.patch", "proactor-313-iocp-wakeup.patch", "proactor-314-iocp-wakeup.patch", "proactor-315-iocp-wakeup.patch", "hobl_proactor_lab.py", "coverage-numbits.patch",
+                     "coverage-winabs.patch", "ntpath-312-realpath.patch", "ntpath-313-realpath.patch", "hobl_realpath_lab.py",
+                     "proactor-312-iocp-wakeup.patch", "proactor-313-iocp-wakeup.patch", "hobl_proactor_lab.py", "coverage-numbits.patch",
                      "coverage-sqlite-keepopen.patch", "xdist-parallel-start.patch", "xdist-early-exit.patch",
                      "coverage-buffered-lines.patch", "xdist-no-dup-cov.patch", "hobl_finalpath_lab.py", "hobl_protobuf_upb.py",
                      "coverage-sysmon-ctx.patch", "xdist-fast-worker-exit.patch",
@@ -531,10 +506,9 @@ class FastApi(core.app_scenario.Scenario):
                                 f' -CovSysmon {self.cov_sysmon} -XdistFastWorkerExit {self.xdist_fast_worker_exit}'
                                 f' -CovBulkCombine {self.cov_bulk_combine} -PytestNoDoubleGc {self.pytest_no_double_gc}'
                                 f' -PytestFastCtrlExit {self.pytest_fast_ctrl_exit}'
-                                f' -PythonMimalloc {self.python_mimalloc}'
                                 f' -AnyioThreadCache {self.anyio_thread_cache} -CollectStatCache {self.collect_stat_cache}'
                                 f' -XdistFastLoadgroup {self.xdist_fast_loadgroup} -XdistFileDispatch {self.xdist_file_dispatch}'
-                                f' -SocketserverWakeup {self.socketserver_wakeup} -XdistSlowInterleave {self.xdist_slow_interleave}'
+                                f' -SocketserverWakeup {self.socketserver_wakeup}'
                                 f'{self.wsl_arg}{trace_arg}'], timeout=3600)
                 else:
                     self._call(["pwsh", f'-File "{self.target}\\{self.module}_run.ps1" -startTime {start_time}'
@@ -547,19 +521,16 @@ class FastApi(core.app_scenario.Scenario):
                             f' -WinNtFinalpath {self.win_nt_finalpath}'
                             f' -ProtobufUpb {self.protobuf_upb}'
                             f' -PythonVersion {self.python_version}'
-                            f' -PythonJit {self.python_jit}'
                             f' -CovSysmon {self.cov_sysmon} -XdistFastWorkerExit {self.xdist_fast_worker_exit}'
                             f' -CovBulkCombine {self.cov_bulk_combine} -PytestNoDoubleGc {self.pytest_no_double_gc}'
                             f' -PytestFastCtrlExit {self.pytest_fast_ctrl_exit} -PytestParallelRmrf {self.pytest_parallel_rmrf}'
                             f' -WinFastPlatform {self.win_fast_platform} -WinLazyMimetypes {self.win_lazy_mimetypes}'
-                            f' -PythonMimalloc {self.python_mimalloc}'
                             f' -WinTimeoutWatchdog {self.win_timeout_watchdog} -WinVenvSymlink {self.win_venv_symlink}'
                             f' -AnyioThreadCache {self.anyio_thread_cache} -CollectStatCache {self.collect_stat_cache}'
                             f' -XdistFastLoadgroup {self.xdist_fast_loadgroup} -XdistFileDispatch {self.xdist_file_dispatch} -WinDirectGit {self.win_direct_git}'
-                            f' -SocketserverWakeup {self.socketserver_wakeup} -XdistSlowInterleave {self.xdist_slow_interleave}'
+                            f' -SocketserverWakeup {self.socketserver_wakeup}'
                             f' -Argon2Neon {self.argon2_neon}'
                             f' -PythonDllBuild {self.python_dll_build}'
-                            f' -PythonDllClang {self.python_dll_clang}'
                             f' -ExecPriority {self.exec_priority}'
                             f' -CpuOnly {self.cpu_only}'
                             f'{self.drive_arg}{trace_arg}'], timeout=3600,

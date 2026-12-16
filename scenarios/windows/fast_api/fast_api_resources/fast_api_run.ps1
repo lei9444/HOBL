@@ -22,19 +22,16 @@ param(
     [ValidateSet('off', 'on')][string]$WinNtFinalpath = "on",
     [ValidateSet('off', 'on')][string]$ProtobufUpb = "on",
     [ValidateRange(1, 2147483647)][int]$LoopNum = 1,
-    [ValidateSet('3.12.10', '3.13.17', '3.14.10', '3.15.2')][string]$PythonVersion = "3.13.17",
+    [ValidateSet('3.12.10', '3.13.17')][string]$PythonVersion = "3.13.17",
     [ValidateSet('off', 'on')][string]$CovSysmon = "on",
     [ValidateSet('off', 'on')][string]$XdistFastWorkerExit = "on",
-    [ValidateSet('off', 'on')][string]$PythonDllClang = "off",
     [ValidateSet('off', 'on')][string]$CpuOnly = "off",
-    [ValidateSet('off', 'on')][string]$PythonJit = "off",
     [ValidateSet('off', 'on')][string]$CovBulkCombine = "on",
     [ValidateSet('off', 'on')][string]$PytestNoDoubleGc = "on",
     [ValidateSet('off', 'on')][string]$PytestFastCtrlExit = "on",
     [ValidateSet('off', 'on')][string]$PytestParallelRmrf = "on",
     [ValidateSet('off', 'on')][string]$WinFastPlatform = "on",
     [ValidateSet('off', 'on')][string]$WinLazyMimetypes = "on",
-    [ValidateSet('off', 'on')][string]$PythonMimalloc = "off",
     [ValidateSet('off', 'on')][string]$WinTimeoutWatchdog = "on",
     [ValidateSet('off', 'on')][string]$WinVenvSymlink = "on",
     [ValidateSet('off', 'on')][string]$AnyioThreadCache = "on",
@@ -43,19 +40,12 @@ param(
     [ValidateSet('off', 'on')][string]$XdistFileDispatch = "on",
     [ValidateSet('off', 'on')][string]$WinDirectGit = "on",
     [ValidateSet('off', 'on')][string]$Argon2Neon = "off",
-    [ValidateSet('off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg', 'clang_pgo', 'clang_hybrid_pgo')][string]$PythonDllBuild = "off",
+    [ValidateSet('off', 'clang_pgo', 'clang_hybrid_pgo')][string]$PythonDllBuild = "off",
     [ValidateSet('off', 'high', 'foreground', 'foreground_high')][string]$ExecPriority = "off",
-    [ValidateSet('off', 'on')][string]$SocketserverWakeup = "off",
-    [ValidateSet('off', 'on')][string]$XdistSlowInterleave = "off"
+    [ValidateSet('off', 'on')][string]$SocketserverWakeup = "off"
 )
-if ($XdistSlowInterleave -eq 'on' -and $XdistFileDispatch -ne 'on') {
-    throw " ERROR - xdist_slow_interleave=on requires xdist_file_dispatch=on."
-}
-if ($PythonJit -eq 'on' -and ($PythonVersion -notin '3.14.10', '3.15.2' -or $PythonDllClang -eq 'on')) {
-    throw " ERROR - python_jit=on requires Python 3.14.10/3.15.2 without python_dll_clang."
-}
-if ($PythonDllBuild -ne 'off' -and ($PythonDllClang -eq 'on' -or $PythonJit -eq 'on' -or $PythonVersion -ne '3.13.17' -or -not $WorkloadDrive)) {
-    throw " ERROR - python_dll_build=$PythonDllBuild requires Python 3.13.17, a private workload drive, python_dll_clang=off and python_jit=off."
+if ($PythonDllBuild -ne 'off' -and ($PythonVersion -ne '3.13.17' -or -not $WorkloadDrive)) {
+    throw " ERROR - python_dll_build=$PythonDllBuild requires Python 3.13.17 and a private workload drive."
 }
 # Require PowerShell > 7
 $required = [version]"7.0"
@@ -266,14 +256,13 @@ function Restore-HoblPythonDll {
 function Initialize-HoblPythonDll {
     param([hashtable]$State, [hashtable]$Workload, [string]$WorkloadDrive,
           [string]$PythonVersion, [string]$Architecture, [ValidateSet('off', 'on')][string]$Selection,
-          [string]$OverrideDllPath = '', [string]$OverrideLabel = 'Clang-CL')
-    if (-not $OverrideLabel) { $OverrideLabel = 'Clang-CL' }
+          [string]$OverrideDllPath = '', [string]$OverrideLabel = 'Clang-CL PGO')
+    if (-not $OverrideLabel) { $OverrideLabel = 'Clang-CL PGO' }
     $dllNames = @{
-        '3.13.17' = @{ Runtime = 'python313.dll'; Override = 'python313_clang23_full_lto_lse_pgo.dll' }
-        '3.14.10' = @{ Runtime = 'python314.dll'; Override = 'python314_clang23_tailcall_full_lto_lse_pgo.dll' }
+        '3.13.17' = 'python313.dll'
     }
-    if ($Selection -eq 'on' -and ($Architecture -ne 'ARM64' -or -not $dllNames.ContainsKey($PythonVersion) -or -not $WorkloadDrive)) {
-        throw " ERROR - python_dll_clang requires Windows ARM64, Python 3.13.17 or 3.14.10 and a private workload drive."
+    if ($Selection -eq 'on' -and ($Architecture -ne 'ARM64' -or -not $dllNames.ContainsKey($PythonVersion) -or -not $WorkloadDrive -or -not $OverrideDllPath)) {
+        throw " ERROR - python_dll_build requires Windows ARM64, Python 3.13.17, a private workload drive and an override DLL path."
     }
     if (-not $WorkloadDrive -or -not $dllNames.ContainsKey($PythonVersion)) { return }
     $root = [IO.Path]::GetFullPath((Split-Path -Parent $Workload.Venv))
@@ -288,8 +277,9 @@ function Initialize-HoblPythonDll {
         }
     }
     $null = Get-HoblPythonDllFile (Join-Path $runtime '.hobl-runtime')
-    $dllName = $dllNames[$PythonVersion].Runtime
-    if ($OverrideDllPath) {
+    $dllName = $dllNames[$PythonVersion]
+    $overrideDll = ''
+    if ($Selection -eq 'on') {
         $overrideDll = [IO.Path]::GetFullPath($OverrideDllPath)
         $rootPrefix = $root.TrimEnd('\') + '\'
         if (-not $overrideDll.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
@@ -301,8 +291,6 @@ function Initialize-HoblPythonDll {
                 throw " ERROR - Refusing a reparse point in the override Python DLL path: $($dirInfo.FullName)"
             }
         }
-    } else {
-        $overrideDll = Join-Path $root $dllNames[$PythonVersion].Override
     }
     $runtimeDll = Join-Path $runtime $dllName
     $backupDll = Join-Path $runtime "$dllName.stock.bak"
@@ -816,14 +804,12 @@ $dllState = @{ RestoreRequired = $false; Lock = $null }
 $venvLinkState = @{ RestoreRequired = $false; Lock = $null }
 . "$PSScriptRoot\fast_api_venv_link.ps1"
 $testExitCode = $null
-$savedPythonJit = [Environment]::GetEnvironmentVariable('PYTHON_JIT', 'Process')
 $savedExecPriority = [Environment]::GetEnvironmentVariable('HOBL_EXEC_PRIORITY', 'Process')
 try {
-$env:PYTHON_JIT = if ($PythonJit -eq 'on') { '1' } else { '0' }
 $pythonDllBuildSha256 = ''
 $pythonDllBuildToolset = ''
 $overrideDllPath = ''
-$overrideDllLabel = 'Clang-CL'
+$overrideDllLabel = 'Clang-CL PGO'
 if ($PythonDllBuild -ne 'off') {
     if ($logSuffix -ne 'ARM64' -or $PythonVersion -ne '3.13.17' -or -not $WorkloadDrive) {
         throw " ERROR - python_dll_build=$PythonDllBuild requires Windows ARM64, Python 3.13.17 and a private workload drive."
@@ -840,18 +826,12 @@ if ($PythonDllBuild -ne 'off') {
     $overrideDllPath = [string]$dllBuildInfo.dll_path
     $pythonDllBuildSha256 = [string]$dllBuildInfo.dll_sha256
     $pythonDllBuildToolset = [string]$dllBuildInfo.toolset
-    $overrideDllLabel = if ($PythonDllBuild -like '*_ltcg') {
-        "MSVC LTCG ($PythonDllBuild/$pythonDllBuildToolset)"
-    } elseif ($PythonDllBuild -like 'clang_*') {
-        "Clang-CL PGO ($PythonDllBuild/$pythonDllBuildToolset)"
-    } else {
-        "MSVC PGO ($PythonDllBuild/$pythonDllBuildToolset)"
-    }
+    $overrideDllLabel = "Clang-CL PGO ($PythonDllBuild/$pythonDllBuildToolset)"
     "python_dll_build=$PythonDllBuild python_dll_build_toolset=$pythonDllBuildToolset python_dll_build_sha256=$pythonDllBuildSha256 path=$overrideDllPath" | log
 }
 Initialize-HoblPythonDll -State $dllState -Workload $workload -WorkloadDrive $WorkloadDrive `
     -PythonVersion $PythonVersion -Architecture $logSuffix `
-    -Selection $(if ($PythonDllBuild -and $PythonDllBuild -ne 'off') { 'on' } else { $PythonDllClang }) `
+    -Selection $(if ($PythonDllBuild -and $PythonDllBuild -ne 'off') { 'on' } else { 'off' }) `
     -OverrideDllPath $overrideDllPath -OverrideLabel $overrideDllLabel
 Initialize-HoblVenvLauncher -State $venvLinkState -Workload $workload -PythonVersion $PythonVersion -Selection $WinVenvSymlink
 $reprep = "Remove this configuration's FastAPI marker (see hobl.log) from $scriptDrive\hobl_bin\prep_status on the DUT and re-run."
@@ -910,17 +890,6 @@ if actual != '$expectedPythonVersion':
     sys.exit(' ERROR - Wrong venv Python version: ' + actual + ' (expected $expectedPythonVersion). Re-prep required.')
 "@
 }
-$validationCode += @"
-
-jit = getattr(sys, '_jit', None)
-enabled = bool(jit is not None and jit.is_enabled())
-requested = '$PythonJit'.lower() == 'on'
-if requested and not (jit is not None and jit.is_available() and enabled):
-    sys.exit(' ERROR - Requested Python JIT is unavailable or disabled.')
-if not requested and enabled:
-    sys.exit(' ERROR - Python JIT unexpectedly enabled in an off run.')
-print('python_jit=' + '$PythonJit'.lower() + ' python_jit_enabled=' + str(enabled).lower(), flush=True)
-"@
 & $venvPython -c $validationCode 2>&1 | log
 if ($LASTEXITCODE -ne 0) {
     if ($CpuOnly -eq 'on') { " ERROR - CPU probe venv has the wrong Python version or cannot start." | log }
@@ -938,7 +907,7 @@ if ($CpuOnly -eq 'on') {
     if ($selectedTrace) { Invoke-HoblTrace -Config $selectedTrace -Action Start }
     try {
         Write-RunPhaseMarker "phase.run_test.start"
-        & $venvPython -I -B "$PSScriptRoot\hobl_cpu_probe.py" --workers $Workers --metrics $METRICS_FILE --json $cpuJson --python-jit $PythonJit.ToLowerInvariant() 2>&1 | log
+        & $venvPython -I -B "$PSScriptRoot\hobl_cpu_probe.py" --workers $Workers --metrics $METRICS_FILE --json $cpuJson 2>&1 | log
         $testExitCode = $LASTEXITCODE
         Write-RunPhaseMarker "phase.run_test.end"
     } finally {
@@ -1002,18 +971,13 @@ try {
         --cov-bulk-combine $CovBulkCombine.ToLowerInvariant() --pytest-no-double-gc $PytestNoDoubleGc.ToLowerInvariant() `
         --pytest-fast-ctrl-exit $PytestFastCtrlExit.ToLowerInvariant() --pytest-parallel-rmrf $PytestParallelRmrf.ToLowerInvariant() `
         --win-fast-platform $WinFastPlatform.ToLowerInvariant() --win-lazy-mimetypes $WinLazyMimetypes.ToLowerInvariant() `
-        --python-mimalloc $PythonMimalloc.ToLowerInvariant() `
         --win-timeout-watchdog $WinTimeoutWatchdog.ToLowerInvariant() --win-venv-symlink $WinVenvSymlink.ToLowerInvariant() `
         --anyio-thread-cache $AnyioThreadCache.ToLowerInvariant() --collect-stat-cache $CollectStatCache.ToLowerInvariant() `
         --xdist-fast-loadgroup $XdistFastLoadgroup.ToLowerInvariant() --xdist-file-dispatch $XdistFileDispatch.ToLowerInvariant() --win-direct-git $WinDirectGit.ToLowerInvariant() `
-        --python-jit $PythonJit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb --protobuf-cache $protobufCache --protobuf-index-url $env:PIP_INDEX_URL `
         --argon2-neon $effectiveArgon2Neon --argon2-cache $argon2Cache --argon2-index-url $env:PIP_INDEX_URL `
-        --socketserver-wakeup $SocketserverWakeup.ToLowerInvariant() --xdist-slow-interleave $XdistSlowInterleave.ToLowerInvariant() 2>&1 | log
+        --socketserver-wakeup $SocketserverWakeup.ToLowerInvariant() 2>&1 | log
     if ($LASTEXITCODE -ne 0) { throw " ERROR - Could not prepare coverage variant '$CovVariant'; refusing to run." }
-    $effectiveMimalloc = (Get-Content -LiteralPath (Join-Path $overlay 'settings.json') -Raw -ErrorAction Stop | ConvertFrom-Json).python_mimalloc_effective
-    if ($effectiveMimalloc -notin 'on', 'off') { throw " ERROR - Invalid prepared mimalloc selection." }
-    "python_mimalloc=$PythonMimalloc effective=$effectiveMimalloc (pytest only)" | log
     Remove-HoblPytestTemps $workload.Checkout
     "Building FastAPI..." | log
     Write-RunPhaseMarker "phase.run_prep.end"
@@ -1047,13 +1011,9 @@ try {
         "Test output: $testLog" | log
         # pytest-cov needs --dist no to record per-test contexts when there are no workers.
         $distribution = if ($Workers -match '^0+$') { "no" } else { "loadgroup" }
-        $savedPythonMalloc = [Environment]::GetEnvironmentVariable('PYTHONMALLOC', 'Process')
-        $savedSlowInterleave = [Environment]::GetEnvironmentVariable('HOBL_XDIST_SLOW_INTERLEAVE', 'Process')
         $directGitState = @{ RestoreRequired = $false; SavedPath = $null; Effective = 'off'; ResolvedGit = ''; Mode = 'disabled' }
         $testPhaseStarted = $false
         try {
-            $env:PYTHONMALLOC = if ($effectiveMimalloc -eq 'on') { 'mimalloc' } else { 'default' }
-            $env:HOBL_XDIST_SLOW_INTERLEAVE = $XdistSlowInterleave.ToLowerInvariant()
             Initialize-HoblDirectGit -State $directGitState -Selection $WinDirectGit -Architecture $logSuffix
             Write-RunPhaseMarker "phase.run_test.start"
             $testPhaseStarted = $true
@@ -1063,13 +1023,7 @@ try {
             $testExitCode = $LASTEXITCODE
         } finally {
             try { if ($testPhaseStarted) { Write-RunPhaseMarker "phase.run_test.end" } }
-            finally {
-                try { Restore-HoblDirectGit -State $directGitState }
-                finally {
-                    [Environment]::SetEnvironmentVariable('PYTHONMALLOC', $savedPythonMalloc, 'Process')
-                    [Environment]::SetEnvironmentVariable('HOBL_XDIST_SLOW_INTERLEAVE', $savedSlowInterleave, 'Process')
-                }
-            }
+            finally { Restore-HoblDirectGit -State $directGitState }
         }
     } finally {
         if ($selectedTrace) { Invoke-HoblTrace -Config $selectedTrace -Action Stop }
@@ -1120,13 +1074,11 @@ test_time,$testTime
         --cov-bulk-combine $CovBulkCombine.ToLowerInvariant() --pytest-no-double-gc $PytestNoDoubleGc.ToLowerInvariant() `
         --pytest-fast-ctrl-exit $PytestFastCtrlExit.ToLowerInvariant() --pytest-parallel-rmrf $PytestParallelRmrf.ToLowerInvariant() `
         --win-fast-platform $WinFastPlatform.ToLowerInvariant() --win-lazy-mimetypes $WinLazyMimetypes.ToLowerInvariant() `
-        --python-mimalloc $PythonMimalloc.ToLowerInvariant() `
         --win-timeout-watchdog $WinTimeoutWatchdog.ToLowerInvariant() --win-venv-symlink $WinVenvSymlink.ToLowerInvariant() `
         --anyio-thread-cache $AnyioThreadCache.ToLowerInvariant() --collect-stat-cache $CollectStatCache.ToLowerInvariant() `
         --xdist-fast-loadgroup $XdistFastLoadgroup.ToLowerInvariant() --xdist-file-dispatch $XdistFileDispatch.ToLowerInvariant() --win-direct-git $WinDirectGit.ToLowerInvariant() `
-        --python-jit $PythonJit.ToLowerInvariant() `
         --protobuf-upb $effectiveProtobufUpb --argon2-neon $effectiveArgon2Neon `
-        --socketserver-wakeup $SocketserverWakeup.ToLowerInvariant() --xdist-slow-interleave $XdistSlowInterleave.ToLowerInvariant() `
+        --socketserver-wakeup $SocketserverWakeup.ToLowerInvariant() `
         --python-dll-build $PythonDllBuild --python-dll-build-sha256 $pythonDllBuildSha256 --python-dll-build-toolset $pythonDllBuildToolset `
         --trials (Join-Path $latestLogDir "fast_api_cov_trials.jsonl") `
         --receipt (Join-Path $LOG_DIR "fast_api_cov_receipt.json") --workers $Workers --loop $LoopNum --exit-code $testExitCode 2>&1 | log
@@ -1187,7 +1139,6 @@ $elapsedTime,$buildTime,$testTime,$scenarioRuntime
             if ($venvLinkState.ContainsKey('SavedPath')) { $env:PATH = $venvLinkState.SavedPath }
         }
         finally {
-            [Environment]::SetEnvironmentVariable('PYTHON_JIT', $savedPythonJit, 'Process')
             [Environment]::SetEnvironmentVariable('HOBL_EXEC_PRIORITY', $savedExecPriority, 'Process')
         }
     }

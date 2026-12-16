@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft. All rights reserved.
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
-"""Source-only Windows ARM64 MSVC PGO/LTCG and Clang-CL PGO+LTO builder/cache for CPython 3.13.17 python313.dll."""
+"""Source-only Windows ARM64 Clang-CL 23 PGO+LTO builder and cache for CPython 3.13.17 python313.dll."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import contextlib
@@ -38,11 +38,9 @@ LLVM_ALLOWED_REDIRECT_HOSTS = frozenset({
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
 })
-PGO_VARIANTS = ("stock_pgo", "hybrid_pgo")
-LTCG_VARIANTS = ("stock_ltcg", "hybrid_ltcg")
 CLANG_PGO_VARIANTS = ("clang_pgo", "clang_hybrid_pgo")
-HYBRID_VARIANTS = ("hybrid_pgo", "hybrid_ltcg", "clang_hybrid_pgo")
-VALID_VARIANTS = PGO_VARIANTS + LTCG_VARIANTS + CLANG_PGO_VARIANTS
+HYBRID_VARIANTS = ("clang_hybrid_pgo",)
+VALID_VARIANTS = CLANG_PGO_VARIANTS
 VSWHERE = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Microsoft Visual Studio" / "Installer" / "vswhere.exe"
 _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _TOOLSET_RE = re.compile(r"^v14(\d+)$", re.IGNORECASE)
@@ -136,54 +134,6 @@ def detect_platform_toolset(vs_root):
     return max(candidates.items(), key=lambda item: item[1])[0]
 
 
-def _is_arm64_pe(path):
-    try:
-        with Path(path).open("rb") as handle:
-            dos = handle.read(64)
-            if len(dos) < 64 or dos[:2] != b"MZ":
-                return False
-            pe_offset = int.from_bytes(dos[60:64], "little")
-            handle.seek(pe_offset)
-            pe_hdr = handle.read(6)
-            if len(pe_hdr) < 6 or pe_hdr[:4] != b"PE\x00\x00":
-                return False
-            machine = int.from_bytes(pe_hdr[4:6], "little")
-            return machine == 0xAA64
-    except OSError:
-        return False
-
-
-def find_pgort140(vs_root, toolset):
-    msvc_root = Path(vs_root) / "VC" / "Tools" / "MSVC"
-    if not msvc_root.is_dir():
-        raise FileNotFoundError(f"MSVC tools directory missing under {vs_root}")
-    found = []
-    for candidate in msvc_root.glob("*/bin/arm64/pgort140.dll"):
-        if candidate.is_file() and "onecore" not in {p.lower() for p in candidate.parts} and _is_arm64_pe(candidate):
-            found.append(("arm64", candidate.parents[2].name, candidate))
-    for host in ("Hostarm64", "Hostx64", "Hostx86"):
-        for candidate in msvc_root.glob(f"*/bin/{host}/arm64/pgort140.dll"):
-            if candidate.is_file() and "onecore" not in {p.lower() for p in candidate.parts} and _is_arm64_pe(candidate):
-                found.append((host, candidate.parents[3].name, candidate))
-    if not found:
-        raise FileNotFoundError(f"pgort140.dll for ARM64 not found under {msvc_root}")
-    # Prefer matching MSVC major/minor family for v143 (14.3x/14.4x) vs v145 (14.5x), then Hostarm64/arm64, then highest version.
-    def sort_key(item):
-        host, ver, _ = item
-        parts = tuple(int(p) for p in ver.split(".") if p.isdigit())
-        minor = parts[1] if len(parts) > 1 else 0
-        if toolset == "v143":
-            family_match = 1 if (30 <= minor <= 49) else 0
-        elif toolset == "v145":
-            family_match = 1 if minor >= 50 else 0
-        else:
-            family_match = 0
-        host_pref = 2 if host in ("Hostarm64", "arm64") else (1 if host == "Hostx64" else 0)
-        return (family_match, host_pref, parts)
-    found.sort(key=sort_key, reverse=True)
-    return found[0][2]
-
-
 def cache_key(variant, toolset, patch_hash):
     patch_tag = patch_hash[:8] if patch_hash else "00000000"
     return f"{PYTHON_VERSION}-{variant}-{toolset}-{patch_tag}"
@@ -202,22 +152,13 @@ def cached_metadata(directory, expected):
         return None
     if any(metadata.get(key) != value for key, value in expected.items()):
         return None
-    if expected["variant"] in PGO_VARIANTS:
-        if not metadata.get("pgo_verified") or not metadata.get("pgu_header"):
-            return None
-        if not isinstance(metadata.get("pgc_count"), int) or metadata["pgc_count"] < 1:
-            return None
-    elif expected["variant"] in CLANG_PGO_VARIANTS:
-        if (metadata.get("pgo") is not True or metadata.get("lto") is not True
-                or metadata.get("computed_gotos") is not True or metadata.get("lse") is not True):
-            return None
-        if metadata.get("llvm_version") != LLVM_VERSION:
-            return None
-        if not isinstance(metadata.get("profraw_count"), int) or metadata["profraw_count"] < 1:
-            return None
-    else:
-        if metadata.get("pgo") is not False or metadata.get("ltcg") is not True or not metadata.get("ltcg_header"):
-            return None
+    if (metadata.get("pgo") is not True or metadata.get("lto") is not True
+            or metadata.get("computed_gotos") is not True or metadata.get("lse") is not True):
+        return None
+    if metadata.get("llvm_version") != LLVM_VERSION:
+        return None
+    if not isinstance(metadata.get("profraw_count"), int) or metadata["profraw_count"] < 1:
+        return None
     if metadata.get("dll_sha256") != digest(dll):
         return None
     return metadata
@@ -574,33 +515,6 @@ def _run_in_vs_env(vs_root, commands, cwd, env_extra=None, timeout=900, label="v
         tail = (result.stdout + "\n" + result.stderr)[-6000:]
         raise RuntimeError(f"{label} failed (rc={result.returncode}):\n{tail}")
     return result.stdout + "\n" + result.stderr
-
-
-def verify_pgu_header(vs_root, dll_path, cwd):
-    output = _run_in_vs_env(
-        vs_root,
-        [f'dumpbin /headers "{dll_path}"'],
-        cwd=cwd, timeout=120, label="dumpbin /headers",
-    )
-    # MSVC PGUpdate emits "(PGU)" in the COFF group debug directory; PGInstrument emits PGI.
-    if not re.search(r"\bPGU\b", output):
-        raise RuntimeError(
-            f"Built python313.dll does not show PGU header marker in dumpbin /headers: {dll_path}"
-        )
-    return True
-
-
-def verify_ltcg_header(vs_root, dll_path, cwd):
-    output = _run_in_vs_env(
-        vs_root,
-        [f'dumpbin /headers "{dll_path}"'],
-        cwd=cwd, timeout=120, label="dumpbin /headers",
-    )
-    if not re.search(r"\bLTCG\b", output):
-        raise RuntimeError(
-            f"Built python313.dll does not show LTCG header marker in dumpbin /headers: {dll_path}"
-        )
-    return True
 
 
 def verify_no_unexpected_dependents(vs_root, dll_path, cwd):
@@ -1019,94 +933,6 @@ def build_clang_pgo_dll(variant, cache_root, runtime_dir, vs_root, msbuild_tools
         shutil.rmtree(build_root, ignore_errors=True)
 
 
-def pin_pyproject_pgd_paths(src_root):
-    props_path = Path(src_root) / "PCbuild" / "pyproject.props"
-    if not props_path.is_file():
-        raise FileNotFoundError(f"Missing CPython PCbuild/pyproject.props: {props_path}")
-    text = props_path.read_text(encoding="utf-8")
-    replacements = (
-        (
-            ">/GENPROFILE %(AdditionalOptions)<",
-            '>/GENPROFILE:PGD="$(OutDir)$(TargetName).pgd" %(AdditionalOptions)<',
-        ),
-        (
-            ">/USEPROFILE %(AdditionalOptions)<",
-            '>/USEPROFILE:PGD="$(OutDir)$(TargetName).pgd" %(AdditionalOptions)<',
-        ),
-    )
-    for old, new in replacements:
-        count = text.count(old)
-        if count != 1:
-            raise ValueError(
-                f"Expected 1 occurrence of {old!r} in {props_path}, found {count}"
-            )
-        text = text.replace(old, new, 1)
-    props_path.write_text(text, encoding="utf-8")
-    return props_path
-
-
-def verify_pgi_instrumented(vs_root, inst_dir, inst_dll, cwd, build_root=None, pgi_build_log=""):
-    inst_dir = Path(inst_dir)
-    inst_dll = Path(inst_dll)
-    imports_out = _run_in_vs_env(
-        vs_root,
-        [f'dumpbin /imports "{inst_dll}"'],
-        cwd=cwd, timeout=120, label="dumpbin /imports (PGInstrument)",
-    )
-    headers_out = _run_in_vs_env(
-        vs_root,
-        [f'dumpbin /headers "{inst_dll}"'],
-        cwd=cwd, timeout=120, label="dumpbin /headers (PGInstrument)",
-    )
-    pgd_path = inst_dir / "python313.pgd"
-    if not pgd_path.is_file() and build_root is not None:
-        other_pgds = sorted(
-            (p for p in Path(build_root).rglob("*.pgd") if p.is_file()),
-            key=lambda p: (0 if p.name.lower() == "python313.pgd" else 1, str(p)),
-        )
-        if other_pgds:
-            src_pgd = other_pgds[0]
-            print(
-                f"py313_dll_lab: found PGD outside inst_dir at {src_pgd}; copying to {pgd_path}",
-                flush=True,
-            )
-            shutil.copy2(src_pgd, pgd_path)
-    if not pgd_path.is_file():
-        entries = sorted(p.name for p in inst_dir.iterdir()) if inst_dir.is_dir() else []
-        imp_lines = [l.strip() for l in imports_out.splitlines() if re.search(r"pgort|python313|\.dll", l, re.IGNORECASE)]
-        hdr_lines = [
-            l.strip() for l in headers_out.splitlines()
-            if re.search(r"\bPGI\b|\bPGU\b|\bPOGO\b|coffgrp|Debug Directories", l, re.IGNORECASE)
-        ]
-        log_tail = pgi_build_log[-2000:] if pgi_build_log else "<no build log>"
-        raise FileNotFoundError(
-            f"PGInstrument did not produce {pgd_path}; inst_dir contains: {entries}\n"
-            f"dumpbin /imports: {imp_lines[:15]}\n"
-            f"dumpbin /headers (debug): {hdr_lines[:15]}\n"
-            f"PGInstrument build log tail:\n{log_tail}"
-        )
-    pgort_import = bool(re.search(r"pgort140", imports_out, re.IGNORECASE))
-    pgi_header = bool(re.search(r"\bPGI\b", headers_out) or re.search(r"\bcoffgrp\b", headers_out, re.IGNORECASE))
-    pgd_size = pgd_path.stat().st_size
-    print(
-        f"py313_dll_lab: verified PGInstrument output (pgd_size={pgd_size}, "
-        f"pgort_import={pgort_import}, pgi_header={pgi_header})",
-        flush=True,
-    )
-    if not (pgort_import or pgi_header):
-        raise RuntimeError(
-            f"Instrumented python313.dll lacks PGO instrumentation (pgort_import={pgort_import}, "
-            f"pgi_header={pgi_header}): {inst_dll}"
-        )
-    return {
-        "pgd_size": pgd_size,
-        "pgort_import": pgort_import,
-        "pgi_header": pgi_header,
-        "imports_out": imports_out,
-        "headers_out": headers_out,
-    }
-
-
 def _ignore_runtime_entries(directory, names):
     ignored = set()
     for name in names:
@@ -1114,46 +940,6 @@ def _ignore_runtime_entries(directory, names):
         if lower.endswith(".stock.bak") or lower.endswith(".swap.lock") or name == "__pycache__":
             ignored.add(name)
     return ignored
-
-
-def stage_runtime_into_dir(runtime_dir, src_root, dest_dir):
-    """Copy runtime files into inst_dir without overwriting PGInstrument outputs, and install full Lib/test."""
-    runtime_dir = Path(runtime_dir)
-    src_root = Path(src_root)
-    dest_dir = Path(dest_dir)
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    preserve_names = {"python313.dll", "python313.pgd"}
-    preserve_suffixes = {".pdb", ".lib", ".exp", ".pgc", ".iobj", ".ipdb"}
-
-    for entry in runtime_dir.iterdir():
-        lower = entry.name.lower()
-        if lower.endswith(".stock.bak") or lower.endswith(".swap.lock") or entry.name == "__pycache__":
-            continue
-        target = dest_dir / entry.name
-        if entry.is_dir():
-            if lower == "lib":
-                def ignore_lib_test(directory, names):
-                    ignored = _ignore_runtime_entries(directory, names)
-                    if Path(directory).resolve() == entry.resolve() and "test" in names:
-                        ignored.add("test")
-                    return ignored
-                shutil.copytree(entry, target, ignore=ignore_lib_test, dirs_exist_ok=True)
-            else:
-                shutil.copytree(entry, target, ignore=_ignore_runtime_entries, dirs_exist_ok=True)
-        elif entry.is_file():
-            if lower in preserve_names or entry.suffix.lower() in preserve_suffixes or target.exists():
-                continue
-            shutil.copy2(entry, target)
-
-    src_test = src_root / "Lib" / "test"
-    if not src_test.is_dir():
-        raise FileNotFoundError(f"CPython source missing Lib/test: {src_test}")
-    lib_test = dest_dir / "Lib" / "test"
-    if lib_test.exists():
-        shutil.rmtree(lib_test)
-    lib_test.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(src_test, lib_test)
-    return dest_dir
 
 
 def copy_temp_runtime(runtime_dir, src_root, dest_dir, include_test=False):
@@ -1169,82 +955,6 @@ def copy_temp_runtime(runtime_dir, src_root, dest_dir, include_test=False):
             shutil.rmtree(lib_test)
         shutil.copytree(src_test, lib_test)
     return dest_dir
-
-
-def _find_pgc_files(build_root, inst_dir):
-    found = {}
-    for search_root, pattern in ((Path(inst_dir), "*.pgc"), (Path(build_root), "**/*.pgc")):
-        if not search_root.is_dir():
-            continue
-        for pgc in search_root.glob(pattern):
-            if pgc.is_file():
-                found[str(pgc.resolve()).lower()] = pgc
-    return sorted(found.values(), key=lambda p: str(p))
-
-
-def _format_pgo_diagnostics(inst_dir, build_root, attempts, imports_out="", headers_out=""):
-    inst_dir = Path(inst_dir)
-    lines = [f"inst_dir={inst_dir}"]
-    for label, rc, out, err in attempts:
-        lines.append(f"[{label}] rc={rc}")
-        if out.strip():
-            lines.append(f"  stdout: {out.strip()[-1500:]}")
-        if err.strip():
-            lines.append(f"  stderr: {err.strip()[-1500:]}")
-    if inst_dir.is_dir():
-        files = sorted(
-            f"{p.name} ({p.stat().st_size}B)" if p.is_file() else f"{p.name}/"
-            for p in inst_dir.iterdir()
-        )
-        lines.append(f"inst_dir files: {', '.join(files[:80])}")
-    if imports_out:
-        imp_lines = [l.strip() for l in imports_out.splitlines() if re.search(r"pgort|python313", l, re.IGNORECASE)]
-        lines.append(f"dumpbin /imports (pgort): {imp_lines[:12]}")
-    if headers_out:
-        hdr_lines = [
-            l.strip() for l in headers_out.splitlines()
-            if re.search(r"\bPGI\b|\bPGU\b|\bPOGO\b|coffgrp|Debug Directories", l, re.IGNORECASE)
-        ]
-        lines.append(f"dumpbin /headers (debug): {hdr_lines[:12]}")
-    build_pgcs = [str(p) for p in _find_pgc_files(build_root, inst_dir)]
-    temp_dir = Path(tempfile.gettempdir())
-    temp_pgcs = [str(p) for p in temp_dir.glob("*.pgc") if p.is_file()] if temp_dir.is_dir() else []
-    lines.append(f"build_root *.pgc: {build_pgcs}")
-    lines.append(f"TEMP *.pgc: {temp_pgcs[:20]}")
-    return "\n".join(lines)
-
-
-def run_pgo_precheck(inst_dir, build_root, imports_out="", headers_out=""):
-    inst_dir = Path(inst_dir)
-    python_exe = inst_dir / "python.exe"
-    base_env = {k: v for k, v in os.environ.items() if k.upper() != "VCPROFILE_PATH"}
-    base_env["PYTHONUTF8"] = "1"
-    base_env["PYTHONDONTWRITEBYTECODE"] = "1"
-    cmd = [str(python_exe), "-I", "-c", "import sys; print('PGO_PRECHECK', sys.executable, sys.version)"]
-
-    attempt_specs = (
-        ("with VCPROFILE_PATH", {**base_env, "VCPROFILE_PATH": str(inst_dir)}),
-        ("without VCPROFILE_PATH", dict(base_env)),
-    )
-    attempts = []
-    for label, env in attempt_specs:
-        res = subprocess.run(
-            cmd, cwd=str(inst_dir), env=env,
-            capture_output=True, encoding="utf-8", errors="replace", timeout=60,
-        )
-        attempts.append((label, res.returncode, res.stdout, res.stderr))
-        pgcs = _find_pgc_files(build_root, inst_dir)
-        if res.returncode == 0 and pgcs:
-            print(
-                f"py313_dll_lab: PGO precheck succeeded ({label}, pgc_count={len(pgcs)}): "
-                f"{res.stdout.strip().splitlines()[-1] if res.stdout.strip() else ''}",
-                flush=True,
-            )
-            for pgc in pgcs:
-                pgc.unlink(missing_ok=True)
-            return env
-    diag = _format_pgo_diagnostics(inst_dir, build_root, attempts, imports_out=imports_out, headers_out=headers_out)
-    raise RuntimeError(f"PGO precheck produced zero *.pgc files.\n{diag}")
 
 
 def smoke_test_dll(temp_runtime, dll_path):
@@ -1273,186 +983,11 @@ def smoke_test_dll(temp_runtime, dll_path):
     return result.stdout.strip()
 
 
-def build_pgo_dll(variant, cache_root, runtime_dir, vs_root, toolset, src_tarball):
-    started = time.perf_counter()
-    # Keep MSBuild obj/.tlog paths comfortably under Windows 260-char MAX_PATH.
-    if len(str(cache_root)) <= 80:
-        build_root = Path(tempfile.mkdtemp(prefix=".b-", dir=str(cache_root)))
-    else:
-        build_root = Path(tempfile.mkdtemp(prefix="h313-"))
-    try:
-        src_root = extract_source(src_tarball, build_root)
-        externals = ensure_zlib_external(cache_root, src_root)
-        if variant in HYBRID_VARIANTS:
-            patched = apply_unified_patch(src_root, patch_file().read_text(encoding="utf-8"))
-            print(f"py313_dll_lab: applied {PATCH_FILENAME} to {', '.join(patched)}", flush=True)
-
-        pcbuild = src_root / "PCbuild"
-        externals_prop = str(externals).rstrip("\\/")
-        py_for_build = sys.executable
-        common_props = (
-            f'/p:Platform=ARM64 /p:PlatformToolset={toolset} /p:KillPython=false /p:UseEnv=false '
-            f'/p:PythonForBuild="{py_for_build}" /p:ExternalsDir="{externals_prop}" '
-            f'/m /nologo /v:minimal'
-        )
-
-        if variant in LTCG_VARIANTS:
-            print(f"py313_dll_lab: [1/2] building _freeze_module (toolset={toolset})", flush=True)
-            _run_in_vs_env(
-                vs_root,
-                [f'msbuild "{pcbuild / "_freeze_module.vcxproj"}" /p:Configuration=Release {common_props}'],
-                cwd=src_root, timeout=600, label="msbuild _freeze_module",
-            )
-
-            print(f"py313_dll_lab: [2/2] building pythoncore Release LTCG (variant={variant}, toolset={toolset})", flush=True)
-            _run_in_vs_env(
-                vs_root,
-                [f'msbuild "{pcbuild / "pythoncore.vcxproj"}" /p:Configuration=Release {common_props}'],
-                cwd=src_root, timeout=900, label="msbuild pythoncore Release",
-            )
-
-            final_dll = pcbuild / "arm64" / "python313.dll"
-            if not final_dll.is_file():
-                raise FileNotFoundError(f"Release LTCG build did not produce {final_dll}")
-
-            ltcg_ok = verify_ltcg_header(vs_root, final_dll, cwd=build_root)
-            temp_rt = copy_temp_runtime(runtime_dir, src_root, build_root / "temp_runtime", include_test=False)
-            smoke_out = smoke_test_dll(temp_rt, final_dll)
-            print(f"py313_dll_lab: Release LTCG DLL verified (LTCG={ltcg_ok}; {smoke_out})", flush=True)
-
-            dll_bytes = final_dll.read_bytes()
-            dll_sha256 = hashlib.sha256(dll_bytes).hexdigest()
-            elapsed = round(time.perf_counter() - started, 3)
-            return {
-                "dll_bytes": dll_bytes,
-                "dll_sha256": dll_sha256,
-                "pgo": False,
-                "ltcg": True,
-                "pgo_verified": False,
-                "pgc_count": 0,
-                "pgu_header": False,
-                "ltcg_header": bool(ltcg_ok),
-                "build_seconds": elapsed,
-            }
-
-        print(f"py313_dll_lab: [1/4] building _freeze_module (toolset={toolset})", flush=True)
-        _run_in_vs_env(
-            vs_root,
-            [f'msbuild "{pcbuild / "_freeze_module.vcxproj"}" /p:Configuration=Release {common_props}'],
-            cwd=src_root, timeout=600, label="msbuild _freeze_module",
-        )
-
-        pin_pyproject_pgd_paths(src_root)
-        print(f"py313_dll_lab: [2/4] building pythoncore PGInstrument (variant={variant}, toolset={toolset})", flush=True)
-        pgi_build_log = _run_in_vs_env(
-            vs_root,
-            [f'msbuild "{pcbuild / "pythoncore.vcxproj"}" /p:Configuration=PGInstrument {common_props}'],
-            cwd=src_root, timeout=900, label="msbuild pythoncore PGInstrument",
-        )
-        if re.search(r"\bLNK4256\b", pgi_build_log):
-            suggested = "hybrid_ltcg" if variant == "hybrid_pgo" else "stock_ltcg"
-            raise RuntimeError(
-                f"PGInstrument hit LNK4256 (Profile Guided Optimization is not available in this "
-                f"Visual Studio edition at {vs_root}, toolset={toolset}); refusing to mislabel LTCG as PGO. "
-                f"Use python_dll_build={suggested} (or stock_ltcg/hybrid_ltcg) on this DUT."
-            )
-
-        inst_dir = pcbuild / "arm64" / "instrumented"
-        inst_dll = inst_dir / "python313.dll"
-        if not inst_dll.is_file():
-            raise FileNotFoundError(f"PGInstrument did not produce {inst_dll}")
-        pgi_info = verify_pgi_instrumented(
-            vs_root, inst_dir, inst_dll, cwd=build_root,
-            build_root=build_root, pgi_build_log=pgi_build_log,
-        )
-
-        print("py313_dll_lab: [3/4] staging PGO runtime directly into instrumented dir and profiling", flush=True)
-        stage_runtime_into_dir(runtime_dir, src_root, inst_dir)
-        pgort = find_pgort140(vs_root, toolset)
-        shutil.copy2(pgort, inst_dir / "pgort140.dll")
-        print(f"py313_dll_lab: staged {pgort} into {inst_dir}", flush=True)
-
-        pgo_env = run_pgo_precheck(
-            inst_dir, build_root,
-            imports_out=pgi_info["imports_out"],
-            headers_out=pgi_info["headers_out"],
-        )
-
-        pgo_res = subprocess.run(
-            [str(inst_dir / "python.exe"), "-I", "-m", "test", "--pgo"],
-            cwd=str(inst_dir), env=pgo_env,
-            capture_output=True, encoding="utf-8", errors="replace", timeout=1200,
-        )
-        out_lines = [l.strip() for l in pgo_res.stdout.splitlines() if l.strip()]
-        err_lines = [l.strip() for l in pgo_res.stderr.splitlines() if l.strip()]
-        tail_lines = (out_lines + err_lines)[-3:]
-        print(
-            f"py313_dll_lab: test --pgo finished (rc={pgo_res.returncode}); tail: {' | '.join(tail_lines)}",
-            flush=True,
-        )
-        if pgo_res.returncode != 0:
-            raise RuntimeError(
-                f"python -I -m test --pgo failed (rc={pgo_res.returncode}):\n"
-                f"{(pgo_res.stdout + '\n' + pgo_res.stderr)[-4000:]}"
-            )
-
-        # Collect any *.pgc generated under build_root into inst_dir for CopyPGCFiles.
-        for pgc in _find_pgc_files(build_root, inst_dir):
-            target_pgc = inst_dir / pgc.name
-            if pgc.resolve() != target_pgc.resolve() and not target_pgc.exists():
-                shutil.copy2(pgc, target_pgc)
-        pgc_files = sorted(inst_dir.glob("*.pgc"))
-        if not pgc_files:
-            diag = _format_pgo_diagnostics(
-                inst_dir, build_root,
-                [("test --pgo", pgo_res.returncode, pgo_res.stdout, pgo_res.stderr)],
-                imports_out=pgi_info["imports_out"],
-                headers_out=pgi_info["headers_out"],
-            )
-            raise RuntimeError(f"PGO profiling produced zero *.pgc files in {inst_dir}.\n{diag}")
-        print(f"py313_dll_lab: collected {len(pgc_files)} PGO profile file(s) in {inst_dir}", flush=True)
-
-        print(f"py313_dll_lab: [4/4] building pythoncore PGUpdate (variant={variant}, toolset={toolset})", flush=True)
-        _run_in_vs_env(
-            vs_root,
-            [f'msbuild "{pcbuild / "pythoncore.vcxproj"}" /p:Configuration=PGUpdate {common_props}'],
-            cwd=src_root, timeout=900, label="msbuild pythoncore PGUpdate",
-        )
-
-        final_dll = pcbuild / "arm64" / "python313.dll"
-        if not final_dll.is_file():
-            raise FileNotFoundError(f"PGUpdate did not produce {final_dll}")
-
-        pgu_ok = verify_pgu_header(vs_root, final_dll, cwd=build_root)
-        # Smoke test in a clean separate runtime (without pgort140.dll) to prove no PGO runtime dep.
-        temp_rt = copy_temp_runtime(runtime_dir, src_root, build_root / "temp_runtime", include_test=False)
-        (temp_rt / "pgort140.dll").unlink(missing_ok=True)
-        smoke_out = smoke_test_dll(temp_rt, final_dll)
-        print(f"py313_dll_lab: PGUpdate DLL verified (PGU={pgu_ok}; {smoke_out})", flush=True)
-
-        dll_bytes = final_dll.read_bytes()
-        dll_sha256 = hashlib.sha256(dll_bytes).hexdigest()
-        elapsed = round(time.perf_counter() - started, 3)
-        return {
-            "dll_bytes": dll_bytes,
-            "dll_sha256": dll_sha256,
-            "pgo": True,
-            "ltcg": False,
-            "pgo_verified": True,
-            "pgc_count": len(pgc_files),
-            "pgu_header": bool(pgu_ok),
-            "ltcg_header": False,
-            "build_seconds": elapsed,
-        }
-    finally:
-        shutil.rmtree(build_root, ignore_errors=True)
-
-
 def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL, llvm_url=LLVM_MSI_URL):
     base_expected = check_runtime(variant, runtime_dir)
     vs_root = find_vs()
     msbuild_toolset = detect_platform_toolset(vs_root)
-    toolset = LLVM_TOOLSET if variant in CLANG_PGO_VARIANTS else msbuild_toolset
+    toolset = LLVM_TOOLSET
     expected = {**base_expected, "toolset": toolset}
     cache_root = Path(cache_root).resolve()
     key = cache_key(variant, toolset, expected["patch_sha256"])
@@ -1473,15 +1008,11 @@ def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL, llvm_url=L
                 "dll_sha256": metadata["dll_sha256"],
                 "toolset": toolset,
                 "vs_path": metadata.get("vs_path", str(vs_root)),
-                "pgo": bool(metadata.get("pgo", variant in PGO_VARIANTS or variant in CLANG_PGO_VARIANTS)),
-                "lto": bool(metadata.get("lto", variant in CLANG_PGO_VARIANTS)),
-                "ltcg": bool(metadata.get("ltcg", variant in LTCG_VARIANTS)),
-                "computed_gotos": bool(metadata.get("computed_gotos", variant in CLANG_PGO_VARIANTS)),
-                "lse": bool(metadata.get("lse", variant in CLANG_PGO_VARIANTS)),
-                "pgc_count": metadata.get("pgc_count", 0),
+                "pgo": True,
+                "lto": True,
+                "computed_gotos": True,
+                "lse": True,
                 "profraw_count": metadata.get("profraw_count", 0),
-                "pgu_header": bool(metadata.get("pgu_header", False)),
-                "ltcg_header": bool(metadata.get("ltcg_header", False)),
                 "cache_hit": True,
                 "build_seconds": 0.0,
             }
@@ -1491,15 +1022,10 @@ def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL, llvm_url=L
             shutil.rmtree(entry_dir)
 
         tarball = ensure_source_tarball(cache_root, url=src_url)
-        if variant in CLANG_PGO_VARIANTS:
-            llvm_info = ensure_llvm_toolchain(cache_root, url=llvm_url)
-            built = build_clang_pgo_dll(
-                variant, cache_root, runtime_dir, vs_root, msbuild_toolset, tarball, llvm_info
-            )
-        else:
-            built = build_pgo_dll(
-                variant, cache_root, runtime_dir, vs_root, msbuild_toolset, tarball
-            )
+        llvm_info = ensure_llvm_toolchain(cache_root, url=llvm_url)
+        built = build_clang_pgo_dll(
+            variant, cache_root, runtime_dir, vs_root, msbuild_toolset, tarball, llvm_info
+        )
 
         staging = Path(tempfile.mkdtemp(prefix=f".stage-{key}-", dir=str(cache_root)))
         try:
@@ -1510,21 +1036,19 @@ def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL, llvm_url=L
                 "vs_path": str(vs_root),
                 "dll_sha256": built["dll_sha256"],
                 "pgo": built["pgo"],
-                "lto": built.get("lto", False),
-                "ltcg": built["ltcg"],
-                "computed_gotos": built.get("computed_gotos", False),
-                "lse": built.get("lse", False),
+                "lto": built["lto"],
+                "ltcg": False,
+                "computed_gotos": built["computed_gotos"],
+                "lse": built["lse"],
                 "pgo_verified": built["pgo_verified"],
-                "pgc_count": built["pgc_count"],
-                "profraw_count": built.get("profraw_count", 0),
-                "pgu_header": built["pgu_header"],
-                "ltcg_header": built["ltcg_header"],
+                "pgc_count": 0,
+                "profraw_count": built["profraw_count"],
+                "pgu_header": False,
+                "ltcg_header": False,
                 "build_seconds": built["build_seconds"],
+                "llvm_version": built["llvm_version"],
+                "dependents": built["dependents"],
             }
-            if built.get("llvm_version"):
-                metadata["llvm_version"] = built["llvm_version"]
-            if built.get("dependents") is not None:
-                metadata["dependents"] = built["dependents"]
             (staging / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
             os.replace(staging, entry_dir)
         except Exception:
@@ -1534,9 +1058,8 @@ def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL, llvm_url=L
         dll_path = entry_dir / "python313.dll"
         print(
             f"py313_dll_lab: cached {dll_path} in {built['build_seconds']:.1f}s "
-            f"(variant={variant}, toolset={toolset}, pgo={built['pgo']}, lto={built.get('lto', False)}, "
-            f"ltcg={built['ltcg']}, pgc_count={built['pgc_count']}, profraw_count={built.get('profraw_count', 0)}, "
-            f"sha256={built['dll_sha256']})",
+            f"(variant={variant}, toolset={toolset}, pgo=True, lto=True, "
+            f"profraw_count={built['profraw_count']}, sha256={built['dll_sha256']})",
             flush=True,
         )
         return {
@@ -1545,22 +1068,18 @@ def prepare(variant, cache_root, runtime_dir, src_url=PYTHON_SRC_URL, llvm_url=L
             "dll_sha256": built["dll_sha256"],
             "toolset": toolset,
             "vs_path": str(vs_root),
-            "pgo": built["pgo"],
-            "lto": built.get("lto", False),
-            "ltcg": built["ltcg"],
-            "computed_gotos": built.get("computed_gotos", False),
-            "lse": built.get("lse", False),
-            "pgc_count": built["pgc_count"],
-            "profraw_count": built.get("profraw_count", 0),
-            "pgu_header": built["pgu_header"],
-            "ltcg_header": built["ltcg_header"],
+            "pgo": True,
+            "lto": True,
+            "computed_gotos": True,
+            "lse": True,
+            "profraw_count": built["profraw_count"],
             "cache_hit": False,
             "build_seconds": built["build_seconds"],
         }
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Build/cache Windows ARM64 MSVC PGO/LTCG or Clang-CL PGO+LTO python313.dll.")
+    parser = argparse.ArgumentParser(description="Build/cache Windows ARM64 Clang-CL 23 PGO+LTO python313.dll.")
     sub = parser.add_subparsers(dest="command", required=True)
     prep = sub.add_parser("prepare")
     prep.add_argument("--variant", required=True, choices=VALID_VARIANTS)

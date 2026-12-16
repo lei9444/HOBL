@@ -26,8 +26,7 @@ class MacFastApi(core.app_scenario.Scenario):
     # Set default parameters
     Params.setDefault(module, 'loops', '5')
     Params.setDefault(module, 'workers', 'auto')
-    Params.setDefault(module, 'python_version', '3.13.17', desc="Python runtime with an isolated per-version environment.", valOptions=['3.12.10', '3.13.17', '3.14.10', '3.15.2'])
-    Params.setDefault(module, 'python_jit', 'off', desc="Require an enabled JIT in Python 3.14.10/3.15.2; independent of optimization presets.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'python_version', '3.13.17', desc="Python runtime with an isolated per-version environment.", valOptions=['3.12.10', '3.13.17'])
     Params.setDefault(module, 'opt_profile', 'custom', desc="Optimization preset; windows_only uses stock macOS, custom preserves individual switches.", valOptions=['custom', 'all', 'windows_only', 'stock'])
     Params.setDefault(module, 'trace_loop', '0', desc="Capture detailed macOS diagnostics only during this 1-based loop's Build/Test; 0 disables detailed loop capture.")
     Params.setDefault(module, 'cov_variant', 'combined', desc="Coverage report optimization variant.", valOptions=['stock', 'reuse', 'combined'])
@@ -42,13 +41,11 @@ class MacFastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'cov_bulk_combine', 'on', desc="Incrementally merge coverage shards with one bulk SQLite transaction.", valOptions=['off', 'on'])
     Params.setDefault(module, 'pytest_no_double_gc', 'on', desc="Avoid pytest's second full GC after unconfigure.", valOptions=['off', 'on'])
     Params.setDefault(module, 'pytest_fast_ctrl_exit', 'on', desc="Exit the pytest controller after exit handlers and stream flushes.", valOptions=['off', 'on'])
-    Params.setDefault(module, 'python_mimalloc', 'off', desc="Opt into mimalloc only during pytest when supported; independent of optimization presets, otherwise log effective off.", valOptions=['off', 'on'])
     Params.setDefault(module, 'anyio_thread_cache', 'on', desc="Reuse idle daemon threads for isolated AnyIO portal/worker jobs.", valOptions=['off', 'on'])
     Params.setDefault(module, 'collect_stat_cache', 'on', desc="Reduce collection filesystem work with scoped caches and coverage matcher reuse.", valOptions=['off', 'on'])
     Params.setDefault(module, 'xdist_fast_loadgroup', 'on', desc="Optimize xdist loadscope/loadgroup with O(1) index and pending tracking while preserving stock 1-by-1 scheduling.", valOptions=['off', 'on'])
     Params.setDefault(module, 'xdist_file_dispatch', 'on', desc="Use controller file-unit discovery with on-demand worker collection and time-adaptive sub-file splitting.", valOptions=['off', 'on'])
     Params.setDefault(module, 'socketserver_wakeup', 'off', desc="Wake socketserver.BaseServer.serve_forever immediately on shutdown() instead of waiting for poll_interval (off, on); independent of opt_profile.", valOptions=['off', 'on'])
-    Params.setDefault(module, 'xdist_slow_interleave', 'off', desc="Propagate slow hints from referenced local packages (e.g. docs_src) and interleave slow slices with normal file units (off, on); independent of opt_profile.", valOptions=['off', 'on'])
     Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
 
     def _ensure_askpass(self):
@@ -87,13 +84,8 @@ class MacFastApi(core.app_scenario.Scenario):
         if self.opt_profile not in ('custom', 'all', 'windows_only', 'stock'):
             raise ValueError(f"{self.module}:opt_profile must be 'custom', 'all', 'windows_only', or 'stock'.")
         self.python_version = Params.get(self.module, 'python_version')
-        if self.python_version not in ('3.12.10', '3.13.17', '3.14.10', '3.15.2'):
-            raise ValueError(f"{self.module}:python_version must be '3.12.10', '3.13.17', '3.14.10', or '3.15.2'.")
-        self.python_jit = Params.get(self.module, 'python_jit')
-        if self.python_jit not in ('off', 'on'):
-            raise ValueError(f"{self.module}:python_jit must be 'off' or 'on'.")
-        if self.python_jit == 'on' and self.python_version not in ('3.14.10', '3.15.2'):
-            raise ValueError(f"{self.module}:python_jit=on requires Python 3.14.10 or 3.15.2.")
+        if self.python_version not in ('3.12.10', '3.13.17'):
+            raise ValueError(f"{self.module}:python_version must be '3.12.10' or '3.13.17'.")
         prep_suffix = self.prep_version
         venv_name = '.venv'
         if self.python_version != '3.12.10':
@@ -126,9 +118,9 @@ class MacFastApi(core.app_scenario.Scenario):
         self.xdist_fast_worker_exit = Params.get(self.module, 'xdist_fast_worker_exit')
         if self.xdist_fast_worker_exit not in ('off', 'on'):
             raise ValueError(f"{self.module}:xdist_fast_worker_exit must be 'off' or 'on'.")
-        for name in ('cov_bulk_combine', 'pytest_no_double_gc', 'pytest_fast_ctrl_exit', 'python_mimalloc',
+        for name in ('cov_bulk_combine', 'pytest_no_double_gc', 'pytest_fast_ctrl_exit',
                      'anyio_thread_cache', 'collect_stat_cache', 'xdist_fast_loadgroup', 'xdist_file_dispatch',
-                     'socketserver_wakeup', 'xdist_slow_interleave'):
+                     'socketserver_wakeup'):
             value = Params.get(self.module, name)
             if value not in ('off', 'on'):
                 raise ValueError(f"{self.module}:{name} must be 'off' or 'on'.")
@@ -144,10 +136,8 @@ class MacFastApi(core.app_scenario.Scenario):
         if self.opt_profile != 'custom':
             for name, enabled_value in optimizations.items():
                 setattr(self, name, enabled_value if self.opt_profile == 'all' else ('stock' if name == 'cov_variant' else 'off'))
-        if self.xdist_slow_interleave == 'on' and self.xdist_file_dispatch != 'on':
-            raise ValueError(f"{self.module}:xdist_slow_interleave=on requires xdist_file_dispatch=on.")
         logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,
-                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'socketserver_wakeup', 'xdist_slow_interleave', 'cpu_only', 'python_jit', 'python_mimalloc')))
+                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'socketserver_wakeup', 'cpu_only')))
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -225,17 +215,16 @@ class MacFastApi(core.app_scenario.Scenario):
             logging.info(f"Running loop {i + 1}")
             args = [f"{self.target}/{self.module}_run.sh", self.workers, str(i + 1), self.cov_variant]
             args.extend(["--python-version", self.python_version])
-            args.extend(["--python-jit", self.python_jit])
             args.extend(["--cpu-only", self.cpu_only])
             args.extend(["--cov-numbits", self.cov_numbits, "--cov-sqlite-keepopen", self.cov_sqlite_keepopen,
                          "--xdist-parallel-start", self.xdist_parallel_start, "--xdist-early-exit", self.xdist_early_exit,
                          "--cov-buffered-lines", self.cov_buffered_lines, "--xdist-no-dup-cov", self.xdist_no_dup_cov,
                          "--cov-sysmon", self.cov_sysmon, "--xdist-fast-worker-exit", self.xdist_fast_worker_exit,
                          "--cov-bulk-combine", self.cov_bulk_combine, "--pytest-no-double-gc", self.pytest_no_double_gc,
-                         "--pytest-fast-ctrl-exit", self.pytest_fast_ctrl_exit, "--python-mimalloc", self.python_mimalloc,
+                         "--pytest-fast-ctrl-exit", self.pytest_fast_ctrl_exit,
                          "--anyio-thread-cache", self.anyio_thread_cache, "--collect-stat-cache", self.collect_stat_cache,
                          "--xdist-fast-loadgroup", self.xdist_fast_loadgroup, "--xdist-file-dispatch", self.xdist_file_dispatch,
-                         "--socketserver-wakeup", self.socketserver_wakeup, "--xdist-slow-interleave", self.xdist_slow_interleave])
+                         "--socketserver-wakeup", self.socketserver_wakeup])
             if i + 1 == self.trace_loop:
                 args.extend([self.trace_dir, self.trace_token])
                 self.trace_pending = True

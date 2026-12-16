@@ -22,7 +22,7 @@ from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
-WINDOWS_RUNTIME_SUPPORTED = sys.platform == "win32" and sys.version_info[:3] in ((3, 12, 10), (3, 13, 17), (3, 14, 10), (3, 15, 2))
+WINDOWS_RUNTIME_SUPPORTED = sys.platform == "win32" and sys.version_info[:3] in ((3, 12, 10), (3, 13, 17))
 spec = importlib.util.spec_from_file_location("hobl_cov_lab", ROOT / "hobl_cov_lab.py")
 lab = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(lab)
@@ -89,8 +89,6 @@ class CoverageOverlayTests(unittest.TestCase):
         (self.root / ".coveragerc").write_text("[run]\ncore = ctrace\nsource = subject\n", encoding="utf-8")
         env = {**os.environ, "PYTHONPATH": str(overlay) + os.pathsep + str(self.root),
                "PYTEST_PLUGINS": "hobl_cov_lab", "PYTHONDONTWRITEBYTECODE": "1"}
-        settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
-        env["PYTHONMALLOC"] = "mimalloc" if settings["python_mimalloc_effective"] == "on" else "default"
         env.pop("PYTEST_CURRENT_TEST", None)
         result = subprocess.run([sys.executable, "-m", "pytest", "-n", workers, "--dist",
                                  "no" if workers == "0" else "loadgroup", "--cov", "--cov-context=test",
@@ -117,24 +115,6 @@ class CoverageOverlayTests(unittest.TestCase):
                                 text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Ran 5 tests", result.stderr)
-
-    def test_mimalloc_capability_probe_does_not_ignore_environment_or_change_parent(self):
-        with patch.dict(os.environ, PYTHONMALLOC="malloc"):
-            before = dict(os.environ)
-            with patch.object(lab.subprocess, "run") as probe:
-                self.assertEqual(lab.select_mimalloc("off"), "off")
-                with patch.object(lab.sys, "version_info", (3, 12, 10)):
-                    self.assertEqual(lab.select_mimalloc("on"), "off")
-                probe.assert_not_called()
-            expected = "on" if sys.version_info >= (3, 13) else "off"
-            self.assertEqual(lab.select_mimalloc("on"), expected)
-            with patch.object(lab.sys, "version_info", (3, 13, 17)), \
-                    patch.object(lab.subprocess, "run", return_value=SimpleNamespace(returncode=1, stderr="unsupported allocator")) as probe:
-                self.assertEqual(lab.select_mimalloc("on"), "off")
-                self.assertNotIn("-I", probe.call_args.args[0])
-                self.assertNotIn("-E", probe.call_args.args[0])
-                self.assertEqual(probe.call_args.kwargs["env"]["PYTHONMALLOC"], "mimalloc")
-            self.assertEqual(dict(os.environ), before)
 
     def test_thread_cache_watchdog_collection_semantics_in_real_overlay(self):
         options = dict(anyio_thread_cache="on", collect_stat_cache="on",
@@ -239,7 +219,7 @@ class CoverageOverlayTests(unittest.TestCase):
         result = subprocess.run([sys.executable, "-B", ROOT / "tests" / "file_dispatch_fixture.py", "-v"],
                                 env={**os.environ, "PYTHONPATH": str(overlay)}, capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn("Ran 7 tests", result.stderr)
+        self.assertIn("Ran 5 tests", result.stderr)
 
         # End-to-end real xdist -n 2 --dist loadgroup parity across conftest autouse, ancestor xdist_group alias,
         # direct-file collection skipping sibling uncollectable file, and coverage context parity.
@@ -358,41 +338,24 @@ class CoverageOverlayTests(unittest.TestCase):
 
         self.assertEqual(snapshots["on"], snapshots["off"])
 
-    def test_stdlib_allocator_receipts_and_stock_context_parity(self):
+    def test_stdlib_receipts_and_stock_context_parity(self):
         baseline = None
-        modes = [(False, "off"), (True, "on")]
-        for enabled, selection in modes:
-            options = dict(python_mimalloc=selection)
+        for enabled, selection in ((False, "off"), (True, "on")):
+            options = {}
             if sys.platform == "win32" and enabled:
                 options.update(win_fast_platform="on", win_lazy_mimetypes="on",
                                win_nt_finalpath="on", proactor_wakeup="iocp")
-            before = os.environ.get("PYTHONMALLOC")
             for workers in ("0", "2"):
-                overlay = self.make_overlay("combined", f"stdlib-malloc-{selection}-{workers}", isolated_cli=True, **options)
+                overlay = self.make_overlay("combined", f"stdlib-rt-{selection}-{workers}", isolated_cli=True, **options)
                 receipt, snapshot = self.small_trial(overlay, workers, **options)
                 baseline = snapshot if baseline is None else baseline
                 self.assertEqual(snapshot, baseline)
-                self.assertEqual(receipt["python_mimalloc"], selection)
-                effective = "on" if enabled and sys.version_info >= (3, 13) else "off"
-                self.assertEqual(receipt["python_mimalloc_effective"], effective)
-                self.assertEqual(receipt["pythonmalloc_observed"], "mimalloc" if effective == "on" else "default")
-                if enabled:
+                if enabled and sys.platform == "win32":
                     self.assertGreaterEqual(receipt["runtime_workers"], int(workers))
-                    self.assertEqual(len(receipt["pythonmalloc_processes"]), int(workers) + 1)
-                    self.assertEqual(set(receipt["pythonmalloc_processes"].values()),
-                                     {"mimalloc" if effective == "on" else "default"})
-                self.assertEqual(os.environ.get("PYTHONMALLOC"), before)
-            if enabled:
-                env = {**os.environ, "PYTHONPATH": str(overlay), "PYTHONMALLOC": "malloc"}
-                env.pop("PYTEST_CURRENT_TEST", None)
-                code = ("from pathlib import Path; from types import SimpleNamespace; import hobl_cov_lab;"
-                        "hobl_cov_lab.pytest_sessionstart(SimpleNamespace(config=SimpleNamespace(rootpath=Path.cwd())))")
-                result = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True, timeout=30)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("allocator environment does not match", result.stderr)
+            if enabled and sys.platform == "win32":
                 record = overlay / "runtime_receipts" / "gw0.json"
                 state = json.loads(record.read_text())
-                state["pythonmalloc_observed"] = "wrong"
+                state["win_fast_platform"] = "off"
                 record.write_text(json.dumps(state))
                 with self.assertRaisesRegex(ValueError, "receipt mismatch"):
                     lab.finalize(overlay, self.root / "metrics.csv", self.root / "trials.jsonl",
@@ -1164,34 +1127,28 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
         self.assertEqual(receipt["argon2_neon_path"], str(active / "_argon2_cffi_bindings" / "_ffi.pyd"))
         self.assertEqual(receipt["argon2_neon_sha256"], hashlib.sha256((active / "_argon2_cffi_bindings" / "_ffi.pyd").read_bytes()).hexdigest())
 
-    def test_socketserver_wakeup_and_xdist_slow_interleave_guards_and_receipts(self):
-        with self.assertRaisesRegex(ValueError, "xdist_slow_interleave=on requires xdist_file_dispatch=on"):
-            self.make_overlay("stock", "bad-interleave", xdist_file_dispatch="off", xdist_slow_interleave="on")
+    def test_socketserver_wakeup_guards_and_receipts(self):
         off_overlay = self.make_overlay("stock", "ss-off")
         (off_overlay / "socketserver.py").write_text("# stray\n", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "Disabled socketserver_wakeup"):
             lab.identity(off_overlay)
 
-        overlay = self.make_overlay("combined", "ss-interleave-on",
-                                    xdist_file_dispatch="on", socketserver_wakeup="on", xdist_slow_interleave="on")
-        with patch.dict(os.environ, {"HOBL_XDIST_SLOW_INTERLEAVE": "on"}):
-            receipt, _ = self.small_trial(overlay, workers="2",
-                                          xdist_file_dispatch="on", socketserver_wakeup="on", xdist_slow_interleave="on")
+        overlay = self.make_overlay("combined", "ss-on", xdist_file_dispatch="on", socketserver_wakeup="on")
+        receipt, _ = self.small_trial(overlay, workers="2", xdist_file_dispatch="on", socketserver_wakeup="on")
         self.assertEqual(receipt["socketserver_wakeup"], "on")
         self.assertEqual(receipt["socketserver_path"], str(overlay / "socketserver.py"))
         self.assertEqual(receipt["socketserver_sha256"],
                          hashlib.sha256((overlay / "socketserver.py").read_bytes()).hexdigest())
-        self.assertEqual(receipt["xdist_slow_interleave"], "on")
 
     def test_native_overlay_runtime_guards_reject_unverified_versions(self):
         import hobl_realpath_lab as realpath
         import hobl_proactor_lab as proactor
         import hobl_finalpath_lab as finalpath
         for helper in (realpath, proactor, finalpath):
-            for version in ((3, 12, 9), (3, 12, 11), (3, 13, 16), (3, 14, 0), (3, 14, 9), (3, 14, 11), (3, 15, 1), (3, 15, 3)):
+            for version in ((3, 12, 9), (3, 12, 11), (3, 13, 16), (3, 14, 10), (3, 15, 2)):
                 with self.subTest(helper=helper.__name__, version=version), \
                         patch.object(helper.sys, "version_info", version):
-                    with self.assertRaisesRegex(ValueError, "3.12.10, 3.13.17, 3.14.10 or 3.15.2"):
+                    with self.assertRaisesRegex(ValueError, "3.12.10 or 3.13.17"):
                         helper.check_runtime()
             with patch.object(helper.sys, "platform", "darwin"):
                 with self.assertRaisesRegex(ValueError, "Windows"):
@@ -1346,62 +1303,6 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
                 self.assertNotIn("MUST_NOT_PASS", result.stdout)
             finally:
                 path.write_bytes(original)
-
-    @unittest.skipUnless(sys.platform == "win32" and sys.version_info[:3] == (3, 15, 2), "Requires Windows CPython 3.15.2")
-    def test_realpath315_preserves_positional_only_and_all_but_last(self):
-        baseline = None
-        code = r'''
-import inspect, json, ntpath, os
-from pathlib import Path
-import coverage
-assert inspect.signature(ntpath.realpath).parameters["path"].kind is inspect.Parameter.POSITIONAL_ONLY
-try:
-    ntpath.realpath(path=".")
-except TypeError:
-    pass
-else:
-    raise AssertionError("realpath unexpectedly accepts path keyword")
-root = Path.cwd()
-results = []
-for relative in ("present.txt", "missing.txt", "missing_parent/leaf.txt"):
-    for strict in (False, True, ntpath.ALLOW_MISSING, ntpath.ALL_BUT_LAST):
-        try:
-            results.append(ntpath.realpath(root / relative, strict=strict))
-        except OSError as error:
-            results.append([type(error).__name__, error.winerror])
-print(json.dumps(results))
-'''
-        (self.root / "present.txt").touch()
-        for variant in ("stock", "exact"):
-            overlay = self.make_overlay("stock", "315-semantics-" + variant, realpath_variant=variant, isolated_cli=True)
-            result = subprocess.run([sys.executable, "-B", "-c", code], env={**os.environ, "PYTHONPATH": str(overlay)},
-                                    capture_output=True, text=True, timeout=30)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            snapshot = json.loads(result.stdout)
-            baseline = snapshot if baseline is None else baseline
-            self.assertEqual(snapshot, baseline)
-
-    def test_jit_receipt_matches_actual_pytest_and_rejects_mismatches(self):
-        requested = lab.JIT_SELECTION
-        options = dict(python_jit=requested, cov_sysmon="on")
-        overlay = self.make_overlay("combined", "jit-receipt", isolated_cli=True, **options)
-        receipt, _ = self.small_trial(overlay, **options)
-        self.assertEqual(receipt["python_jit"], requested)
-        self.assertIs(receipt["python_jit_enabled"], requested == "on")
-        with (self.root / "metrics.csv").open(newline="") as stream:
-            metrics = dict(csv.reader(stream))
-        self.assertEqual(metrics["python_jit_enabled"], str(requested == "on").lower())
-        settings = json.loads((overlay / "settings.json").read_text())
-        settings["python_jit"] = "off" if requested == "on" else "on"
-        (overlay / "settings.json").write_text(json.dumps(settings))
-        env = {**os.environ, "PYTHONPATH": str(overlay)}
-        env.pop("PYTEST_CURRENT_TEST", None)
-        result = subprocess.run([sys.executable, "-B", "-c",
-                                 "from pathlib import Path; from types import SimpleNamespace; import hobl_cov_lab; "
-                                 "hobl_cov_lab.pytest_sessionstart(SimpleNamespace(config=SimpleNamespace(rootpath=Path.cwd())))"],
-                                env=env, capture_output=True, text=True, timeout=30)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Python JIT runtime does not match", result.stderr)
 
     @unittest.skipUnless(WINDOWS_RUNTIME_SUPPORTED, "Requires a supported Windows CPython runtime")
     def test_nt_finalpath_native_parity_and_lazy_startup(self):
