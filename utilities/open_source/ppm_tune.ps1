@@ -137,8 +137,12 @@ function Get-PpmValues([string]$Dump, [array]$TargetList = $targets) {
         # Current AC/DC lines align with the setting header; min/max/possible values are indented further.
         $header = [regex]::Match($Dump, "(?im)^([ `t]*)[^`r`n]*$($target.Guid)[^`r`n]*`r?$")
         $indent = [regex]::Escape($header.Groups[1].Value)
-        $indices = [regex]::Matches($block.Value, "(?m)^${indent}\S[^`r`n]*:\s*0x([0-9a-fA-F]{1,8})\s*$")
+        $indices = [regex]::Matches($block.Value, "(?im)^${indent}\S[^`r`n]*:\s*(?:0x([0-9a-fA-F]{1,8})|None)\s*$")
         if ($indices.Count -ne 2) { throw " ERROR - Cannot read original AC/DC pair for $($target.Name); refusing unsafe values." }
+        if (-not $indices[0].Groups[1].Success) {
+            Write-Host "Skipping unsupported PPM setting $($target.Name) ($($target.Guid))"
+            continue
+        }
         $value = [Convert]::ToInt32($indices[0].Groups[1].Value, 16)
         if ($value -gt $target.Max) { throw " ERROR - Original $($target.Name) is outside the supported range." }
         $values[$target.Guid] = $value

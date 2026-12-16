@@ -353,6 +353,26 @@ try {
     $Action = 'Restore'
     Invoke-PpmTune
 
+    Reset-Case 'overlay-none-indices'
+    $noneDump = @"
+Scheme GUID: $bestPerfOverlay  (Better Performance Overlay)
+  Subgroup GUID: $subProc  (Processor power management)
+    Power Setting GUID: $($targets[6].Guid)  (Processor performance boost policy)
+      Minimum Possible Setting: 0x00000000
+      Maximum Possible Setting: 0x00000064
+      Possible Settings increment: 0x00000001
+    Current AC Power Setting Index: 0x0000003c
+    Current DC Power Setting Index: None
+
+    Power Setting GUID: $($targets[7].Guid)  (Heterogeneous thread scheduling policy containment)
+      Minimum Possible Setting: 0x00000000
+      Maximum Possible Setting: 0x00000001
+    Current AC Power Setting Index: None
+    Current DC Power Setting Index: 0x00000001
+"@
+    $noneValues = Get-PpmValues $noneDump @($targets[6], $targets[7])
+    Assert ($noneValues.Count -eq 1 -and $noneValues[$targets[6].Guid] -eq 60 -and -not $noneValues.ContainsKey($targets[7].Guid)) 'Get-PpmValues did not parse AC-only overlay setting with DC=None or skip AC=None setting.'
+
     Reset-Case 'interrupted-new-optional'
     $CpMinCores = 100; $Epp = 0; $SchedPolicy = 2; $CpMinCores1 = ''; $Epp1 = ''; $BoostPolicy = ''; $HeteroContainment = ''; $MinState = ''; $MinState1 = ''
     $targets = Get-PpmTargets
