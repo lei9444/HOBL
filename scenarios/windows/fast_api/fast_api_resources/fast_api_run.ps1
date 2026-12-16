@@ -43,7 +43,8 @@ param(
     [ValidateSet('off', 'on')][string]$XdistFileDispatch = "on",
     [ValidateSet('off', 'on')][string]$WinDirectGit = "on",
     [ValidateSet('off', 'on')][string]$Argon2Neon = "off",
-    [ValidateSet('off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg', 'clang_pgo', 'clang_hybrid_pgo')][string]$PythonDllBuild = "off"
+    [ValidateSet('off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg', 'clang_pgo', 'clang_hybrid_pgo')][string]$PythonDllBuild = "off",
+    [ValidateSet('off', 'high', 'foreground', 'foreground_high')][string]$ExecPriority = "off"
 )
 if ($PythonJit -eq 'on' -and ($PythonVersion -notin '3.14.10', '3.15.2' -or $PythonDllClang -eq 'on')) {
     throw " ERROR - python_jit=on requires Python 3.14.10/3.15.2 without python_dll_clang."
@@ -333,6 +334,170 @@ function Initialize-HoblPythonDll {
     } else {
         Copy-HoblPythonDllVerified -Source $overrideDll -Destination $runtimeDll -ExpectedHash $overrideHash -Overwrite
         "Activated $OverrideLabel $dllName from $overrideDll (SHA-256: $overrideHash); stock backup: $backupDll" | log
+    }
+}
+
+function Initialize-HoblExecPriority {
+    param([ValidateSet('off', 'high', 'foreground', 'foreground_high')][string]$Selection = 'off')
+    $mode = $Selection.ToLowerInvariant()
+    $env:HOBL_EXEC_PRIORITY = $mode
+    if ($mode -eq 'off') { return }
+    try {
+        if (-not ('HoblExecPriorityNative' -as [type])) {
+            Add-Type -Language CSharp -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public static class HoblExecPriorityNative {
+    public const uint HIGH_PRIORITY_CLASS = 0x80;
+    public const int ProcessPowerThrottling = 4;
+    public const int SW_RESTORE = 9;
+    public const int STD_INPUT_HANDLE = -10;
+    public const int STD_OUTPUT_HANDLE = -11;
+    public const int STD_ERROR_HANDLE = -12;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PROCESS_POWER_THROTTLING_STATE {
+        public uint Version;
+        public uint ControlMask;
+        public uint StateMask;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr GetCurrentProcess();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern uint GetPriorityClass(IntPtr hProcess);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool SetPriorityClass(IntPtr hProcess, uint dwPriorityClass);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool SetProcessInformation(
+        IntPtr hProcess, int ProcessInformationClass,
+        ref PROCESS_POWER_THROTTLING_STATE ProcessInformation, uint ProcessInformationSize);
+
+    [DllImport("kernel32.dll")]
+    public static extern IntPtr GetConsoleWindow();
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool AllocConsole();
+
+    [DllImport("kernel32.dll")]
+    public static extern IntPtr GetStdHandle(int nStdHandle);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool SetStdHandle(int nStdHandle, IntPtr hHandle);
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetFileType(IntPtr hFile);
+
+    public const uint FILE_TYPE_DISK = 1;
+    public const uint FILE_TYPE_PIPE = 3;
+
+    [DllImport("kernel32.dll")]
+    public static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("user32.dll")]
+    public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    public static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    public static bool TrySetHighQoS(out uint priorityClass, out bool powerThrottlingOk) {
+        IntPtr hProc = GetCurrentProcess();
+        bool prioOk = SetPriorityClass(hProc, HIGH_PRIORITY_CLASS);
+        var state = new PROCESS_POWER_THROTTLING_STATE { Version = 1, ControlMask = 1, StateMask = 0 };
+        powerThrottlingOk = SetProcessInformation(
+            hProc, ProcessPowerThrottling, ref state,
+            (uint)Marshal.SizeOf(typeof(PROCESS_POWER_THROTTLING_STATE)));
+        priorityClass = GetPriorityClass(hProc);
+        return prioOk;
+    }
+
+    public static bool TryBringConsoleToForeground(out IntPtr consoleHwnd, out IntPtr fgHwnd) {
+        consoleHwnd = GetConsoleWindow();
+        if (consoleHwnd == IntPtr.Zero) {
+            IntPtr hIn = GetStdHandle(STD_INPUT_HANDLE);
+            IntPtr hOut = GetStdHandle(STD_OUTPUT_HANDLE);
+            IntPtr hErr = GetStdHandle(STD_ERROR_HANDLE);
+            // Allocate a console only if the process has none; never FreeConsole() inside pwsh
+            // because detaching an existing console invalidates pwsh ConsoleHost handles (error 0x6).
+            if (AllocConsole()) {
+                uint tIn = GetFileType(hIn);
+                uint tOut = GetFileType(hOut);
+                uint tErr = GetFileType(hErr);
+                if (tIn == FILE_TYPE_DISK || tIn == FILE_TYPE_PIPE) SetStdHandle(STD_INPUT_HANDLE, hIn);
+                if (tOut == FILE_TYPE_DISK || tOut == FILE_TYPE_PIPE) SetStdHandle(STD_OUTPUT_HANDLE, hOut);
+                if (tErr == FILE_TYPE_DISK || tErr == FILE_TYPE_PIPE) SetStdHandle(STD_ERROR_HANDLE, hErr);
+                consoleHwnd = GetConsoleWindow();
+            }
+        }
+        if (consoleHwnd != IntPtr.Zero) {
+            ShowWindow(consoleHwnd, SW_RESTORE);
+            BringWindowToTop(consoleHwnd);
+            SetForegroundWindow(consoleHwnd);
+            fgHwnd = GetForegroundWindow();
+            if (fgHwnd != consoleHwnd && fgHwnd != IntPtr.Zero) {
+                uint fgPid;
+                uint fgTid = GetWindowThreadProcessId(fgHwnd, out fgPid);
+                uint curTid = GetCurrentThreadId();
+                if (fgTid != 0 && fgTid != curTid) {
+                    bool attached = AttachThreadInput(curTid, fgTid, true);
+                    try {
+                        ShowWindow(consoleHwnd, SW_RESTORE);
+                        BringWindowToTop(consoleHwnd);
+                        SetForegroundWindow(consoleHwnd);
+                    } finally {
+                        if (attached) AttachThreadInput(curTid, fgTid, false);
+                    }
+                }
+            }
+        }
+        fgHwnd = GetForegroundWindow();
+        return consoleHwnd != IntPtr.Zero && fgHwnd == consoleHwnd;
+    }
+}
+'@
+        }
+        $hProc = [HoblExecPriorityNative]::GetCurrentProcess()
+        $prioClass = [HoblExecPriorityNative]::GetPriorityClass($hProc)
+        $powerOk = $null
+        if ($mode -in 'high', 'foreground_high') {
+            $prioRef = [uint32]0
+            $pwrRef = $false
+            $null = [HoblExecPriorityNative]::TrySetHighQoS([ref]$prioRef, [ref]$pwrRef)
+            $prioClass = $prioRef
+            $powerOk = $pwrRef
+        }
+        $consoleHwnd = [HoblExecPriorityNative]::GetConsoleWindow()
+        $fgHwnd = [HoblExecPriorityNative]::GetForegroundWindow()
+        $isFg = ($consoleHwnd -ne [IntPtr]::Zero -and $consoleHwnd -eq $fgHwnd)
+        if ($mode -in 'foreground', 'foreground_high') {
+            $cRef = [IntPtr]::Zero
+            $fRef = [IntPtr]::Zero
+            $isFg = [HoblExecPriorityNative]::TryBringConsoleToForeground([ref]$cRef, [ref]$fRef)
+            $consoleHwnd = $cRef
+            $fgHwnd = $fRef
+            if (-not $isFg) {
+                "WARNING: exec_priority=$mode could not move console window to foreground (ConsoleHwnd=0x$($consoleHwnd.ToInt64().ToString('X')), ForegroundHwnd=0x$($fgHwnd.ToInt64().ToString('X'))); continuing." | log
+            }
+        }
+        "exec_priority=$mode PriorityClass=0x$($prioClass.ToString('X')) PowerThrottlingDisabled=$powerOk ConsoleHwnd=0x$($consoleHwnd.ToInt64().ToString('X')) ForegroundHwnd=0x$($fgHwnd.ToInt64().ToString('X')) IsForegroundConsole=$isFg" | log
+    } catch {
+        "WARNING: exec_priority=$mode setup failed ($($_.Exception.Message)); continuing." | log
     }
 }
 
@@ -647,6 +812,7 @@ $venvLinkState = @{ RestoreRequired = $false; Lock = $null }
 . "$PSScriptRoot\fast_api_venv_link.ps1"
 $testExitCode = $null
 $savedPythonJit = [Environment]::GetEnvironmentVariable('PYTHON_JIT', 'Process')
+$savedExecPriority = [Environment]::GetEnvironmentVariable('HOBL_EXEC_PRIORITY', 'Process')
 try {
 $env:PYTHON_JIT = if ($PythonJit -eq 'on') { '1' } else { '0' }
 $pythonDllBuildSha256 = ''
@@ -758,6 +924,8 @@ if ($LASTEXITCODE -ne 0) {
     " ERROR - $reprep" | log
     Exit 1
 }
+
+Initialize-HoblExecPriority -Selection $ExecPriority
 
 if ($CpuOnly -eq 'on') {
     Write-RunPhaseMarker "phase.run_prep.end"
@@ -1006,6 +1174,9 @@ $elapsedTime,$buildTime,$testTime,$scenarioRuntime
             if ($dllState.Lock) { $dllState.Lock.Dispose() }
             if ($venvLinkState.ContainsKey('SavedPath')) { $env:PATH = $venvLinkState.SavedPath }
         }
-        finally { [Environment]::SetEnvironmentVariable('PYTHON_JIT', $savedPythonJit, 'Process') }
+        finally {
+            [Environment]::SetEnvironmentVariable('PYTHON_JIT', $savedPythonJit, 'Process')
+            [Environment]::SetEnvironmentVariable('HOBL_EXEC_PRIORITY', $savedExecPriority, 'Process')
+        }
     }
 }

@@ -804,6 +804,130 @@ def timed_report(controller, data_class, receipt, path):
     return measure
 
 
+def _apply_and_probe_exec_priority(ensure_foreground=False):
+    """Apply Windows HIGH_PRIORITY_CLASS + HighQoS (and optional foreground console) and probe state."""
+    mode = (os.environ.get("HOBL_EXEC_PRIORITY") or "off").strip().lower()
+    info = {
+        "exec_priority": mode,
+        "priority_class": None,
+        "priority_class_hex": None,
+        "power_throttling_disabled": None,
+        "console_hwnd": None,
+        "foreground_hwnd": None,
+        "is_foreground_console": False,
+    }
+    if sys.platform != "win32":
+        return info
+    try:
+        import ctypes
+
+        class _ProcessPowerThrottlingState(ctypes.Structure):
+            _fields_ = [
+                ("Version", ctypes.c_uint32),
+                ("ControlMask", ctypes.c_uint32),
+                ("StateMask", ctypes.c_uint32),
+            ]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel32.GetPriorityClass.argtypes = [ctypes.c_void_p]
+        kernel32.GetPriorityClass.restype = ctypes.c_uint32
+        kernel32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.SetPriorityClass.restype = ctypes.c_int
+        kernel32.SetProcessInformation.argtypes = [
+            ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32,
+        ]
+        kernel32.SetProcessInformation.restype = ctypes.c_int
+        kernel32.GetConsoleWindow.argtypes = []
+        kernel32.GetConsoleWindow.restype = ctypes.c_void_p
+        kernel32.AllocConsole.argtypes = []
+        kernel32.AllocConsole.restype = ctypes.c_int
+        kernel32.FreeConsole.argtypes = []
+        kernel32.FreeConsole.restype = ctypes.c_int
+        kernel32.GetStdHandle.argtypes = [ctypes.c_int]
+        kernel32.GetStdHandle.restype = ctypes.c_void_p
+        kernel32.SetStdHandle.argtypes = [ctypes.c_int, ctypes.c_void_p]
+        kernel32.SetStdHandle.restype = ctypes.c_int
+        kernel32.GetFileType.argtypes = [ctypes.c_void_p]
+        kernel32.GetFileType.restype = ctypes.c_uint32
+        kernel32.GetCurrentThreadId.argtypes = []
+        kernel32.GetCurrentThreadId.restype = ctypes.c_uint32
+        user32.GetForegroundWindow.argtypes = []
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        user32.ShowWindow.restype = ctypes.c_int
+        user32.BringWindowToTop.argtypes = [ctypes.c_void_p]
+        user32.BringWindowToTop.restype = ctypes.c_int
+        user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+        user32.SetForegroundWindow.restype = ctypes.c_int
+        user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+        user32.GetWindowThreadProcessId.restype = ctypes.c_uint32
+        user32.AttachThreadInput.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int]
+        user32.AttachThreadInput.restype = ctypes.c_int
+
+        hproc = kernel32.GetCurrentProcess()
+        if mode in ("high", "foreground_high"):
+            kernel32.SetPriorityClass(hproc, 0x80)
+            state = _ProcessPowerThrottlingState(1, 1, 0)
+            ok = kernel32.SetProcessInformation(hproc, 4, ctypes.byref(state), ctypes.sizeof(state))
+            info["power_throttling_disabled"] = bool(ok)
+        if ensure_foreground and mode in ("foreground", "foreground_high"):
+            console_hwnd = kernel32.GetConsoleWindow()
+            if not console_hwnd:
+                saved = [(idx, kernel32.GetStdHandle(idx)) for idx in (-10, -11, -12)]
+                saved = [(idx, h) for idx, h in saved if h and kernel32.GetFileType(h) in (1, 3)]
+                allocated = bool(kernel32.AllocConsole())
+                if not allocated and ctypes.get_last_error() == 5:
+                    kernel32.FreeConsole()
+                    allocated = bool(kernel32.AllocConsole())
+                if allocated:
+                    for idx, h in saved:
+                        kernel32.SetStdHandle(idx, h)
+                console_hwnd = kernel32.GetConsoleWindow()
+            if console_hwnd:
+                user32.ShowWindow(console_hwnd, 9)
+                user32.BringWindowToTop(console_hwnd)
+                user32.SetForegroundWindow(console_hwnd)
+                fg = user32.GetForegroundWindow()
+                if fg and fg != console_hwnd:
+                    fg_pid = ctypes.c_uint32(0)
+                    fg_tid = user32.GetWindowThreadProcessId(fg, ctypes.byref(fg_pid))
+                    cur_tid = kernel32.GetCurrentThreadId()
+                    if fg_tid and fg_tid != cur_tid:
+                        attached = bool(user32.AttachThreadInput(cur_tid, fg_tid, 1))
+                        try:
+                            user32.ShowWindow(console_hwnd, 9)
+                            user32.BringWindowToTop(console_hwnd)
+                            user32.SetForegroundWindow(console_hwnd)
+                        finally:
+                            if attached:
+                                user32.AttachThreadInput(cur_tid, fg_tid, 0)
+        prio = int(kernel32.GetPriorityClass(hproc))
+        console_hwnd = int(kernel32.GetConsoleWindow() or 0)
+        fg_hwnd = int(user32.GetForegroundWindow() or 0)
+        info.update(
+            priority_class=prio,
+            priority_class_hex=hex(prio),
+            console_hwnd=console_hwnd,
+            foreground_hwnd=fg_hwnd,
+            is_foreground_console=bool(console_hwnd != 0 and console_hwnd == fg_hwnd),
+        )
+    except Exception as error:
+        info["error"] = str(error)
+    return info
+
+
+def pytest_configure(config):
+    """Apply controller priority/foreground console before xdist spawns worker processes."""
+    if os.environ.get("PYTEST_CURRENT_TEST") or hasattr(config, "workerinput"):
+        return
+    mode = (os.environ.get("HOBL_EXEC_PRIORITY") or "off").strip().lower()
+    if mode in ("high", "foreground", "foreground_high"):
+        _apply_and_probe_exec_priority(ensure_foreground=True)
+
+
 def pytest_sessionstart(session):
     """Receipt from the actual controller, not an independent preflight import."""
     if os.environ.get("PYTEST_CURRENT_TEST"):
@@ -811,6 +935,15 @@ def pytest_sessionstart(session):
     overlay = Path(__file__).resolve().parent
     if session.config.rootpath.resolve() != Path((overlay / "source.txt").read_text(encoding="utf-8")):
         return
+    exec_info = _apply_and_probe_exec_priority()
+    try:
+        worker_input = getattr(session.config, "workerinput", None)
+        exec_role = worker_input["workerid"] if worker_input else "controller"
+        exec_dir = overlay / "exec_priority_receipts"
+        exec_dir.mkdir(exist_ok=True)
+        (exec_dir / f"{exec_role}.json").write_text(json.dumps(exec_info), encoding="utf-8")
+    except Exception:
+        pass
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
     symlink_active = venv_symlink_identity(settings["win_venv_symlink"])
     for relative, digest in thread_sources(settings).items():
@@ -962,6 +1095,10 @@ def pytest_sessionstart(session):
     if sqldata != overlay / "coverage" / "sqldata.py":
         raise RuntimeError(f"pytest loaded {sqldata}, not the requested overlay in {overlay}")
     receipt = identity(overlay, **settings)
+    receipt["exec_priority"] = exec_info["exec_priority"]
+    receipt["priority_class"] = exec_info["priority_class"]
+    receipt["is_foreground_console"] = exec_info["is_foreground_console"]
+    receipt["exec_priority_controller"] = exec_info
     if settings["realpath_variant"] != "off":
         import marshal
         import ntpath
@@ -997,6 +1134,23 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
     receipt = json.loads(path.read_text(encoding="utf-8"))
     if any(receipt.get(key) != value for key, value in expected.items()):
         raise ValueError("Controller coverage identity does not match the requested overlay")
+    receipt.setdefault("exec_priority", (os.environ.get("HOBL_EXEC_PRIORITY") or "off").strip().lower())
+    exec_dir = overlay / "exec_priority_receipts"
+    if exec_dir.is_dir():
+        try:
+            worker_exec = {
+                p.stem: json.loads(p.read_text(encoding="utf-8"))
+                for p in sorted(exec_dir.glob("gw*.json"))
+            }
+            if worker_exec:
+                receipt["worker_priority_classes"] = {
+                    role: info.get("priority_class") for role, info in worker_exec.items()
+                }
+                receipt["worker_is_foreground_console"] = {
+                    role: info.get("is_foreground_console") for role, info in worker_exec.items()
+                }
+        except (OSError, ValueError):
+            pass
     if "on" in (win_fast_platform, win_lazy_mimetypes, python_mimalloc,
                 win_timeout_watchdog, win_venv_symlink, anyio_thread_cache, collect_stat_cache,
                 xdist_fast_loadgroup, win_direct_git, xdist_file_dispatch):

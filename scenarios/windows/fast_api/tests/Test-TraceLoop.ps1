@@ -964,6 +964,11 @@ Assert ((& $bindDllBuild) -eq 'off' -and (& $bindDllBuild -PythonDllBuild stock_
 $invalidDllBuild = $false
 try { & $bindDllBuild -PythonDllBuild invalid | Out-Null } catch { $invalidDllBuild = $true }
 Assert $invalidDllBuild 'Runner accepted an invalid PythonDllBuild selection.'
+$bindExecPrio = [scriptblock]::Create($runnerParameters + "`n`$ExecPriority")
+Assert ((& $bindExecPrio) -eq 'off' -and (& $bindExecPrio -ExecPriority high) -eq 'high' -and (& $bindExecPrio -ExecPriority foreground) -eq 'foreground' -and (& $bindExecPrio -ExecPriority foreground_high) -eq 'foreground_high') 'ExecPriority defaults/override changed.'
+$invalidExecPrio = $false
+try { & $bindExecPrio -ExecPriority invalid | Out-Null } catch { $invalidExecPrio = $true }
+Assert $invalidExecPrio 'Runner accepted an invalid ExecPriority selection.'
 $bindCpu = [scriptblock]::Create($runnerParameters + "`n`$CpuOnly")
 Assert ((& $bindCpu) -eq 'off' -and (& $bindCpu -CpuOnly on) -eq 'on') 'CPU-only defaults/override changed.'
 $invalidCpu = $false

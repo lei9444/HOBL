@@ -66,6 +66,7 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'argon2_neon', 'off', desc="Build and stage native Windows ARM64 NEON Argon2 CFFI binding from approved feed; independent of opt_profile.", valOptions=['off', 'on'])
     Params.setDefault(module, 'python_dll_build', 'off', desc="Build/cache MSVC PGO/LTCG or Clang-CL 23 PGO+LTO python313.dll (stock_pgo, hybrid_pgo, stock_ltcg, hybrid_ltcg, clang_pgo or clang_hybrid_pgo) and temporarily swap into the private workload runtime (Windows ARM64 Python 3.13.17 + workload_drive only); independent of opt_profile.", valOptions=['off', 'stock_pgo', 'hybrid_pgo', 'stock_ltcg', 'hybrid_ltcg', 'clang_pgo', 'clang_hybrid_pgo'])
     Params.setDefault(module, 'python_dll_clang', 'off', desc="Temporarily use the DUT-staged python313_clang23_full_lto_lse_pgo.dll or python314_clang23_tailcall_full_lto_lse_pgo.dll in the matching private workload runtime (Windows ARM64 3.13.17/3.14.10).", valOptions=['off', 'on'])
+    Params.setDefault(module, 'exec_priority', 'off', desc="Windows process priority/foreground mode for Build/Test (off, high, foreground, foreground_high); independent of opt_profile.", valOptions=['off', 'high', 'foreground', 'foreground_high'])
     Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
     Params.setDefault(module, 'ppm_tune', 'on', desc="Temporarily tune Windows AC PPM and restore original scheme/overlay values; defer to the global ppm_tune tool when enabled.", valOptions=['off', 'on'])
     Params.setDefault(module, 'ppm_cp_min_cores', '100', desc="AC core parking min cores for both classes (0-100).")
@@ -163,12 +164,15 @@ class FastApi(core.app_scenario.Scenario):
         self.python_dll_clang = Params.get(self.module, 'python_dll_clang')
         if self.python_dll_clang not in ('off', 'on'):
             raise ValueError(f"{self.module}:python_dll_clang must be 'off' or 'on'.")
+        self.exec_priority = Params.get(self.module, 'exec_priority')
+        if self.exec_priority not in ('off', 'high', 'foreground', 'foreground_high'):
+            raise ValueError(f"{self.module}:exec_priority must be 'off', 'high', 'foreground', or 'foreground_high'.")
         if self.python_dll_build != 'off' and self.python_dll_clang == 'on':
             raise ValueError(f"{self.module}:python_dll_build cannot be combined with python_dll_clang=on.")
         if self.python_jit == 'on' and (self.python_dll_clang == 'on' or self.python_dll_build != 'off'):
             raise ValueError(f"{self.module}:python_jit=on cannot be combined with python_dll_clang=on or python_dll_build.")
-        if self.wsl == 'on' and (self.python_jit == 'on' or self.python_dll_clang == 'on' or self.python_dll_build != 'off' or self.argon2_neon == 'on'):
-            raise ValueError(f"{self.module}:wsl=on requires python_jit=off, python_dll_clang=off, python_dll_build=off and argon2_neon=off.")
+        if self.wsl == 'on' and (self.python_jit == 'on' or self.python_dll_clang == 'on' or self.python_dll_build != 'off' or self.argon2_neon == 'on' or self.exec_priority != 'off'):
+            raise ValueError(f"{self.module}:wsl=on requires python_jit=off, python_dll_clang=off, python_dll_build=off, argon2_neon=off and exec_priority=off.")
         drive = Params.get(self.module, 'workload_drive').strip()
         if self.wsl == 'on':
             logging.info("FastAPI WSL2 uses native Linux ext4, ignoring workload_drive=%s; no Windows drive probe.", drive)
@@ -256,7 +260,7 @@ class FastApi(core.app_scenario.Scenario):
             for name in windows_only:
                 setattr(self, name, 'off')
         logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,
-                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'argon2_neon', 'python_dll_build', 'python_dll_clang', 'cpu_only', 'ppm_tune', 'python_jit', 'python_mimalloc', 'wsl', 'defender_exclude')))
+                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'argon2_neon', 'python_dll_build', 'python_dll_clang', 'exec_priority', 'cpu_only', 'ppm_tune', 'python_jit', 'python_mimalloc', 'wsl', 'defender_exclude')))
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -544,8 +548,10 @@ class FastApi(core.app_scenario.Scenario):
                             f' -Argon2Neon {self.argon2_neon}'
                             f' -PythonDllBuild {self.python_dll_build}'
                             f' -PythonDllClang {self.python_dll_clang}'
+                            f' -ExecPriority {self.exec_priority}'
                             f' -CpuOnly {self.cpu_only}'
-                            f'{self.drive_arg}{trace_arg}'], timeout=3600)
+                            f'{self.drive_arg}{trace_arg}'], timeout=3600,
+                            **({'priority': 'High'} if self.exec_priority in ('high', 'foreground_high') else {}))
             except Exception:
                 try:
                     self._cleanup_selected_trace()

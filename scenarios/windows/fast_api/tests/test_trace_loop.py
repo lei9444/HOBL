@@ -474,6 +474,7 @@ class TraceLoopTests(unittest.TestCase):
             {'wsl': 'on', 'python_dll_clang': 'on', 'workload_drive': 'devdrive'},
             {'wsl': 'on', 'python_dll_build': 'hybrid_pgo', 'workload_drive': 'devdrive'},
             {'wsl': 'on', 'argon2_neon': 'on'},
+            {'wsl': 'on', 'exec_priority': 'high'},
             {'wsl': 'on', 'python_jit': 'on', 'python_version': '3.15.2'},
         ]
         original = self.values.copy()
@@ -807,7 +808,7 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
                     self.assertEqual({name: getattr(self.scenario, name) for name in all_on}, expected)
                     profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
                     logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
-                    self.assertEqual(logged, {**expected, 'argon2_neon': 'off', 'python_dll_build': 'off', 'python_dll_clang': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'python_jit': 'off', 'python_mimalloc': 'off', 'wsl': 'off', 'defender_exclude': 'off'})
+                    self.assertEqual(logged, {**expected, 'argon2_neon': 'off', 'python_dll_build': 'off', 'python_dll_clang': 'off', 'exec_priority': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'python_jit': 'off', 'python_mimalloc': 'off', 'wsl': 'off', 'defender_exclude': 'off'})
                     self.assertEqual({name: self.values['fast_api', name] for name in all_on}, individual)
                     self.scenario.checkPrepStatus.assert_called_once_with(['fast_api13_py3_13_17'])
                     self.scenario.runTest()
@@ -892,6 +893,36 @@ measure() { printf '%s' "$PYTHONMALLOC" > allocator.txt; return 7; }
                     s.setUp()
                 s._call.assert_not_called()
                 s._upload.assert_not_called()
+
+    def test_exec_priority_validation_forwarding_and_rpc_priority(self):
+        s = self.scenario
+        self.assertEqual(self.values['fast_api', 'exec_priority'], 'off')
+        for selection, expected_priority in (
+            ('off', None),
+            ('high', 'High'),
+            ('foreground', None),
+            ('foreground_high', 'High'),
+        ):
+            with self.subTest(selection=selection):
+                self.values['fast_api', 'exec_priority'] = selection
+                s._call.reset_mock()
+                with self.assertLogs(level='INFO') as captured:
+                    s.setUp()
+                self.assertEqual(s.exec_priority, selection)
+                self.assertTrue(any(f'exec_priority={selection}' in row for row in captured.output))
+                s.runTest()
+                run_calls = [call for call in s._call.call_args_list
+                             if len(call.args[0]) > 1 and 'fast_api_run.ps1' in call.args[0][1]]
+                self.assertTrue(run_calls)
+                for call in run_calls:
+                    self.assertIn(f'-ExecPriority {selection}', call.args[0][1])
+                    self.assertEqual(call.kwargs.get('priority'), expected_priority)
+        for invalid in ('', 'HIGH', 'realtime', 'off -Other'):
+            self.values['fast_api', 'exec_priority'] = invalid
+            s._call.reset_mock()
+            with self.assertRaisesRegex(ValueError, 'exec_priority'):
+                s.setUp()
+            s._call.assert_not_called()
 
     def test_clang_dll_toggle_is_independent_of_every_profile(self):
         s = self.scenario
