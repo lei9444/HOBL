@@ -2,22 +2,32 @@
 # Licensed under the MIT license. See LICENSE file in the project root for full license information.
 
 """Prepare private coverage packages and attest the implementations loaded by pytest."""
-import argparse
-import compileall
-import csv
-from datetime import datetime, timezone
-import hashlib
 from importlib import import_module
-from importlib.metadata import distribution
 from importlib.util import module_from_spec, spec_from_file_location
 import json
-import math
 import os
 from pathlib import Path
-import shutil
-import subprocess
 import sys
 from time import perf_counter_ns
+
+_LAZY_STDLIB = frozenset({"argparse", "compileall", "csv", "hashlib", "math", "shutil", "subprocess"})
+
+
+def __getattr__(name):
+    if name in _LAZY_STDLIB:
+        mod = import_module(name)
+        globals()[name] = mod
+        return mod
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _hookimpl(**kwargs):
+    def decorate(func):
+        pytest_mod = sys.modules.get("pytest")
+        if pytest_mod is not None:
+            return pytest_mod.hookimpl(**kwargs)(func)
+        return func
+    return decorate
 
 
 ENGINE_SHA256 = {
@@ -257,6 +267,7 @@ def venv_symlink_identity(selection, probe=False):
             or executable.parent.parent != Path(sys.prefix) or not executable.with_name("python.exe.launcher.bak").is_file()):
         raise ValueError("The requested venv launcher symlink is not active or has no recovery backup")
     if probe:
+        import subprocess
         command = [sys.executable, "-I", "-B", "-c", "import json,os,sys; print(json.dumps([os.getpid(),sys.prefix]))"]
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
@@ -274,6 +285,7 @@ def venv_symlink_identity(selection, probe=False):
 
 
 def direct_git_identity(selection):
+    import shutil
     found = shutil.which("git")
     if not found:
         return dict(win_direct_git=selection, win_direct_git_path="", win_direct_git_direct=False,
@@ -287,6 +299,7 @@ def direct_git_identity(selection):
 
 
 def check_source(path, expected):
+    import hashlib
     data = path.read_bytes()
     # Windows wheels can ship CRLF. Attest normalized source and record the actual file digest.
     normalized = hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
@@ -296,6 +309,7 @@ def check_source(path, expected):
 
 
 def venv_package(project, module, version):
+    from importlib.metadata import distribution
     dist = distribution(project)
     package = Path(dist.locate_file(module)).resolve(strict=True)
     if dist.version != version or sys.prefix == sys.base_prefix or not package.is_relative_to(Path(sys.prefix).resolve()):
@@ -304,6 +318,7 @@ def venv_package(project, module, version):
 
 
 def apply_delta(git, overlay, target, patch_name, strip):
+    import subprocess
     target.write_bytes(target.read_bytes().replace(b"\r\n", b"\n"))
     delta = Path(__file__).with_name(patch_name).read_text(encoding="utf-8")
     subprocess.run([git, "-c", "core.autocrlf=false", "apply", "--no-index", f"-p{strip}", "-"],
@@ -321,6 +336,7 @@ def load_helper(name):
 def prepare_realpath(git, overlay, variant):
     import marshal
     import ntpath
+    import shutil
     from types import CodeType
     realpath = load_helper("hobl_realpath_lab")
 
@@ -361,6 +377,7 @@ def prepare_realpath(git, overlay, variant):
 
 
 def prepare_proactor(git, overlay):
+    import shutil
     import sysconfig
     helper = load_helper("hobl_proactor_lab")
     version = helper.check_runtime()
@@ -384,6 +401,8 @@ def prepare_proactor(git, overlay):
 
 
 def prepare_startup(overlay, proactor_wakeup, win_nt_finalpath, win_fast_platform="off", win_lazy_mimetypes="off"):
+    import compileall
+    import shutil
     modules = []
     if proactor_wakeup == "iocp":
         modules.append(("_hobl_proactor_lab", "IOCP"))
@@ -414,7 +433,7 @@ def prepare_startup(overlay, proactor_wakeup, win_nt_finalpath, win_fast_platfor
     (overlay / "sitecustomize.py").write_text(startup, encoding="utf-8")
 
 
-def check_finalpath_loaded(overlay):
+def check_finalpath_loaded(overlay, verify_source=True):
     import ntpath
     helper = sys.modules.get("_hobl_finalpath_lab")
     location = overlay / "_hobl_finalpath_lab.py"
@@ -422,7 +441,8 @@ def check_finalpath_loaded(overlay):
             or ntpath._getfinalpathname is not helper._nt_getfinalpathname
             or helper._nt_getfinalpathname.__code__.co_filename != str(location)):
         raise RuntimeError("The requested NT final-path overlay did not activate")
-    check_source(location, FINALPATH_SHA256)
+    if verify_source:
+        check_source(location, FINALPATH_SHA256)
 
 
 def xdist_manager_variant(parallel, early_exit, file_dispatch="off", parallel_parse="off"):
@@ -613,6 +633,8 @@ def expected_socketserver_bytes():
 
 
 def prepare_socketserver(overlay):
+    import compileall
+    import hashlib
     data = expected_socketserver_bytes()
     target = overlay / "socketserver.py"
     target.write_bytes(data)
@@ -622,11 +644,38 @@ def prepare_socketserver(overlay):
 
 
 def verify_socketserver_overlay(overlay):
+    import hashlib
     target = overlay / "socketserver.py"
     if not target.is_file():
         raise ValueError(f"Patched socketserver.py missing from overlay: {target}")
     expected_lf = hashlib.sha256(expected_socketserver_bytes()).hexdigest()
     return check_source(target, expected_lf)
+
+
+def _verify_native_overlays_once(overlay, protobuf_upb, argon2_neon):
+    checks = []
+    if protobuf_upb == "on":
+        checks.append(
+            f"spec = importlib.util.spec_from_file_location('hobl_protobuf_upb', {str(overlay / 'hobl_protobuf_upb.py')!r}); "
+            "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); "
+            f"mod.verify_loaded(pathlib.Path({str(overlay)!r}))"
+        )
+    if argon2_neon != "off":
+        checks.append(
+            f"spec = importlib.util.spec_from_file_location('hobl_argon2_neon', {str(overlay / 'hobl_argon2_neon.py')!r}); "
+            "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); "
+            f"mod.verify_loaded(pathlib.Path({str(overlay)!r}), expected_variant={argon2_neon!r})"
+        )
+    if not checks:
+        return
+    import subprocess
+    code = "import importlib.util, pathlib\n" + "\n".join(checks) + "\n"
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env["PYTHONPATH"] = str(overlay)
+    result = subprocess.run([sys.executable, "-B", "-c", code], env=env,
+                            capture_output=True, text=True, timeout=60)
+    if result.returncode != 0:
+        raise RuntimeError(f"Prepared native overlay verification failed ({result.returncode}):\n{result.stdout}\n{result.stderr}")
 
 
 def xdist_remote_variant(fast_exit, file_dispatch="off", parallel_parse="off", pcore_worker="off"):
@@ -651,6 +700,10 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
             inline_snapshot_lazy="off", logfire_lazy="off", anyio_lazy="off", cov_lazy_reporters="off"):
     if overlay.name not in VARIANTS:
         raise ValueError(f"Unknown coverage lab variant: {overlay.name}")
+    import compileall
+    from importlib.metadata import distribution
+    import shutil
+    import subprocess
     if (cov_winabs not in ("off", "on") or realpath_variant not in ("off", "stock", "exact")
             or proactor_wakeup not in ("off", "iocp") or cov_numbits not in ("off", "on")
             or cov_sqlite_keepopen not in ("off", "on") or xdist_parallel_start not in ("off", "on")
@@ -962,6 +1015,25 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
     if (overlay / "_hobl_win_stdlib_lab.py").exists():
         if not compileall.compile_file(overlay / "_hobl_win_stdlib_lab.py", quiet=1, force=True):
             raise RuntimeError("Cannot precompile Windows stdlib helper")
+    _verify_native_overlays_once(overlay, protobuf_upb, argon2_neon)
+    prepared = identity(
+        overlay, cov_winabs, realpath_variant, proactor_wakeup, cov_numbits,
+        cov_sqlite_keepopen, xdist_parallel_start, xdist_early_exit, cov_buffered_lines,
+        xdist_no_dup_cov, win_nt_finalpath, protobuf_upb,
+        cov_sysmon, xdist_fast_worker_exit,
+        cov_bulk_combine, pytest_no_double_gc, pytest_fast_ctrl_exit, pytest_parallel_rmrf,
+        win_fast_platform, win_lazy_mimetypes,
+        win_timeout_watchdog=win_timeout_watchdog, win_venv_symlink=win_venv_symlink,
+        anyio_thread_cache=anyio_thread_cache, collect_stat_cache=collect_stat_cache,
+        xdist_fast_loadgroup=xdist_fast_loadgroup, win_direct_git=win_direct_git,
+        xdist_file_dispatch=xdist_file_dispatch, argon2_neon=argon2_neon,
+        socketserver_wakeup=socketserver_wakeup, xdist_fast_discover=xdist_fast_discover,
+        cov_fast_parser=cov_fast_parser, cov_parallel_parse=cov_parallel_parse,
+        win_pcore_serial=win_pcore_serial, sentry_fast_git=sentry_fast_git,
+        inline_snapshot_lazy=inline_snapshot_lazy, logfire_lazy=logfire_lazy,
+        anyio_lazy=anyio_lazy, cov_lazy_reporters=cov_lazy_reporters,
+    )
+    (overlay / "prepared_identity.json").write_text(json.dumps(prepared), encoding="utf-8")
     print(f"Prepared {overlay.name} in {overlay} from {pytest_cov} and {coverage}")
 
 
@@ -1193,6 +1265,12 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
     return result
 
 
+def _write_loaded_receipt(path, receipt):
+    pending = path.with_suffix(".tmp")
+    pending.write_text(json.dumps(receipt), encoding="utf-8")
+    pending.replace(path)
+
+
 def timed_report(controller, data_class, receipt, path):
     summary = controller.summary
 
@@ -1218,14 +1296,12 @@ def timed_report(controller, data_class, receipt, path):
             report_ns = perf_counter_ns() - start
         finally:
             data_class.lines = lines
-        measured = dict(receipt, coverage_report_time_s=report_ns / 1e9,
-                        coverage_bitmap_read_time_s=bitmap_ns / 1e9)
+        receipt["coverage_report_time_s"] = report_ns / 1e9
+        receipt["coverage_bitmap_read_time_s"] = bitmap_ns / 1e9
         pp_stats = getattr(controller, "_hobl_parallel_parse_stats", None)
         if pp_stats is not None:
-            measured["cov_parallel_parse_stats"] = pp_stats
-        pending = path.with_suffix(".tmp")
-        pending.write_text(json.dumps(measured), encoding="utf-8")
-        pending.replace(path)
+            receipt["cov_parallel_parse_stats"] = pp_stats
+        _write_loaded_receipt(path, receipt)
         return total
 
     return measure
@@ -1403,9 +1479,107 @@ def _apply_win_pcore_controller():
         pass
 
 
+def _staged_package_prefixes(overlay, settings):
+    prefixes = {
+        "coverage": overlay / "coverage",
+        "pytest_cov": overlay / "pytest_cov",
+    }
+    if "on" in (settings["xdist_parallel_start"], settings["xdist_early_exit"], settings["xdist_no_dup_cov"],
+                settings["xdist_fast_worker_exit"], settings["xdist_fast_loadgroup"], settings["xdist_file_dispatch"],
+                settings["cov_parallel_parse"], settings["win_pcore_serial"]):
+        prefixes["xdist"] = overlay / "xdist"
+    if "on" in (settings["pytest_no_double_gc"], settings["pytest_parallel_rmrf"],
+                settings["collect_stat_cache"], settings["xdist_file_dispatch"]):
+        prefixes["_pytest"] = overlay / "_pytest"
+    if settings["pytest_fast_ctrl_exit"] == "on":
+        prefixes["pytest"] = overlay / "pytest"
+    if settings["anyio_thread_cache"] == "on" or settings["anyio_lazy"] == "on":
+        prefixes["anyio"] = overlay / "anyio"
+    if settings["sentry_fast_git"] == "on":
+        prefixes["sentry_sdk"] = overlay / "sentry_sdk"
+    if settings["inline_snapshot_lazy"] == "on":
+        prefixes["inline_snapshot"] = overlay / "inline_snapshot"
+    if settings["logfire_lazy"] == "on":
+        prefixes["logfire"] = overlay / "logfire"
+    if settings["argon2_neon"] != "off":
+        prefixes["_argon2_cffi_bindings"] = overlay / "_argon2_cffi_bindings"
+    return prefixes
+
+
+def _check_disabled_overlay_entries(overlay, settings):
+    entries = set(os.listdir(overlay))
+    for key, entry, message in (
+        ("protobuf_upb", "google", "Disabled protobuf overlay must not contain a google namespace"),
+        ("argon2_neon", "_argon2_cffi_bindings", "Disabled Argon2 NEON overlay must not contain _argon2_cffi_bindings"),
+        ("socketserver_wakeup", "socketserver.py", "Disabled socketserver_wakeup overlay must not contain socketserver.py"),
+        ("sentry_fast_git", "sentry_sdk", "Disabled sentry_fast_git overlay must not contain sentry_sdk"),
+        ("inline_snapshot_lazy", "inline_snapshot", "Disabled inline_snapshot_lazy overlay must not contain inline_snapshot"),
+        ("logfire_lazy", "logfire", "Disabled logfire_lazy overlay must not contain logfire"),
+    ):
+        if settings[key] == "off" and entry in entries:
+            raise RuntimeError(message)
+
+
+def _verify_loaded_overlay_modules(overlay, settings, is_worker):
+    """Verify every overlay-managed module present in sys.modules came from overlay (zero forced imports, zero hashing)."""
+    prefixes = _staged_package_prefixes(overlay, settings)
+    single_files = {}
+    if settings["win_timeout_watchdog"] == "on":
+        single_files["pytest_timeout"] = overlay / "pytest_timeout.py"
+    if settings["socketserver_wakeup"] == "on":
+        single_files["socketserver"] = overlay / "socketserver.py"
+    if settings["protobuf_upb"] == "on":
+        single_files["google._upb._message"] = overlay / "google" / "_upb" / "_message.pyd"
+    if settings["cov_parallel_parse"] == "on":
+        single_files["_hobl_cov_parallel_parse"] = overlay / "_hobl_cov_parallel_parse.py"
+
+    for name, module in list(sys.modules.items()):
+        if module is None:
+            continue
+        mod_file = getattr(module, "__file__", None)
+        if not mod_file:
+            continue
+        expected_file = single_files.get(name)
+        if expected_file is not None:
+            loaded = Path(mod_file).resolve(strict=True)
+            if loaded != expected_file:
+                raise RuntimeError(f"pytest loaded {loaded}, not the requested overlay {expected_file}")
+            continue
+        top = name.split(".", 1)[0]
+        expected_dir = prefixes.get(top)
+        if expected_dir is not None:
+            loaded = Path(mod_file).resolve(strict=True)
+            if not loaded.is_relative_to(expected_dir):
+                raise RuntimeError(f"pytest loaded {name} from {loaded}, outside requested overlay {expected_dir}")
+
+    if settings["protobuf_upb"] == "on":
+        api = sys.modules.get("google.protobuf.internal.api_implementation")
+        if api is not None and api.Type() != "upb":
+            raise RuntimeError("The requested native protobuf upb overlay did not activate")
+    if settings["pytest_fast_ctrl_exit"] == "on" and not is_worker:
+        main = sys.modules.get("__main__")
+        expected_main = overlay / "pytest" / "__main__.py"
+        if Path(getattr(main, "__file__", "")).resolve() != expected_main:
+            raise RuntimeError("Fast controller exit requires the staged python -m pytest entry point")
+    if "on" in (settings["win_fast_platform"], settings["win_lazy_mimetypes"]):
+        helper = sys.modules.get("_hobl_win_stdlib_lab")
+        expected = overlay / "_hobl_win_stdlib_lab.py"
+        if helper is None or Path(helper.__file__).resolve(strict=True) != expected:
+            raise RuntimeError("Windows stdlib startup hook did not activate")
+        helper.verify(settings["win_fast_platform"] == "on", settings["win_lazy_mimetypes"] == "on")
+    if settings["win_nt_finalpath"] == "on":
+        check_finalpath_loaded(overlay, verify_source=False)
+
+
 def pytest_configure(config):
-    """Apply controller priority/foreground console, P-core sets, and env switches before xdist starts workers."""
-    if os.environ.get("PYTEST_CURRENT_TEST") or hasattr(config, "workerinput"):
+    """Apply controller/worker priority, P-core sets, and env switches before xdist starts workers."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    is_worker = hasattr(config, "workerinput")
+    mode = (os.environ.get("HOBL_EXEC_PRIORITY") or "off").strip().lower()
+    if is_worker:
+        if mode in ("high", "foreground_high"):
+            _apply_and_probe_exec_priority(ensure_foreground=False)
         return
     overlay = Path(__file__).resolve().parent
     settings_path = overlay / "settings.json"
@@ -1421,241 +1595,132 @@ def pytest_configure(config):
             pass
     if (os.environ.get("HOBL_WIN_PCORE_SERIAL") or "off").strip().lower() == "on":
         _apply_win_pcore_controller()
-    mode = (os.environ.get("HOBL_EXEC_PRIORITY") or "off").strip().lower()
     if mode in ("high", "foreground", "foreground_high"):
         _apply_and_probe_exec_priority(ensure_foreground=True)
 
 
+@_hookimpl(trylast=True)
 def pytest_sessionstart(session):
-    """Receipt from the actual controller, not an independent preflight import."""
+    """Lightweight startup guard (after xdist spawns workers): zero SHA-256 disk reads, zero forced imports."""
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return
     overlay = Path(__file__).resolve().parent
     if session.config.rootpath.resolve() != Path((overlay / "source.txt").read_text(encoding="utf-8")):
         return
-    exec_info = _apply_and_probe_exec_priority()
-    try:
-        worker_input = getattr(session.config, "workerinput", None)
-        exec_role = worker_input["workerid"] if worker_input else "controller"
-        exec_dir = overlay / "exec_priority_receipts"
-        exec_dir.mkdir(exist_ok=True)
-        (exec_dir / f"{exec_role}.json").write_text(json.dumps(exec_info), encoding="utf-8")
-    except Exception:
-        pass
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
-    symlink_active = venv_symlink_identity(settings["win_venv_symlink"])
-    for relative, digest in thread_sources(settings).items():
-        module_name = relative.removesuffix(".py").replace("/", ".").removesuffix(".__init__")
-        loaded = Path(import_module(module_name).__file__).resolve(strict=True)
-        if loaded != overlay / relative:
-            raise RuntimeError(f"Thread/collection optimization loaded outside the overlay: {loaded}")
-        check_source(loaded, digest)
+    is_worker = hasattr(session.config, "workerinput")
+    _check_disabled_overlay_entries(overlay, settings)
     if "on" in (settings["win_fast_platform"], settings["win_lazy_mimetypes"]):
         helper = sys.modules.get("_hobl_win_stdlib_lab")
         expected = overlay / "_hobl_win_stdlib_lab.py"
-        if helper is None or Path(helper.__file__).resolve() != expected:
+        if helper is None or Path(helper.__file__).resolve(strict=True) != expected:
             raise RuntimeError("Windows stdlib startup hook did not activate")
-        check_source(expected, WIN_STDLIB_SHA256)
         helper.verify(settings["win_fast_platform"] == "on", settings["win_lazy_mimetypes"] == "on")
-    if (overlay / "runtime_receipts").exists():
-        worker = getattr(session.config, "workerinput", None)
-        role = worker["workerid"] if worker else "controller"
-        if role != "controller" and (not role.startswith("gw") or not role[2:].isdigit()):
-            raise RuntimeError("Unexpected pytest worker identity")
-        git_info = direct_git_identity(settings["win_direct_git"])
-        receipt = dict(win_fast_platform=settings["win_fast_platform"], win_lazy_mimetypes=settings["win_lazy_mimetypes"],
-                       win_venv_symlink=settings["win_venv_symlink"], venv_symlink_active=symlink_active,
-                       win_timeout_watchdog=settings["win_timeout_watchdog"], anyio_thread_cache=settings["anyio_thread_cache"],
-                       collect_stat_cache=settings["collect_stat_cache"],
-                       xdist_fast_loadgroup=settings["xdist_fast_loadgroup"],
-                       xdist_file_dispatch=settings["xdist_file_dispatch"], **git_info,
-                       workers=worker.get("workercount", 0) if worker else (getattr(session.config.option, "numprocesses", 0) or 0))
-        (overlay / "runtime_receipts" / f"{role}.json").write_text(json.dumps(receipt), encoding="utf-8")
-    if settings["protobuf_upb"] == "on":
-        load_helper("hobl_protobuf_upb").verify_loaded(overlay)
-    elif (overlay / "google").exists():
-        raise RuntimeError("Disabled protobuf overlay must not contain a google namespace")
-    if settings["argon2_neon"] != "off":
-        load_helper("hobl_argon2_neon").verify_loaded(overlay, expected_variant=settings["argon2_neon"])
-    elif (overlay / "_argon2_cffi_bindings").exists():
-        raise RuntimeError("Disabled Argon2 NEON overlay must not contain _argon2_cffi_bindings")
-    if settings["socketserver_wakeup"] == "on":
-        verify_socketserver_overlay(overlay)
-        loaded_ss = sys.modules.get("socketserver")
-        if loaded_ss is not None and Path(loaded_ss.__file__).resolve(strict=True) != overlay / "socketserver.py":
-            raise RuntimeError(f"pytest loaded {loaded_ss.__file__}, not the patched socketserver overlay")
-    elif (overlay / "socketserver.py").exists():
-        raise RuntimeError("Disabled socketserver_wakeup overlay must not contain socketserver.py")
-    if settings["sentry_fast_git"] == "on":
-        sentry_utils = overlay / "sentry_sdk" / "utils.py"
-        check_source(sentry_utils, SENTRY_UTILS_SHA256["fast_git"])
-        loaded_sentry = sys.modules.get("sentry_sdk.utils")
-        if loaded_sentry is not None and Path(loaded_sentry.__file__).resolve(strict=True) != sentry_utils:
-            raise RuntimeError(f"pytest loaded {loaded_sentry.__file__}, not the patched sentry_sdk.utils overlay")
-    elif (overlay / "sentry_sdk").exists():
-        raise RuntimeError("Disabled sentry_fast_git overlay must not contain sentry_sdk")
-    if settings["inline_snapshot_lazy"] == "on":
-        for rel, (_, patched_hash) in INLINE_SNAPSHOT_FILES.items():
-            check_source(overlay / rel, patched_hash)
-        loaded_isnap = sys.modules.get("inline_snapshot.pytest_plugin")
-        if loaded_isnap is not None and Path(loaded_isnap.__file__).resolve(strict=True) != overlay / "inline_snapshot" / "pytest_plugin.py":
-            raise RuntimeError(f"pytest loaded {loaded_isnap.__file__}, not the patched inline_snapshot overlay")
-    elif (overlay / "inline_snapshot").exists():
-        raise RuntimeError("Disabled inline_snapshot_lazy overlay must not contain inline_snapshot")
-    if settings["logfire_lazy"] == "on":
-        for rel, (_, patched_hash) in LOGFIRE_LAZY_FILES.items():
-            check_source(overlay / rel, patched_hash)
-        for mod_name, rel in (("logfire.testing", "logfire/testing.py"),
-                              ("logfire._internal.integrations.pytest", "logfire/_internal/integrations/pytest.py")):
-            loaded_lf = sys.modules.get(mod_name)
-            if loaded_lf is not None and Path(loaded_lf.__file__).resolve(strict=True) != overlay / rel:
-                raise RuntimeError(f"pytest loaded {loaded_lf.__file__}, not the patched {mod_name} overlay")
-    elif (overlay / "logfire").exists():
-        raise RuntimeError("Disabled logfire_lazy overlay must not contain logfire")
-    if settings["anyio_lazy"] == "on":
-        for rel, (_, patched_hash) in ANYIO_LAZY_FILES.items():
-            check_source(overlay / rel, patched_hash)
-        for mod_name, rel in (("anyio", "anyio/__init__.py"), ("anyio.pytest_plugin", "anyio/pytest_plugin.py")):
-            loaded_anyio = sys.modules.get(mod_name)
-            if loaded_anyio is not None and Path(loaded_anyio.__file__).resolve(strict=True) != overlay / rel:
-                raise RuntimeError(f"pytest loaded {loaded_anyio.__file__}, not the patched {mod_name} overlay")
-    elif (overlay / "anyio").exists():
-        for rel, (stock_hash, _) in ANYIO_LAZY_FILES.items():
-            check_source(overlay / rel, stock_hash)
-    cov_control_path = Path(import_module("coverage.control").__file__).resolve(strict=True)
-    if cov_control_path != overlay / "coverage" / "control.py":
-        raise RuntimeError(f"pytest loaded {cov_control_path}, not the requested coverage.control overlay")
-    check_source(cov_control_path, COV_CONTROL_SHA256["lazy_reporters" if settings["cov_lazy_reporters"] == "on" else "stock"])
-    for name, (relative, _, hashes) in PYTEST_PATCHES.items():
-        expected = overlay / relative
-        if expected.exists():
-            if relative == "pytest/__main__.py":
-                module = import_module("pytest")
-                loaded = Path(module.__file__).resolve(strict=True).with_name("__main__.py")
-                if not hasattr(session.config, "workerinput"):
-                    main = sys.modules.get("__main__")
-                    if Path(getattr(main, "__file__", "")).resolve() != expected:
-                        raise RuntimeError("Fast controller exit requires the staged python -m pytest entry point")
-            else:
-                loaded = Path(import_module(relative[:-3].replace("/", ".")).__file__).resolve(strict=True)
-            if loaded != expected:
-                raise RuntimeError(f"pytest loaded {loaded}, not the requested overlay {expected}")
-            check_source(loaded, selected_pytest_hash(name, hashes, settings))
-    data_path = Path(import_module("coverage.data").__file__).resolve(strict=True)
-    if data_path != overlay / "coverage" / "data.py":
-        raise RuntimeError("Coverage combiner did not load from the requested overlay")
-    check_source(data_path, DATA_SHA256[settings["cov_bulk_combine"]])
     if settings["win_nt_finalpath"] == "on":
-        check_finalpath_loaded(overlay)
-    for module_name, location, hashes, variant in (
-        ("coverage.core", overlay / "coverage" / "core.py", CORE_SHA256, "sysmon" if settings["cov_sysmon"] == "on" else "stock"),
-        ("coverage.sysmon", overlay / "coverage" / "sysmon.py", SYSMON_SHA256, "sysmon" if settings["cov_sysmon"] == "on" else "stock"),
-        ("pytest_cov.plugin", overlay / "pytest_cov" / "plugin.py", PLUGIN_SHA256,
-         cov_plugin_variant(settings["xdist_early_exit"], settings["xdist_no_dup_cov"], settings["cov_parallel_parse"])),
-    ):
-        module_path = Path(import_module(module_name).__file__).resolve(strict=True)
-        if module_path != location:
-            raise RuntimeError(f"pytest loaded {module_path}, not requested overlay {location}")
-        check_source(location, hashes[variant])
+        check_finalpath_loaded(overlay, verify_source=False)
+    if settings["proactor_wakeup"] != "off" and sys.modules.get("_hobl_proactor_lab") is None:
+        raise RuntimeError("IOCP startup activation is missing; sitecustomize did not run")
+    if settings["realpath_variant"] != "off" and sys.modules.get("coverage._hobl_realpath_lab") is None:
+        raise RuntimeError("The requested realpath overlay did not activate")
+    _verify_loaded_overlay_modules(overlay, settings, is_worker)
     plugin = session.config.pluginmanager.getplugin("_cov")
     if plugin is None or plugin.cov_controller is None:
         raise RuntimeError("The coverage variant requires an active pytest-cov controller")
     collector = plugin.cov_controller.cov._collector
     expected_tracer = "SysMonitor" if settings["cov_sysmon"] == "on" else "CTracer"
-    tracer_type = getattr(import_module("coverage.sysmon" if settings["cov_sysmon"] == "on" else "coverage.tracer"), expected_tracer)
+    tracer_mod_name = "coverage.sysmon" if settings["cov_sysmon"] == "on" else "coverage.tracer"
+    tracer_mod = sys.modules.get(tracer_mod_name) or import_module(tracer_mod_name)
+    tracer_type = getattr(tracer_mod, expected_tracer)
     if (collector is None or collector.tracer_name() != expected_tracer
             or not collector.tracers or any(type(tracer) is not tracer_type for tracer in collector.tracers)
             or (settings["cov_sysmon"] == "on" and any(not tracer.sysmon_on for tracer in collector.tracers))):
         raise RuntimeError(f"Expected active {expected_tracer} in the pytest coverage collector")
-    numbits = Path(sys.modules["coverage.numbits"].__file__).resolve(strict=True)
-    if numbits != overlay / "coverage" / "numbits.py":
-        raise RuntimeError(f"pytest loaded {numbits}, not the requested overlay in {overlay}")
-    check_source(numbits, NUMBITS_SHA256["int_or" if settings["cov_numbits"] == "on" else "stock"])
-    data_variant = (VARIANTS[overlay.name][1] + ("+keepopen" if settings["cov_sqlite_keepopen"] == "on" else "")
-                    + ("+buffered" if settings["cov_buffered_lines"] == "on" else ""))
-    for module_name, hashes, variant in (
-        ("sqlitedb", SQLITEDB_SHA256, "keepopen" if settings["cov_sqlite_keepopen"] == "on" else "stock"),
-        ("sqldata", SQLDATA_SHA256, data_variant),
-        ("collector", COLLECTOR_SHA256, "buffered" if settings["cov_buffered_lines"] == "on" else "stock"),
-    ):
-        module_path = Path(sys.modules["coverage." + module_name].__file__).resolve(strict=True)
-        if module_path != overlay / "coverage" / (module_name + ".py"):
-            raise RuntimeError(f"pytest loaded {module_path}, not the requested overlay in {overlay}")
-        check_source(module_path, hashes[variant])
+    session.config._hobl_settings = settings
+    if is_worker:
+        return
+    data_module = sys.modules["coverage.sqldata"]
+    prepared_path = overlay / "prepared_identity.json"
+    if prepared_path.is_file():
+        receipt = json.loads(prepared_path.read_text(encoding="utf-8"))
+    else:
+        receipt = identity(overlay, **settings)
+    session.config._hobl_receipt = receipt
+    controller = plugin.cov_controller
+    controller.summary = timed_report(controller, data_module.CoverageData, receipt, overlay / "loaded.json")
+
+
+@_hookimpl(trylast=True)
+def pytest_sessionfinish(session, exitstatus):
+    """Post-run overlay attestation and receipt recording on Controller and Workers."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    overlay = Path(__file__).resolve().parent
+    source_path = overlay / "source.txt"
+    if not source_path.is_file():
+        return
+    if session.config.rootpath.resolve() != Path(source_path.read_text(encoding="utf-8")):
+        return
+    settings = getattr(session.config, "_hobl_settings", None)
+    if settings is None:
+        settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
+    worker = getattr(session.config, "workerinput", None)
+    is_worker = worker is not None
+    role = worker["workerid"] if is_worker else "controller"
+    _check_disabled_overlay_entries(overlay, settings)
+    _verify_loaded_overlay_modules(overlay, settings, is_worker)
+    exec_info = _apply_and_probe_exec_priority()
+    try:
+        exec_dir = overlay / "exec_priority_receipts"
+        exec_dir.mkdir(exist_ok=True)
+        (exec_dir / f"{role}.json").write_text(json.dumps(exec_info), encoding="utf-8")
+    except Exception:
+        pass
+    if (overlay / "runtime_receipts").exists():
+        if role != "controller" and (not role.startswith("gw") or not role[2:].isdigit()):
+            raise RuntimeError("Unexpected pytest worker identity")
+        symlink_active = venv_symlink_identity(settings["win_venv_symlink"])
+        git_info = direct_git_identity(settings["win_direct_git"])
+        runtime_receipt = dict(
+            win_fast_platform=settings["win_fast_platform"], win_lazy_mimetypes=settings["win_lazy_mimetypes"],
+            win_venv_symlink=settings["win_venv_symlink"], venv_symlink_active=symlink_active,
+            win_timeout_watchdog=settings["win_timeout_watchdog"], anyio_thread_cache=settings["anyio_thread_cache"],
+            collect_stat_cache=settings["collect_stat_cache"],
+            xdist_fast_loadgroup=settings["xdist_fast_loadgroup"],
+            xdist_file_dispatch=settings["xdist_file_dispatch"], **git_info,
+            workers=worker.get("workercount", 0) if is_worker else (getattr(session.config.option, "numprocesses", 0) or 0),
+        )
+        (overlay / "runtime_receipts" / f"{role}.json").write_text(json.dumps(runtime_receipt), encoding="utf-8")
     if settings["proactor_wakeup"] != "off":
         proactor = sys.modules.get("_hobl_proactor_lab")
         if proactor is None:
             raise RuntimeError("IOCP startup activation is missing; sitecustomize did not run")
         proactor.record_pytest(session.config)
-    files = Path(sys.modules["coverage.files"].__file__).resolve(strict=True)
-    if files != overlay / "coverage" / "files.py":
-        raise RuntimeError(f"pytest loaded {files}, not the requested overlay in {overlay}")
     if settings["realpath_variant"] != "off":
         experiment = sys.modules.get("coverage._hobl_realpath_lab")
         if experiment is None:
             raise RuntimeError("The requested realpath overlay did not activate")
         experiment.record_pytest(session.config)
-    if "on" in (settings["xdist_fast_worker_exit"], settings["xdist_file_dispatch"], settings["cov_parallel_parse"], settings["win_pcore_serial"]):
-        remote = Path(import_module("xdist.remote").__file__).resolve(strict=True)
-        if remote != overlay / "xdist" / "remote.py":
-            raise RuntimeError(f"pytest loaded {remote}, not the requested xdist remote overlay")
-        check_source(remote, REMOTE_SHA256[xdist_remote_variant(
-            settings["xdist_fast_worker_exit"], settings["xdist_file_dispatch"],
-            settings["cov_parallel_parse"], settings["win_pcore_serial"],
-        )])
-    if hasattr(session.config, "workerinput"):
-        check_source(files, FILES_SHA256["winabs" if settings["cov_winabs"] == "on" else "stock"])
+    if is_worker:
         return
-    if "on" in (settings["xdist_parallel_start"], settings["xdist_early_exit"], settings["xdist_no_dup_cov"],
-                settings["xdist_fast_worker_exit"], settings["xdist_fast_loadgroup"], settings["xdist_file_dispatch"],
-                settings["cov_parallel_parse"], settings["win_pcore_serial"]):
-        for module_name, hashes, kind in (
-            ("workermanage", WORKERMANAGE_SHA256, xdist_manager_variant(settings["xdist_parallel_start"], settings["xdist_early_exit"], settings["xdist_file_dispatch"], settings["cov_parallel_parse"])),
-            ("dsession", DSESSION_SHA256, xdist_session_variant(settings["xdist_early_exit"], settings["xdist_no_dup_cov"], settings["xdist_file_dispatch"], settings["cov_parallel_parse"])),
-            ("remote", REMOTE_SHA256, xdist_remote_variant(settings["xdist_fast_worker_exit"], settings["xdist_file_dispatch"], settings["cov_parallel_parse"], settings["win_pcore_serial"])),
-            ("scheduler.loadscope", LOADSCOPE_SHA256, "fast_loadgroup" if settings["xdist_fast_loadgroup"] == "on" else "stock"),
-        ):
-            module_path = Path(import_module("xdist." + module_name).__file__).resolve(strict=True)
-            expected_path = overlay.joinpath("xdist", *module_name.split(".")).with_suffix(".py")
-            if module_path != expected_path:
-                raise RuntimeError(f"pytest loaded {module_path}, not the requested xdist overlay")
-            check_source(module_path, hashes[kind])
-        if settings["xdist_file_dispatch"] == "on":
-            helper_path = Path(import_module("xdist._hobl_file_dispatch").__file__).resolve(strict=True)
-            if helper_path != overlay / "xdist" / "_hobl_file_dispatch.py":
-                raise RuntimeError(f"pytest loaded {helper_path}, not the requested file-dispatch overlay")
-            check_source(helper_path, FILE_DISPATCH_HELPER_SHA256)
-    module = sys.modules[plugin.cov_controller.summary.__module__]
-    engine = Path(module.__file__).resolve(strict=True)
-    if engine != overlay / "pytest_cov" / "engine.py":
-        raise RuntimeError(f"pytest loaded {engine}, not the requested overlay in {overlay}")
-    data_module = sys.modules["coverage.sqldata"]
-    sqldata = Path(data_module.__file__).resolve(strict=True)
-    if sqldata != overlay / "coverage" / "sqldata.py":
-        raise RuntimeError(f"pytest loaded {sqldata}, not the requested overlay in {overlay}")
-    parser_path = Path(import_module("coverage.parser").__file__).resolve(strict=True)
-    if parser_path != overlay / "coverage" / "parser.py":
-        raise RuntimeError(f"pytest loaded {parser_path}, not the requested parser overlay in {overlay}")
-    check_source(parser_path, PARSER_SHA256["fast_parser" if settings["cov_fast_parser"] == "on" else "stock"])
-    cov_python_path = Path(import_module("coverage.python").__file__).resolve(strict=True)
-    if cov_python_path != overlay / "coverage" / "python.py":
-        raise RuntimeError(f"pytest loaded {cov_python_path}, not the requested coverage.python overlay in {overlay}")
-    check_source(cov_python_path, COV_PYTHON_SHA256["parallel_parse" if settings["cov_parallel_parse"] == "on" else "stock"])
-    receipt = identity(overlay, **settings)
+    receipt = getattr(session.config, "_hobl_receipt", None)
+    if receipt is None:
+        prepared_path = overlay / "prepared_identity.json"
+        if prepared_path.is_file():
+            receipt = json.loads(prepared_path.read_text(encoding="utf-8"))
+        else:
+            receipt = identity(overlay, **settings)
+        session.config._hobl_receipt = receipt
     receipt["exec_priority"] = exec_info["exec_priority"]
     receipt["priority_class"] = exec_info["priority_class"]
     receipt["is_foreground_console"] = exec_info["is_foreground_console"]
     receipt["controller_default_cpu_set_count"] = exec_info.get("default_cpu_set_count")
     receipt["exec_priority_controller"] = exec_info
     if settings["realpath_variant"] != "off":
+        import hashlib
         import marshal
         import ntpath
         receipt["realpath_code_sha256"] = hashlib.sha256(marshal.dumps(ntpath.realpath.__code__, 2)).hexdigest()
-    path = overlay / "loaded.json"
-    with path.open("x", encoding="utf-8") as stream:
-        json.dump(receipt, stream)
-    controller = plugin.cov_controller
-    controller.summary = timed_report(controller, data_module.CoverageData, receipt, path)
+    _write_loaded_receipt(overlay / "loaded.json", receipt)
 
 
 def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, cov_winabs="off", realpath_variant="off",
@@ -1762,6 +1827,9 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
             if exit_code == 0:
                 raise
             receipt["proactor_verify_error"] = str(error)
+    import csv
+    from datetime import datetime, timezone
+    import math
     report, bitmap = (receipt.get(key) for key in TIMINGS)
     valid = (all(isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
                  for value in (report, bitmap)) and 0 < bitmap <= report)
@@ -1793,6 +1861,8 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
 
 
 if __name__ == "__main__":
+    import argparse
+    import subprocess
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     prep = commands.add_parser("prepare")

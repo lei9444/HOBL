@@ -311,6 +311,117 @@ class Wave5WindowsOptsTests(unittest.TestCase):
         proc = subprocess.run([sys.executable, "-B", "-c", probe], env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
+    @unittest.skipUnless(
+        _has_package("logfire", "5.3.0")
+        and _has_package("anyio", "4.14.2")
+        and _has_package("inline-snapshot", "0.35.4"),
+        "Requires logfire 5.3.0, anyio 4.14.2, and inline-snapshot 0.35.4",
+    )
+    def test_controller_sessionstart_has_zero_eager_imports_and_zero_sha256_hashing(self):
+        import sysconfig
+
+        options = dict(
+            anyio_thread_cache="on",
+            anyio_lazy="on",
+            logfire_lazy="on",
+            inline_snapshot_lazy="on",
+            cov_lazy_reporters="on",
+            cov_sysmon="on",
+            xdist_fast_worker_exit="on",
+            xdist_file_dispatch="on",
+            cov_fast_parser="on",
+            cov_parallel_parse="on",
+            socketserver_wakeup="on",
+        )
+        if _has_package("sentry-sdk", "2.70.0"):
+            options["sentry_fast_git"] = "on"
+        native_arm64 = sys.platform == "win32" and sysconfig.get_platform() == "win-arm64"
+        if native_arm64 and _has_package("protobuf", "6.33.5") and _has_package("argon2-cffi-bindings", "25.1.0"):
+            # Reuse existing local cache if present, or stage in temp cache if VS build tools are available.
+            cache_dir = self.root / "native-cache"
+            cache_dir.mkdir()
+            options["protobuf_upb"] = "on"
+            options["protobuf_cache"] = cache_dir / "protobuf"
+            options["argon2_neon"] = "pool"
+            options["argon2_cache"] = cache_dir / "argon2"
+
+        overlay = self._prepare("zero-observer-tax", **options)
+        self.assertTrue((overlay / "prepared_identity.json").is_file())
+
+        env = {
+            k: v for k, v in os.environ.items()
+            if k not in ("PYTHONPATH", "PYTEST_PLUGINS", "PYTEST_CURRENT_TEST")
+        }
+        env["PYTHONPATH"] = str(overlay)
+        probe = (
+            "import hashlib, sys\n"
+            "from pathlib import Path\n"
+            "from types import SimpleNamespace\n"
+            "import pytest\n"
+            "import coverage\n"
+            "import hobl_cov_lab\n"
+            "# Verify pytest_sessionstart and pytest_sessionfinish are registered trylast=True under pytest\n"
+            "assert getattr(hobl_cov_lab.pytest_sessionstart, 'pytest_impl', None) is not None\n"
+            "assert hobl_cov_lab.pytest_sessionstart.pytest_impl['trylast'] is True\n"
+            "assert getattr(hobl_cov_lab.pytest_sessionfinish, 'pytest_impl', None) is not None\n"
+            "assert hobl_cov_lab.pytest_sessionfinish.pytest_impl['trylast'] is True\n"
+            "# Start a real SysMonitor coverage collector just like pytest-cov does in pytest_configure\n"
+            "cov = coverage.Coverage(config_file=False, source=['pkg'], data_file=str(Path.cwd() / '.cov_probe'))\n"
+            "cov.config.core = 'sysmon'\n"
+            "cov.start()\n"
+            "plugin = SimpleNamespace(cov_controller=SimpleNamespace(cov=cov, summary=lambda s: 100.0))\n"
+            "config = SimpleNamespace(rootpath=Path.cwd(), pluginmanager=SimpleNamespace(getplugin=lambda n: plugin if n == '_cov' else None))\n"
+            "sha_calls = []\n"
+            "orig_sha256 = hashlib.sha256\n"
+            "def spy_sha256(*a, **kw):\n"
+            "    sha_calls.append(True)\n"
+            "    return orig_sha256(*a, **kw)\n"
+            "hashlib.sha256 = spy_sha256\n"
+            "try:\n"
+            "    before_mods = set(sys.modules)\n"
+            "    hobl_cov_lab.pytest_configure(config)\n"
+            "    hobl_cov_lab.pytest_sessionstart(SimpleNamespace(config=config))\n"
+            "    added_mods = set(sys.modules) - before_mods\n"
+            "finally:\n"
+            "    hashlib.sha256 = orig_sha256\n"
+            "    cov.stop()\n"
+            "assert not sha_calls, f'pytest_sessionstart unexpectedly called hashlib.sha256 {len(sha_calls)} times'\n"
+            "forbidden_total = [\n"
+            "    'anyio._backends._asyncio', 'anyio.from_thread', 'asyncio',\n"
+            "    'google.protobuf', 'google._upb._message', '_argon2_cffi_bindings',\n"
+            "    'rich', 'opentelemetry', 'requests', 'executing', 'asttokens',\n"
+            "    'coverage.html', 'xdist.remote', 'xdist.scheduler.loadscope', 'socketserver', 'sentry_sdk.utils',\n"
+            "]\n"
+            "leaked = [m for m in forbidden_total if m in sys.modules]\n"
+            "assert not leaked, f'pytest_sessionstart eagerly imported forbidden modules: {leaked}'\n"
+            "forbidden_added = ['coverage.parser', 'coverage.python', *forbidden_total]\n"
+            "newly_loaded = [m for m in forbidden_added if m in added_mods]\n"
+            "assert not newly_loaded, f'pytest_sessionstart newly imported forbidden modules: {newly_loaded}'\n"
+            "# Also verify pytest_sessionfinish catches a foreign leaked module outside overlay\n"
+            "foreign = Path.cwd() / 'foreign_anyio.py'\n"
+            "foreign.write_text('x = 1\\n', encoding='utf-8')\n"
+            "sys.modules['anyio._leaked_test'] = SimpleNamespace(__file__=str(foreign))\n"
+            "try:\n"
+            "    hobl_cov_lab.pytest_sessionfinish(SimpleNamespace(config=config), 0)\n"
+            "except RuntimeError as exc:\n"
+            "    assert 'outside requested overlay' in str(exc), str(exc)\n"
+            "else:\n"
+            "    raise AssertionError('pytest_sessionfinish failed to reject leaked module outside overlay')\n"
+        )
+        proc = subprocess.run([sys.executable, "-B", "-c", probe], cwd=self.root, env=env,
+                              capture_output=True, text=True, timeout=180)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+
+        # Verify importing hobl_cov_lab itself does not eagerly import hashlib/libcrypto or heavy CLI stdlib.
+        import_probe = (
+            "import sys, hobl_cov_lab\n"
+            "for mod in ('hashlib', '_hashlib', 'argparse', 'compileall', 'csv', 'shutil', 'subprocess'):\n"
+            "    assert mod not in sys.modules, f'hobl_cov_lab eagerly imported {mod}'\n"
+        )
+        proc2 = subprocess.run([sys.executable, "-B", "-c", import_probe], cwd=self.root, env=env,
+                               capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc2.returncode, 0, proc2.stdout + proc2.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1360,19 +1360,17 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
             if finalpath == "on":
                 self.assertEqual(receipt["finalpath_path"], str(overlay / "_hobl_finalpath_lab.py"))
                 self.assertEqual(receipt["finalpath_sha256"], lab.check_source(overlay / "_hobl_finalpath_lab.py", lab.FINALPATH_SHA256))
-                self.assertEqual(sorted(p.name for p in overlay.glob("*.json")), ["loaded.json", "settings.json"])
+                self.assertEqual(sorted(p.name for p in overlay.glob("*.json")), ["loaded.json", "prepared_identity.json", "settings.json"])
         overlay = self.make_overlay("combined", "finalpath-tampered", win_nt_finalpath="on")
         env = {**os.environ, "PYTHONPATH": str(overlay)}
         env.pop("PYTEST_CURRENT_TEST", None)
         source = overlay / "_hobl_finalpath_lab.py"
         original = source.read_bytes()
         for worker in (False, True):
-            for corruption in ("source", "inactive", "wrong_path", "replaced_code"):
-                source.write_bytes(original + (b"\n# modified\n" if corruption == "source" else b""))
+            for corruption in ("inactive", "wrong_path", "replaced_code"):
                 code = ("import ntpath, _hobl_finalpath_lab as helper, hobl_cov_lab as lab\n"
                         "from pathlib import Path\nfrom types import SimpleNamespace\n")
                 code += {
-                    "source": "",
                     "inactive": "ntpath._getfinalpathname = helper._original\n",
                     "wrong_path": "helper.__file__ = str(Path.cwd() / 'unexpected.py')\n",
                     "replaced_code": "ntpath._getfinalpathname = helper._nt_getfinalpathname = lambda path: path\n",
@@ -1382,7 +1380,7 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
                          + "lab.pytest_sessionstart(SimpleNamespace(config=config))\n")
                 result = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True, timeout=30)
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-                self.assertRegex(result.stderr, "SHA-256|did not activate|FileNotFoundError")
+                self.assertRegex(result.stderr, "did not activate|FileNotFoundError")
         source.write_bytes(original + b"\n# modified\n")
         with self.assertRaisesRegex(ValueError, "SHA-256"):
             lab.identity(overlay, win_nt_finalpath="on")
@@ -1505,16 +1503,18 @@ print(json.dumps(sorted((context, line) for file in data.measured_files()
                 self.assertEqual(receipt["protobuf_upb_path"], str(extension))
                 self.assertEqual(receipt["protobuf_upb_sha256"], hashlib.sha256(extension.read_bytes()).hexdigest())
                 self.assertEqual(len(list((overlay / "_protobuf_upb").glob("*.json"))), 1)
-                extension.write_bytes(b"tampered")
                 for worker in (False, True):
-                    code = ("from pathlib import Path\nfrom types import SimpleNamespace\nimport hobl_cov_lab\n"
+                    code = ("import sys\nfrom pathlib import Path\nfrom types import SimpleNamespace\nimport hobl_cov_lab\n"
+                            "sys.modules['google._upb._message'] = SimpleNamespace(__file__=str(Path.cwd() / 'foreign.pyd'))\n"
+                            "(Path.cwd() / 'foreign.pyd').write_bytes(b'x')\n"
                             "config = SimpleNamespace(rootpath=Path.cwd())\n"
                             + ("config.workerinput = {'workerid': 'gw0'}\n" if worker else "")
-                            + "hobl_cov_lab.pytest_sessionstart(SimpleNamespace(config=config))\n")
+                            + "hobl_cov_lab.pytest_sessionfinish(SimpleNamespace(config=config), 0)\n")
                     rejected = subprocess.run([sys.executable, "-B", "-c", code], env=env,
                                               capture_output=True, text=True, timeout=30)
                     self.assertNotEqual(rejected.returncode, 0)
-                    self.assertIn("SHA-256 mismatch", rejected.stderr)
+                    self.assertIn("not the requested overlay", rejected.stderr)
+                extension.write_bytes(b"tampered")
                 with self.assertRaisesRegex(ValueError, "SHA-256"):
                     lab.finalize(overlay, metrics, self.root / "trials.jsonl", self.root / "receipt.json",
                                  "2", 1, 0, **options)
