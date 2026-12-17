@@ -30,7 +30,7 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'python_version', '3.13.17', desc="Python runtime with an isolated per-version environment.", valOptions=['3.12.10', '3.13.17'])
     Params.setDefault(module, 'wsl', 'off', desc="Run inside a WSL2 distro's native Linux filesystem; independent of optimization presets.", valOptions=['off', 'on'])
     Params.setDefault(module, 'wsl_distro', '', desc="Optional installed WSL2 distro name; empty uses the DUT default.")
-    Params.setDefault(module, 'defender_exclude', 'on', desc="Temporarily exclude native FastAPI paths and exact Python/uv executable paths from Defender; restore helper-owned entries after the run. Disabled in WSL.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'defender_exclude', 'on', desc="Temporarily exclude only the .pyc file extension from Defender (ExclusionExtension = '.pyc'; no path or process exclusions); restore helper-owned entry after the run. Disabled in WSL.", valOptions=['off', 'on'])
     Params.setDefault(module, 'opt_profile', 'custom', desc="Optimization preset; custom preserves individual switches, other presets override them.", valOptions=['custom', 'all', 'windows_only', 'stock'])
     Params.setDefault(module, 'workload_drive', '', desc="Optional DUT drive letter (e.g. E:) or 'devdrive' to require the DUT's only fixed, lettered Windows Dev Drive.")
     Params.setDefault(module, 'trace_loop', '0', desc="Capture combined ETL profiles only during this 1-based loop's Build/Test; 0 keeps whole-scenario tracing.")
@@ -326,7 +326,6 @@ class FastApi(core.app_scenario.Scenario):
             volume_receipt = fr"{drive}\hobl_workloads\fast_api\{venv_name}\{receipt_name}"
             prep_arg = f" -PrepReceipt {receipt_name}"
 
-        self._defender_drive = drive
         logging.info("FastAPI prep marker: %s%s", self.module, prep_suffix)
         needs_prep = self.checkPrepStatus([self.module + prep_suffix])
         if volume_receipt and not needs_prep and self.prep_status_enable:
@@ -395,10 +394,8 @@ class FastApi(core.app_scenario.Scenario):
             self._upload_defender()
             # Journal creation or a partial Add can precede an RPC failure.
             self._defender_pending = True
-            output = self._call(['powershell.exe', self._defender_command('Apply') +
-                                 f' -PythonVersion {self.python_version}' +
-                                 (f' -WorkloadDrive {self._defender_drive}' if self._defender_drive else '')])
-            logging.info("fast_api: Defender path/process exclusions verified: %s", output.strip())
+            output = self._call(['powershell.exe', self._defender_command('Apply')])
+            logging.info("fast_api: Defender .pyc extension exclusion verified: %s", output.strip())
 
     def _defender_command(self, action):
         script = ntpath.join(self.dut_exec_path, 'fast_api_defender.ps1')
@@ -406,8 +403,6 @@ class FastApi(core.app_scenario.Scenario):
 
     def _upload_defender(self):
         if not self._defender_uploaded:
-            self._upload(os.path.join('scenarios', 'windows', self.module, self.resources, 'fast_api_venv_link.ps1'),
-                         self.dut_exec_path, check_modified=False)
             self._upload(os.path.join('scenarios', 'windows', self.module, self.resources, 'fast_api_defender.ps1'),
                          self.dut_exec_path, check_modified=False)
             self._defender_uploaded = True
@@ -422,7 +417,7 @@ class FastApi(core.app_scenario.Scenario):
         if result not in ('pending', 'absent'):
             raise RuntimeError(f"Unexpected FastAPI Defender recovery check response: {result!r}")
         if result == 'pending':
-            logging.info("fast_api: recovering interrupted Defender path/process exclusions before preparation")
+            logging.info("fast_api: recovering interrupted Defender exclusions before preparation")
             self._upload_defender()
             self._defender_pending = True
             self._restore_defender()

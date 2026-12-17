@@ -9,14 +9,25 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$scriptDrive = Split-Path -Qualifier $PSScriptRoot
 if (-not $StateDir) { $StateDir = Join-Path $PSScriptRoot 'defender_exclude_state' }
 $stateFile = Join-Path $StateDir 'saved_state.json'
-$venvLinkHelper = Join-Path $PSScriptRoot 'fast_api_venv_link.ps1'
-$kinds = @(
+$extensionKind = @{ Target = 'extensions'; Added = 'added_extensions'; Parameter = 'ExclusionExtension' }
+$legacyKinds = @(
     @{ Target = 'paths'; Added = 'added_paths'; Parameter = 'ExclusionPath' },
     @{ Target = 'processes'; Added = 'added_processes'; Parameter = 'ExclusionProcess' }
 )
+
+function ConvertTo-DefenderExtension([string]$Extension) {
+    return $Extension.Trim().TrimStart('.').ToLowerInvariant()
+}
+
+function Assert-DefenderExtension([string]$Extension) {
+    $normalized = ConvertTo-DefenderExtension $Extension
+    if ($normalized -ne 'pyc') {
+        throw " ERROR - Refusing non-.pyc Defender extension exclusion: $Extension"
+    }
+    return $normalized
+}
 
 function ConvertTo-DefenderPath([string]$Path) {
     $pathValue = [Environment]::ExpandEnvironmentVariables($Path).Replace('/', '\')
@@ -56,21 +67,24 @@ function Assert-DefenderNoReparse([string]$Path) {
     }
 }
 
-function Get-DefenderPreferences {
+function Get-DefenderPreferences([array]$SelectedKinds = @($extensionKind)) {
     $preference = Get-MpPreference -ErrorAction Stop
     $result = @{}
-    foreach ($kind in $kinds) {
+    foreach ($kind in $SelectedKinds) {
         if ($null -eq $preference -or $kind.Parameter -notin $preference.PSObject.Properties.Name) {
             throw " ERROR - Defender $($kind.Parameter) readback is unavailable."
         }
         $entries = @{}
-        foreach ($entry in $preference.($kind.Parameter)) {
-            if ($entry -isnot [string] -or -not $entry) { throw " ERROR - Invalid Defender $($kind.Parameter) readback." }
-            if ($entry -match '^\s*N/A(?:\s*:|\s*$)') {
-                throw " ERROR - Defender $($kind.Parameter) is hidden (N/A); run with administrator privileges and policy permission to read exclusions."
+        $rawValues = $preference.($kind.Parameter)
+        if ($null -ne $rawValues) {
+            foreach ($entry in @($rawValues)) {
+                if ($entry -isnot [string] -or -not $entry) { throw " ERROR - Invalid Defender $($kind.Parameter) readback." }
+                if ($entry -match '^\s*N/A(?:\s*:|\s*$)') {
+                    throw " ERROR - Defender $($kind.Parameter) is hidden (N/A); run with administrator privileges and policy permission to read exclusions."
+                }
+                $key = if ($kind.Target -eq 'extensions') { ConvertTo-DefenderExtension $entry } else { ConvertTo-DefenderPath $entry }
+                $entries[$key] = @($entries[$key]) + $entry | Where-Object { $null -ne $_ }
             }
-            $key = ConvertTo-DefenderPath $entry
-            $entries[$key] = @($entries[$key]) + $entry | Where-Object { $null -ne $_ }
         }
         $result[$kind.Target] = $entries
     }
@@ -112,68 +126,32 @@ function Assert-DefenderProcessTargets([string[]]$Paths, [string[]]$Processes, [
     }
 }
 
-function Get-DefenderGitProcesses {
-    $command = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $command) { return }
-    $git = Assert-DefenderProcess $command.Source
-    if ((Split-Path -Leaf $git) -ne 'git.exe') { throw " ERROR - Git discovery returned a non-git executable." }
-    $candidates = @($git)
-    $bin = Split-Path -Parent $git
-    if ((Split-Path -Leaf $bin) -eq 'cmd') {
-        $root = Split-Path -Parent $bin
-        foreach ($suffix in 'clangarm64\bin\git.exe', 'mingw64\bin\git.exe', 'usr\bin\git.exe') {
-            $candidates += Join-Path $root $suffix
-        }
-    }
-    foreach ($path in $candidates) {
-        if (Test-Path -LiteralPath $path -PathType Leaf) {
-            Assert-DefenderNoReparse $path
-            Assert-DefenderProcess $path
-        }
-    }
-}
-
-function Get-DefenderTargets {
-    $paths = if ($WorkloadDrive) { @("$WorkloadDrive\hobl_workloads\fast_api") }
-             else { @("$scriptDrive\fastapi", "$scriptDrive\hobl_bin\fast_api_resources") }
-    $paths = @($paths | ForEach-Object { Assert-DefenderTarget $_ })
-    foreach ($path in $paths) {
-        Assert-DefenderNoReparse $path
-        if (-not (Test-Path -LiteralPath $path -PathType Container)) {
-            throw " ERROR - FastAPI workload directory is missing: $path"
-        }
-    }
-    $venv = Get-DefenderVenv $paths $PythonVersion
-    $config = "$venv\pyvenv.cfg"
-    Assert-DefenderNoReparse $config
-    $homeLines = @(Get-Content -LiteralPath $config -ErrorAction Stop | Where-Object { $_ -match '^\s*home\s*=' })
-    if ($homeLines.Count -gt 1) { throw " ERROR - Ambiguous Python home in $config" }
-    $processes = @("$venv\scripts\python.exe", "$venv\scripts\uv.exe")
-    if ($homeLines.Count) {
-        $pythonHome = ($homeLines[0] -split '=', 2)[1].Trim()
-        if ($pythonHome -notmatch '\A[A-Za-z]:[\\/]') { throw " ERROR - Python home is not an absolute local path: $pythonHome" }
-        $processes += Assert-DefenderProcess "$pythonHome\python.exe"
-    }
-    Assert-DefenderProcessTargets $paths $processes $PythonVersion
-    foreach ($path in $processes) {
-        $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
-        if ($path -eq $processes[0] -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-            if ($processes.Count -ne 3) { throw " ERROR - Recoverable venv symlink requires its base Python." }
-            . $venvLinkHelper
-            Assert-HoblVenvRecoverableLink $path $processes[2]
-        } else { Assert-DefenderNoReparse $path }
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
-            throw " ERROR - FastAPI executable is missing: $path"
-        }
-    }
-    $processes += @(Get-DefenderGitProcesses)
-    Assert-DefenderProcessTargets $paths $processes $PythonVersion
-    return @{ paths = $paths; processes = $processes }
-}
-
 function Read-DefenderState {
     Assert-DefenderNoReparse $stateFile
     $state = Get-Content -LiteralPath $stateFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    if ($state.version -eq 2) {
+        if ($state.extensions -isnot [array] -or $state.added_extensions -isnot [array] -or $state.extensions.Count -ne 1) {
+            throw " ERROR - Invalid Defender recovery state; preserving $stateFile"
+        }
+        $targetKeys = @()
+        foreach ($ext in $state.extensions) {
+            if ($ext -isnot [string]) { throw " ERROR - Invalid saved Defender extension target." }
+            $targetKeys += Assert-DefenderExtension $ext
+        }
+        $added = @()
+        $addedKeys = @()
+        foreach ($entry in $state.added_extensions) {
+            if ($entry -isnot [string]) { throw " ERROR - Invalid saved Defender ownership." }
+            $normalized = Assert-DefenderExtension $entry
+            if ($normalized -notin $targetKeys -or $normalized -in $addedKeys) {
+                throw " ERROR - Invalid saved Defender ownership; preserving $stateFile"
+            }
+            $addedKeys += $normalized
+            $added += ".$normalized"
+        }
+        return @{ version = 2; extensions = @('.pyc'); added_extensions = $added }
+    }
+    # Legacy version 1 recovery: restore interrupted path/process exclusions from earlier commits.
     if ($state.version -ne 1 -or $state.python_version -notin '3.12.10', '3.13.17' -or
         $state.paths -isnot [array] -or $state.processes -isnot [array] -or
         $state.added_paths -isnot [array] -or $state.added_processes -isnot [array] -or $state.paths.Count -notin 1, 2) {
@@ -195,8 +173,8 @@ function Read-DefenderState {
         $processes += Assert-DefenderProcess $process
     }
     Assert-DefenderProcessTargets $targets $processes $state.python_version
-    $result = @{ paths = $targets; processes = $processes }
-    foreach ($kind in $kinds) {
+    $result = @{ version = 1; paths = $targets; processes = $processes }
+    foreach ($kind in $legacyKinds) {
         $added = @()
         foreach ($entry in $state.($kind.Added)) {
             if ($entry -isnot [string]) { throw " ERROR - Invalid saved Defender ownership." }
@@ -226,10 +204,34 @@ function Save-DefenderState($State) {
 }
 
 function Restore-DefenderState($State) {
+    if ($State.version -eq 2) {
+        if ($State.added_extensions.Count) {
+            $current = Get-DefenderPreferences @($extensionKind)
+            $failures = [Collections.Generic.List[string]]::new()
+            foreach ($entry in $State.added_extensions) {
+                $key = ConvertTo-DefenderExtension $entry
+                foreach ($original in $current.extensions[$key]) {
+                    try { Remove-MpPreference -ExclusionExtension $original -ErrorAction Stop }
+                    catch { $failures.Add($_.Exception.Message) }
+                }
+            }
+            $after = Get-DefenderPreferences @($extensionKind)
+            foreach ($entry in $State.added_extensions) {
+                $key = ConvertTo-DefenderExtension $entry
+                if ($after.extensions.ContainsKey($key)) { $failures.Add("ExclusionExtension is still active: $entry") }
+            }
+            if ($failures.Count) {
+                throw " ERROR - Defender Restore failed; keeping $stateFile for recovery: $($failures -join '; ')"
+            }
+        }
+        Remove-Item -LiteralPath $stateFile -Force -ErrorAction Stop
+        Write-Output "Defender Restore verified; helper-owned extensions: $($State.added_extensions -join ', ')"
+        return
+    }
     if ($State.added_paths.Count + $State.added_processes.Count) {
-        $current = Get-DefenderPreferences
+        $current = Get-DefenderPreferences $legacyKinds
         $failures = [Collections.Generic.List[string]]::new()
-        foreach ($kind in $kinds) {
+        foreach ($kind in $legacyKinds) {
             foreach ($entry in $State[$kind.Added]) {
                 foreach ($original in $current[$kind.Target][$entry]) {
                     $parameters = @{ $kind.Parameter = $original }
@@ -238,8 +240,8 @@ function Restore-DefenderState($State) {
                 }
             }
         }
-        $after = Get-DefenderPreferences
-        foreach ($kind in $kinds) {
+        $after = Get-DefenderPreferences $legacyKinds
+        foreach ($kind in $legacyKinds) {
             foreach ($entry in $State[$kind.Added]) {
                 if ($after[$kind.Target].ContainsKey($entry)) { $failures.Add("$($kind.Parameter) is still active: $entry") }
             }
@@ -265,44 +267,40 @@ function Invoke-FastApiDefender {
             if (Test-Path -LiteralPath $stateFile) { Restore-DefenderState (Read-DefenderState) }
             return
         }
-        $targets = Get-DefenderTargets
-        $current = Get-DefenderPreferences
+        $targetExtensions = @('.pyc')
+        foreach ($ext in $targetExtensions) { $null = Assert-DefenderExtension $ext }
         if (Test-Path -LiteralPath $stateFile) {
             $saved = Read-DefenderState
-            foreach ($kind in $kinds) {
-                if (($saved[$kind.Target] -join '|') -ne ($targets[$kind.Target] -join '|')) {
-                    throw " ERROR - Defender targets changed; Restore $stateFile before applying another layout."
-                }
+            if ($saved.version -ne 2) {
+                throw " ERROR - Pending legacy Defender state (version $($saved.version)); Restore $stateFile before applying .pyc exclusion."
             }
+            $current = Get-DefenderPreferences @($extensionKind)
             Write-Output "Preserving pending Defender ownership: $stateFile"
         } else {
-            $saved = @{ version = 1; python_version = $PythonVersion; paths = $targets.paths; processes = $targets.processes }
-            foreach ($kind in $kinds) {
-                $saved[$kind.Added] = @($targets[$kind.Target] | Where-Object { -not $current[$kind.Target].ContainsKey($_) })
-            }
+            $current = Get-DefenderPreferences @($extensionKind)
+            $added = @($targetExtensions | Where-Object { -not $current.extensions.ContainsKey((ConvertTo-DefenderExtension $_)) })
+            $saved = @{ version = 2; extensions = $targetExtensions; added_extensions = $added }
             Save-DefenderState $saved
         }
         try {
-            foreach ($kind in $kinds) {
-                foreach ($entry in $targets[$kind.Target]) {
-                    if (-not $current[$kind.Target].ContainsKey($entry)) {
-                        if ($entry -notin $saved[$kind.Added]) {
-                            throw " ERROR - A pre-existing exclusion disappeared; refusing to adopt it: $entry"
-                        }
-                        $parameters = @{ $kind.Parameter = $entry }
-                        Add-MpPreference @parameters -ErrorAction Stop
+            $ownedKeys = @($saved.added_extensions | ForEach-Object { ConvertTo-DefenderExtension $_ })
+            foreach ($entry in $targetExtensions) {
+                $key = ConvertTo-DefenderExtension $entry
+                if (-not $current.extensions.ContainsKey($key)) {
+                    if ($key -notin $ownedKeys) {
+                        throw " ERROR - A pre-existing exclusion disappeared; refusing to adopt it: $entry"
                     }
+                    Add-MpPreference -ExclusionExtension $entry -ErrorAction Stop
                 }
             }
-            $after = Get-DefenderPreferences
-            foreach ($kind in $kinds) {
-                foreach ($entry in $targets[$kind.Target]) {
-                    if (-not $after[$kind.Target].ContainsKey($entry)) {
-                        throw " ERROR - Defender $($kind.Parameter) not active after Apply: $entry (check permissions/GPO/Tamper Protection)."
-                    }
+            $after = Get-DefenderPreferences @($extensionKind)
+            foreach ($entry in $targetExtensions) {
+                $key = ConvertTo-DefenderExtension $entry
+                if (-not $after.extensions.ContainsKey($key)) {
+                    throw " ERROR - Defender ExclusionExtension not active after Apply: $entry (check permissions/GPO/Tamper Protection)."
                 }
             }
-            Write-Output "Defender Apply verified; paths: $($targets.paths -join ', '); processes: $($targets.processes -join ', '); realtime protection unchanged."
+            Write-Output "Defender Apply verified; extensions: $($targetExtensions -join ', '); paths: none; processes: none; realtime protection unchanged."
         } catch {
             $applyError = $_
             try { Restore-DefenderState $saved }

@@ -36,145 +36,122 @@ try {
     Assert ($stdout.GetAwaiter().GetResult().Trim() -eq 'ready') 'Progress output polluted stdout.'
     Assert ($stderr.GetAwaiter().GetResult() -eq '') 'Redirected progress emitted CLIXML on stderr.'
 } finally { $process.Dispose() }
-$binding = [scriptblock]::Create($ast.ParamBlock.Extent.Text + "`n`$PythonVersion")
-Assert ((& $binding -Action Apply) -eq '3.13.17') 'Default Python version changed.'
-foreach ($version in '3.12.10', '3.13.17') {
-    Assert ((& $binding -Action Apply -PythonVersion $version) -eq $version) 'Supported Python version rejected.'
-}
+
+$binding = [scriptblock]::Create($ast.ParamBlock.Extent.Text + "`n`$Action")
+Assert ((& $binding -Action Apply) -eq 'Apply') 'Action parameter binding failed.'
+Assert ((& $binding -Action Restore) -eq 'Restore') 'Restore parameter binding failed.'
+# Optional legacy parameters remain accepted for backward compatibility.
+Assert ((& $binding -Action Apply -PythonVersion '3.13.17' -WorkloadDrive 'E:') -eq 'Apply') 'Optional legacy parameters rejected.'
+
 foreach ($definition in $ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] }) {
     . ([scriptblock]::Create($definition.Extent.Text))
 }
-. ([scriptblock]::Create(($ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith('$kinds =') }).Extent.Text))
+foreach ($varAssign in '$extensionKind =', '$legacyKinds =') {
+    . ([scriptblock]::Create(($ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith($varAssign) }).Extent.Text))
+}
+
 $root = (New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ('hobl-defender-test-' + [guid]::NewGuid()))).FullName
-$scriptDrive = 'Q:'
-$venvLinkHelper = (Resolve-Path (Join-Path $PSScriptRoot '..\fast_api_resources\fast_api_venv_link.ps1')).Path
 $model = @{
+    Extensions = [Collections.Generic.List[string]]::new()
+    ExtensionAdds = [Collections.Generic.List[string]]::new()
+    ExtensionRemoves = [Collections.Generic.List[string]]::new()
     Paths = [Collections.Generic.List[string]]::new()
-    Adds = [Collections.Generic.List[string]]::new()
-    Removes = [Collections.Generic.List[string]]::new()
+    PathAdds = [Collections.Generic.List[string]]::new()
+    PathRemoves = [Collections.Generic.List[string]]::new()
     Processes = [Collections.Generic.List[string]]::new()
     ProcessAdds = [Collections.Generic.List[string]]::new()
     ProcessRemoves = [Collections.Generic.List[string]]::new()
-    Reads = 0; FailRead = 0; FailAdd = ''; PartialAdd = ''; IgnoreAdd = ''; IgnoreRemove = ''; FailRemove = ''
-    MissingTarget = ''; ReparseTarget = ''; Home = ''; NoHome = $false; RuntimeSuffix = '-arm'
+    Reads = 0; FailRead = 0
+    FailAdd = ''; PartialAdd = ''; IgnoreAdd = ''; IgnoreRemove = ''; FailRemove = ''
     HiddenKind = ''; HiddenRead = 0
-    Git = ''; GitFiles = @(); Link = ''; LinkTarget = ''
+    StoreWithoutDot = $false
 }
-function Get-Command {
-    param($Name, $CommandType, $ErrorAction)
-    if ($Name -eq 'git.exe') {
-        Assert ($CommandType -eq 'Application') 'Git must be discovered as an application.'
-        if ($model.Git) {
-            foreach ($path in @($model.Git)) { [pscustomobject]@{ Source = $path } }
-        }
-        return
-    }
-    Microsoft.PowerShell.Core\Get-Command $Name -ErrorAction Stop
-}
-function Join-Path {
-    param($Path, $ChildPath)
-    if ($Path -like 'q:\*') { return [IO.Path]::Combine($Path, $ChildPath) }
-    Microsoft.PowerShell.Management\Join-Path $Path $ChildPath
-}
-function Test-Path {
-    param($LiteralPath, $PathType)
-    if ($LiteralPath -like 'q:\*') {
-        if ($LiteralPath -eq $model.MissingTarget) { return $false }
-        if ($LiteralPath -like '*\git.exe') { return $LiteralPath -in $model.GitFiles }
-        return $true
-    }
-    if ($PathType) { return Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath -PathType $PathType }
-    return Microsoft.PowerShell.Management\Test-Path -LiteralPath $LiteralPath
-}
-function Get-Item {
-    param($LiteralPath, [switch]$Force, $ErrorAction)
-    if ($LiteralPath -like 'q:\*') {
-        if ($LiteralPath -eq $model.MissingTarget) { return $null }
-        return [pscustomobject]@{
-            Attributes = if ($LiteralPath -in $model.ReparseTarget, $model.Link) { [IO.FileAttributes]::ReparsePoint } else { [IO.FileAttributes]::Normal }
-            PSIsContainer = $false
-            LinkType = if ($LiteralPath -eq $model.Link) { 'SymbolicLink' } else { '' }
-            Target = @($model.LinkTarget)
-        }
-    }
-    return Microsoft.PowerShell.Management\Get-Item -LiteralPath $LiteralPath -Force -ErrorAction Stop
-}
-function Get-Content {
-    param($LiteralPath, [switch]$Raw, $ErrorAction)
-    if ($LiteralPath -like 'q:\*\pyvenv.cfg') {
-        if ($model.NoHome) { return }
-        $pythonHome = if ($model.Home) { $model.Home } elseif ($WorkloadDrive) {
-            "$WorkloadDrive\hobl_workloads\fast_api\python-$PythonVersion$($model.RuntimeSuffix)"
-        } else { "Q:\custom python\Python-$PythonVersion" }
-        return "home = $pythonHome"
-    }
-    Microsoft.PowerShell.Management\Get-Content -LiteralPath $LiteralPath -Raw:$Raw -ErrorAction Stop
-}
+
 function Get-MpPreference {
     [CmdletBinding()]param()
     $model.Reads++
     if ($model.Reads -eq $model.FailRead) { throw 'mock preference read denied' }
-    $values = @{ ExclusionPath = $model.Paths.ToArray(); ExclusionProcess = $model.Processes.ToArray(); DisableRealtimeMonitoring = $false }
+    $values = @{
+        ExclusionExtension = $model.Extensions.ToArray()
+        ExclusionPath = $model.Paths.ToArray()
+        ExclusionProcess = $model.Processes.ToArray()
+        DisableRealtimeMonitoring = $false
+    }
     if ($model.HiddenKind -and $model.Reads -eq $model.HiddenRead) {
-        $values[$model.HiddenKind] = @('N/A: Must be and administrator to view exclusions')
+        $values[$model.HiddenKind] = @('N/A: Must be an administrator to view exclusions')
     }
     [pscustomobject]$values
 }
-function Assert-Journal([string]$Path, [string]$Kind) {
+
+function Assert-Journal([string]$Entry, [string]$Kind) {
     $saved = Read-DefenderState
-    Assert ((ConvertTo-DefenderPath $Path) -in $saved[$Kind]) 'Mutation occurred without prior durable ownership.'
+    if ($Kind -eq 'added_extensions') {
+        $keys = @($saved.added_extensions | ForEach-Object { ConvertTo-DefenderExtension $_ })
+        Assert ((ConvertTo-DefenderExtension $Entry) -in $keys) 'Extension mutation occurred without prior durable ownership.'
+    } else {
+        Assert ((ConvertTo-DefenderPath $Entry) -in $saved[$Kind]) 'Legacy mutation occurred without prior durable ownership.'
+    }
 }
+
 function Add-MpPreference {
-    [CmdletBinding()]param([string]$ExclusionPath, [string]$ExclusionProcess)
-    Assert ([bool]$ExclusionPath -xor [bool]$ExclusionProcess) 'Exactly one scoped preference parameter is required.'
-    if ($ExclusionProcess) {
-        $entry = $ExclusionProcess
-        Assert-Journal $entry 'added_processes'
-        $model.ProcessAdds.Add($entry)
-        $collection = $model.Processes
-    } else {
-        $entry = $ExclusionPath
-        Assert-Journal $entry 'added_paths'
-        $model.Adds.Add($entry)
-        $collection = $model.Paths
+    [CmdletBinding()]param([string]$ExclusionExtension, [string]$ExclusionPath, [string]$ExclusionProcess)
+    $count = [int][bool]$ExclusionExtension + [int][bool]$ExclusionPath + [int][bool]$ExclusionProcess
+    Assert ($count -eq 1) 'Exactly one scoped preference parameter is required.'
+    Assert (-not $ExclusionPath -and -not $ExclusionProcess) 'Apply must NEVER add ExclusionPath or ExclusionProcess.'
+    Assert-Journal $ExclusionExtension 'added_extensions'
+    $model.ExtensionAdds.Add($ExclusionExtension)
+    if ($ExclusionExtension -eq $model.FailAdd) { throw 'mock Add denied by policy' }
+    if ($ExclusionExtension -ne $model.IgnoreAdd) {
+        $stored = if ($model.StoreWithoutDot) { $ExclusionExtension.TrimStart('.') } else { $ExclusionExtension }
+        $model.Extensions.Add($stored)
     }
-    if ($entry -eq $model.FailAdd) { throw 'mock Add denied by policy' }
-    if ($entry -ne $model.IgnoreAdd) { $collection.Add($entry) }
-    if ($entry -eq $model.PartialAdd) { throw 'mock Add mutated then failed' }
+    if ($ExclusionExtension -eq $model.PartialAdd) { throw 'mock Add mutated then failed' }
 }
+
 function Remove-MpPreference {
-    [CmdletBinding()]param([string]$ExclusionPath, [string]$ExclusionProcess)
-    Assert ([bool]$ExclusionPath -xor [bool]$ExclusionProcess) 'Exactly one scoped preference parameter is required.'
-    if ($ExclusionProcess) {
-        $entry = $ExclusionProcess
-        Assert-Journal $entry 'added_processes'
-        $model.ProcessRemoves.Add($entry)
-        $collection = $model.Processes
+    [CmdletBinding()]param([string]$ExclusionExtension, [string]$ExclusionPath, [string]$ExclusionProcess)
+    $count = [int][bool]$ExclusionExtension + [int][bool]$ExclusionPath + [int][bool]$ExclusionProcess
+    Assert ($count -eq 1) 'Exactly one scoped preference parameter is required.'
+    if ($ExclusionExtension) {
+        Assert-Journal $ExclusionExtension 'added_extensions'
+        $model.ExtensionRemoves.Add($ExclusionExtension)
+        if ($ExclusionExtension -eq $model.FailRemove -or (ConvertTo-DefenderExtension $ExclusionExtension) -eq $model.FailRemove) { throw 'mock Remove denied' }
+        if ($ExclusionExtension -ne $model.IgnoreRemove -and (ConvertTo-DefenderExtension $ExclusionExtension) -ne $model.IgnoreRemove) {
+            $null = $model.Extensions.Remove($ExclusionExtension)
+        }
+    } elseif ($ExclusionProcess) {
+        Assert-Journal $ExclusionProcess 'added_processes'
+        $model.ProcessRemoves.Add($ExclusionProcess)
+        if ($ExclusionProcess -eq $model.FailRemove) { throw 'mock Remove denied' }
+        if ($ExclusionProcess -ne $model.IgnoreRemove) { $null = $model.Processes.Remove($ExclusionProcess) }
     } else {
-        $entry = $ExclusionPath
-        Assert-Journal $entry 'added_paths'
-        $model.Removes.Add($entry)
-        $collection = $model.Paths
+        Assert-Journal $ExclusionPath 'added_paths'
+        $model.PathRemoves.Add($ExclusionPath)
+        if ($ExclusionPath -eq $model.FailRemove) { throw 'mock Remove denied' }
+        if ($ExclusionPath -ne $model.IgnoreRemove) { $null = $model.Paths.Remove($ExclusionPath) }
     }
-    if ($entry -eq $model.FailRemove) { throw 'mock Remove denied' }
-    if ($entry -ne $model.IgnoreRemove) { $null = $collection.Remove($entry) }
 }
-function Reset-Case([string]$Name, [string[]]$Existing = @(), [string[]]$ExistingProcesses = @()) {
+
+function Reset-Case([string]$Name, [string[]]$ExistingExtensions = @(), [string[]]$ExistingPaths = @(), [string[]]$ExistingProcesses = @()) {
     $script:StateDir = Join-Path $root $Name
     $script:stateFile = Join-Path $StateDir 'saved_state.json'
     $script:WorkloadDrive = ''
     $script:Action = 'Apply'
     $script:PythonVersion = '3.13.17'
-    $model.Paths.Clear(); $model.Adds.Clear(); $model.Removes.Clear()
-    $model.Processes.Clear(); $model.ProcessAdds.Clear(); $model.ProcessRemoves.Clear()
-    foreach ($entry in $Existing) { $model.Paths.Add($entry) }
+    foreach ($list in $model.Extensions, $model.ExtensionAdds, $model.ExtensionRemoves,
+                      $model.Paths, $model.PathAdds, $model.PathRemoves,
+                      $model.Processes, $model.ProcessAdds, $model.ProcessRemoves) {
+        $list.Clear()
+    }
+    foreach ($entry in $ExistingExtensions) { $model.Extensions.Add($entry) }
+    foreach ($entry in $ExistingPaths) { $model.Paths.Add($entry) }
     foreach ($entry in $ExistingProcesses) { $model.Processes.Add($entry) }
     $model.Reads = 0; $model.FailRead = 0
     $model.HiddenKind = ''; $model.HiddenRead = 0
-    $model.Home = ''; $model.NoHome = $false; $model.RuntimeSuffix = '-arm'
-    $model.Git = ''; $model.GitFiles = @(); $model.Link = ''; $model.LinkTarget = ''
-    foreach ($key in 'FailAdd', 'PartialAdd', 'IgnoreAdd', 'IgnoreRemove', 'FailRemove', 'MissingTarget', 'ReparseTarget') { $model[$key] = '' }
+    $model.StoreWithoutDot = $false
+    foreach ($key in 'FailAdd', 'PartialAdd', 'IgnoreAdd', 'IgnoreRemove', 'FailRemove') { $model[$key] = '' }
 }
+
 function Expect-Failure([scriptblock]$Body, [string]$Message) {
     $caught = $false
     try { & $Body } catch {
@@ -183,294 +160,217 @@ function Expect-Failure([scriptblock]$Body, [string]$Message) {
     }
     Assert $caught "Expected failure: $Message"
 }
+
 try {
+    # 1. No-state Restore never touches Defender or creates state dir.
     Reset-Case 'off-no-state'
     $Action = 'Restore'
     Invoke-FastApiDefender
-    Assert ($model.Reads -eq 0 -and $model.Adds.Count -eq 0 -and $model.Removes.Count -eq 0) 'No-state Restore touched Defender.'
+    Assert ($model.Reads -eq 0 -and $model.ExtensionAdds.Count -eq 0 -and $model.ExtensionRemoves.Count -eq 0) 'No-state Restore touched Defender.'
     Assert (-not (Test-Path -LiteralPath $StateDir)) 'No-state Restore created state files.'
 
-    foreach ($kind in 'ExclusionPath', 'ExclusionProcess') {
-        Reset-Case "hidden-initial-$kind"
-        $model.HiddenKind = $kind; $model.HiddenRead = 1
-        Expect-Failure { Invoke-FastApiDefender } "Defender $kind is hidden"
-        Assert ($model.Adds.Count + $model.ProcessAdds.Count + $model.Removes.Count + $model.ProcessRemoves.Count -eq 0) 'Hidden exclusions reached mutation.'
-        Assert (-not (Test-Path -LiteralPath $stateFile)) 'Hidden exclusions were journaled as an empty original list.'
+    # 2. Clean Apply + Restore of ONLY .pyc (zero ExclusionPath / ExclusionProcess mutations), plus dot-vs-nodot readback!
+    foreach ($storeNoDot in $false, $true) {
+        Reset-Case "clean-pyc-nodot-$storeNoDot" @('.log', 'tmp') @('C:\keep') @('C:\keep\app.exe')
+        $model.StoreWithoutDot = $storeNoDot
+        $applyOut = @(Invoke-FastApiDefender) -join "`n"
+        Assert ($applyOut -eq 'Defender Apply verified; extensions: .pyc; paths: none; processes: none; realtime protection unchanged.') "Unexpected Apply output: $applyOut"
+        Assert ($model.ExtensionAdds.Count -eq 1 -and $model.ExtensionAdds[0] -eq '.pyc') 'Apply did not add exactly .pyc.'
+        Assert ($model.PathAdds.Count -eq 0 -and $model.ProcessAdds.Count -eq 0) 'Apply touched path or process exclusions.'
+        $saved = Read-DefenderState
+        Assert ($saved.version -eq 2 -and ($saved.extensions -join ',') -eq '.pyc' -and ($saved.added_extensions -join ',') -eq '.pyc') 'Saved v2 state mismatch.'
 
-        Reset-Case "hidden-apply-readback-$kind"
-        $model.HiddenKind = $kind; $model.HiddenRead = 2
-        Expect-Failure { Invoke-FastApiDefender } 'administrator privileges'
-        Assert ($model.Paths.Count + $model.Processes.Count -eq 0 -and -not (Test-Path -LiteralPath $stateFile)) 'Hidden Apply readback did not roll back.'
+        # Repeated Apply preserves original journal byte-for-byte and does not re-add.
+        $originalBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($stateFile))
+        $model.Extensions.Add('.bak')
+        $null = Invoke-FastApiDefender
+        Assert ([Convert]::ToBase64String([IO.File]::ReadAllBytes($stateFile)) -eq $originalBytes) 'Repeated Apply overwrote journal.'
+        Assert ($model.ExtensionAdds.Count -eq 1) 'Repeated Apply redundantly re-added .pyc.'
 
-        Reset-Case "hidden-restore-$kind"
-        Invoke-FastApiDefender
-        $model.HiddenKind = $kind; $model.HiddenRead = $model.Reads + 1
+        # Restore removes the exact original string Defender returned ('.pyc' or 'pyc') and leaves unrelated entries intact.
         $Action = 'Restore'
-        Expect-Failure { Invoke-FastApiDefender } "Defender $kind is hidden"
-        Assert ((Test-Path -LiteralPath $stateFile) -and $model.Removes.Count + $model.ProcessRemoves.Count -eq 0) 'Hidden Restore readback lost ownership or removed unverified entries.'
-        $model.HiddenKind = ''
+        $restoreOut = @(Invoke-FastApiDefender) -join "`n"
+        Assert ($restoreOut -eq 'Defender Restore verified; helper-owned extensions: .pyc') "Unexpected Restore output: $restoreOut"
+        $expectedRemoved = if ($storeNoDot) { 'pyc' } else { '.pyc' }
+        Assert ($model.ExtensionRemoves.Count -eq 1 -and $model.ExtensionRemoves[0] -eq $expectedRemoved) "Restore did not remove exact Defender string ($expectedRemoved)."
+        Assert (($model.Extensions -join '|') -eq '.log|tmp|.bak') 'Restore modified unrelated extension exclusions.'
+        Assert (($model.Paths -join '|') -eq 'C:\keep' -and ($model.Processes -join '|') -eq 'C:\keep\app.exe') 'Restore touched path/process exclusions.'
+        Assert (-not (Test-Path -LiteralPath $stateFile)) 'Verified Restore did not remove saved_state.json.'
+        # Idempotent second Restore.
         Invoke-FastApiDefender
-        Assert ($model.Paths.Count + $model.Processes.Count -eq 0) 'Restore did not recover after readable preferences returned.'
-
-        Reset-Case "hidden-restore-verification-$kind"
-        Invoke-FastApiDefender
-        $model.HiddenKind = $kind; $model.HiddenRead = $model.Reads + 2
-        $Action = 'Restore'
-        Expect-Failure { Invoke-FastApiDefender } "Defender $kind is hidden"
-        Assert ((Test-Path -LiteralPath $stateFile) -and $model.Paths.Count + $model.Processes.Count -eq 0) 'Unverifiable removal discarded recovery state.'
-        $model.HiddenKind = ''
-        Invoke-FastApiDefender
-        Assert (-not (Test-Path -LiteralPath $stateFile)) 'Readable removal verification did not clear recovered state.'
+        Assert ($model.ExtensionRemoves.Count -eq 1) 'Repeated Restore mutated Defender.'
     }
 
-    Reset-Case 'default-preexisting' @('Q:/FASTAPI/', 'Q:\unrelated') @('Q:/HOBL_BIN/fast_api_resources/.venv-3.13.17/Scripts/PYTHON.EXE', 'python.exe', 'Q:\external\git.exe')
-    Invoke-FastApiDefender
-    $state = Read-DefenderState
-    Assert ($state.added_paths.Count -eq 1 -and $state.added_paths[0] -eq 'q:\hobl_bin\fast_api_resources') 'Pre-existing normalized exclusion was adopted.'
-    Assert ($state.added_processes.Count -eq 2 -and $model.ProcessAdds.Count -eq 2) 'Pre-existing exact process was adopted or bare-name exclusion suppressed required full-path entries.'
-    Assert ($model.Adds.Count -eq 1) 'Pre-existing exclusion redundantly added.'
-    $original = [IO.File]::ReadAllBytes($stateFile)
-    $model.Paths.Add('Q:\new-external-exclusion')
-    $model.Processes.Add('Q:\external\other.exe')
-    Invoke-FastApiDefender
-    Assert ([Convert]::ToBase64String([IO.File]::ReadAllBytes($stateFile)) -eq [Convert]::ToBase64String($original)) 'Repeated Apply overwrote the original journal.'
-    Assert ($model.Adds.Count -eq 1) 'Repeated Apply re-added active paths.'
-    Assert ($model.ProcessAdds.Count -eq 2) 'Repeated Apply re-added active processes.'
+    # 3. Pre-existing .pyc / pyc / .PYC / PYC is preserved (neither added nor removed).
+    foreach ($existing in '.pyc', 'pyc', '.PYC', 'PYC', ' .pyc ') {
+        Reset-Case ("preexisting-" + [guid]::NewGuid().ToString('N')) @($existing, '.tmp')
+        $null = Invoke-FastApiDefender
+        $saved = Read-DefenderState
+        Assert ($saved.version -eq 2 -and $saved.added_extensions.Count -eq 0) "Pre-existing '$existing' was wrongly adopted."
+        Assert ($model.ExtensionAdds.Count -eq 0) "Pre-existing '$existing' was redundantly added."
+        $Action = 'Restore'
+        $restoreOut = @(Invoke-FastApiDefender) -join "`n"
+        Assert ($restoreOut -eq 'Defender Restore verified; helper-owned extensions: ') "Unexpected pre-existing Restore output: $restoreOut"
+        Assert ($model.ExtensionRemoves.Count -eq 0 -and ($model.Extensions -join '|') -eq "$existing|.tmp") "Pre-existing '$existing' was removed."
+    }
+
+    # 4. Hidden ExclusionExtension (N/A) at initial read, Apply readback, Restore read, and Restore verification read.
+    Reset-Case 'hidden-initial'
+    $model.HiddenKind = 'ExclusionExtension'; $model.HiddenRead = 1
+    Expect-Failure { Invoke-FastApiDefender } 'Defender ExclusionExtension is hidden'
+    Assert ($model.ExtensionAdds.Count -eq 0 -and -not (Test-Path -LiteralPath $stateFile)) 'Hidden initial read mutated Defender or wrote state.'
+
+    Reset-Case 'hidden-apply-readback'
+    $model.HiddenKind = 'ExclusionExtension'; $model.HiddenRead = 2
+    Expect-Failure { Invoke-FastApiDefender } 'administrator privileges'
+    Assert ($model.Extensions.Count -eq 0 -and -not (Test-Path -LiteralPath $stateFile)) 'Hidden Apply readback did not roll back.'
+
+    Reset-Case 'hidden-restore-initial'
+    $null = Invoke-FastApiDefender
+    $model.HiddenKind = 'ExclusionExtension'; $model.HiddenRead = $model.Reads + 1
     $Action = 'Restore'
-    Invoke-FastApiDefender
-    Invoke-FastApiDefender
-    Assert (($model.Paths -join '|') -eq 'Q:/FASTAPI/|Q:\unrelated|Q:\new-external-exclusion') 'Restore changed exclusions not owned by this helper.'
-    Assert (($model.Processes -join '|') -eq 'Q:/HOBL_BIN/fast_api_resources/.venv-3.13.17/Scripts/PYTHON.EXE|python.exe|Q:\external\git.exe|Q:\external\other.exe') 'Restore changed pre-existing/external process exclusions.'
-    Assert (-not (Test-Path -LiteralPath $stateFile) -and $model.Removes.Count -eq 1) 'Verified Restore did not clear pending state/idempotency failed.'
+    Expect-Failure { Invoke-FastApiDefender } 'Defender ExclusionExtension is hidden'
+    Assert ((Test-Path -LiteralPath $stateFile) -and $model.ExtensionRemoves.Count -eq 0) 'Hidden Restore read lost ownership.'
+    $model.HiddenKind = ''
+    $null = Invoke-FastApiDefender
+    Assert ($model.Extensions.Count -eq 0 -and -not (Test-Path -LiteralPath $stateFile)) 'Restore retry after hidden read failed.'
 
-    Reset-Case 'all-preexisting' @('q:\FASTAPI\', 'Q:\hobl_bin\FAST_API_RESOURCES') @(
-        'q:\hobl_bin\fast_api_resources\.venv-3.13.17\scripts\python.exe',
-        'q:\hobl_bin\fast_api_resources\.venv-3.13.17\scripts\uv.exe', 'q:\custom python\Python-3.13.17\python.exe')
-    Invoke-FastApiDefender
-    Assert ((Read-DefenderState).added_paths.Count + (Read-DefenderState).added_processes.Count -eq 0) 'All-preexisting entries became helper-owned.'
-    $Action = 'Restore'; Invoke-FastApiDefender
-    Assert ($model.Adds.Count + $model.Removes.Count + $model.ProcessAdds.Count + $model.ProcessRemoves.Count -eq 0) 'Pre-existing-only run mutated Defender.'
+    Reset-Case 'hidden-restore-verify'
+    $null = Invoke-FastApiDefender
+    $model.HiddenKind = 'ExclusionExtension'; $model.HiddenRead = $model.Reads + 2
+    $Action = 'Restore'
+    Expect-Failure { Invoke-FastApiDefender } 'Defender ExclusionExtension is hidden'
+    Assert ((Test-Path -LiteralPath $stateFile) -and $model.Extensions.Count -eq 0) 'Hidden Restore verification discarded journal.'
+    $model.HiddenKind = ''
+    $null = Invoke-FastApiDefender
+    Assert (-not (Test-Path -LiteralPath $stateFile)) 'Readable Restore verification did not clear journal.'
 
-    Reset-Case 'drive'
-    $WorkloadDrive = 'Q:'
-    Invoke-FastApiDefender
-    Assert (($model.Adds -join ',') -eq 'q:\hobl_workloads\fast_api') 'Drive-scoped exclusion was too broad.'
-    Assert (($model.ProcessAdds -join '|') -eq 'q:\hobl_workloads\fast_api\.venv-3.13.17\scripts\python.exe|q:\hobl_workloads\fast_api\.venv-3.13.17\scripts\uv.exe|q:\hobl_workloads\fast_api\python-3.13.17-arm\python.exe') 'Private runtime process paths are not exact.'
-    $Action = 'Restore'; Invoke-FastApiDefender
-    Assert ($model.Paths.Count + $model.Processes.Count -eq 0) 'Drive exclusions were not restored.'
-
-    foreach ($version in '3.12.10', '3.13.17') {
-        foreach ($suffix in '', '-arm') {
-            Reset-Case "version-$version$suffix"
-            $PythonVersion = $version
-            $WorkloadDrive = 'Q:'
-            $model.RuntimeSuffix = $suffix
-            $targets = Get-DefenderTargets
-            $venv = if ($version -eq '3.12.10') { '.venv' } else { ".venv-$version" }
-            Assert ($targets.processes[0] -eq "q:\hobl_workloads\fast_api\$venv\scripts\python.exe") 'Wrong versioned venv process.'
-            Assert ($targets.processes[2] -eq "q:\hobl_workloads\fast_api\python-$version$suffix\python.exe") 'Base executable did not follow prepared runtime home.'
-        }
-    }
-    Reset-Case 'home-absent'
-    $model.NoHome = $true
-    Assert ((Get-DefenderTargets).processes.Count -eq 2) 'Absent home invented a base Python executable.'
-    $WorkloadDrive = 'Q:'
-    Expect-Failure { Get-DefenderTargets } 'base Python is missing'
-    Reset-Case 'wrong-home'
-    $WorkloadDrive = 'Q:'
-    $model.Home = 'Q:\hobl_workloads\fast_api\python-3.12.10-arm'
-    Expect-Failure { Invoke-FastApiDefender } 'matching private workload runtime'
-    Assert ($model.Reads -eq 0) 'Wrong-runtime config reached Defender.'
-
-    Reset-Case 'git-paths' @() @('Q:\Git Tools\cmd\git.exe', 'git.exe')
-    $model.Git = 'Q:\Git Tools\cmd\git.exe'
-    $model.GitFiles = @($model.Git, 'Q:\Git Tools\clangarm64\bin\git.exe', 'Q:\Git Tools\usr\bin\git.exe')
-    $model.Git = @($model.Git, 'Q:\shadow\git.exe')
-    $model.GitFiles += 'Q:\shadow\git.exe'
-    Invoke-FastApiDefender
-    Assert ($model.ProcessAdds -contains 'q:\git tools\clangarm64\bin\git.exe') 'Real Git companion was not excluded.'
-    Assert ($model.ProcessAdds -notcontains 'q:\git tools\mingw64\bin\git.exe') 'Missing Git companion was invented.'
-    Assert ($model.ProcessAdds -notcontains 'git.exe' -and $model.ProcessAdds -notcontains 'q:\git tools\cmd\git.exe') 'Bare/existing Git entry was added.'
-    Assert ($model.ProcessAdds -notcontains 'q:\shadow\git.exe') 'Git discovery did not preserve PATH precedence.'
-    $Action = 'Restore'; Invoke-FastApiDefender
-    Assert (($model.Processes -join '|') -eq 'Q:\Git Tools\cmd\git.exe|git.exe') 'Git restore removed pre-existing exclusions.'
-    Reset-Case 'git-reparse'
-    $model.Git = 'Q:\Git Tools\cmd\git.exe'; $model.GitFiles = @($model.Git); $model.ReparseTarget = $model.Git
-    Expect-Failure { Invoke-FastApiDefender } 'reparse-point'
-    Assert ($model.ProcessAdds.Count -eq 0) 'Reparse Git reached Defender.'
-    Reset-Case 'git-partial'
-    $model.Git = 'Q:\Git Tools\cmd\git.exe'; $model.GitFiles = @($model.Git); $model.PartialAdd = $model.Git
-    Expect-Failure { Invoke-FastApiDefender } 'rolled back'
-    Assert ($model.Paths.Count + $model.Processes.Count -eq 0) 'Partial Git Apply left exclusions.'
-
-    Reset-Case 'recoverable-launcher-link'
-    $model.Link = 'q:\hobl_bin\fast_api_resources\.venv-3.13.17\scripts\python.exe'
-    $model.LinkTarget = 'q:\custom python\Python-3.13.17\python.exe'
-    Invoke-FastApiDefender
-    $Action = 'Restore'; Invoke-FastApiDefender
-    Assert ($model.Processes.Count -eq 0) 'Recoverable launcher link could not be excluded/restored.'
-    Reset-Case 'arbitrary-launcher-link'
-    $model.Link = 'q:\hobl_bin\fast_api_resources\.venv-3.13.17\scripts\python.exe'
-    $model.LinkTarget = 'q:\wrong\python.exe'
-    Expect-Failure { Invoke-FastApiDefender } 'validated base'
-    Assert ($model.Reads -eq 0) 'Arbitrary launcher link reached Defender.'
-    Reset-Case 'unowned-launcher-link'
-    $model.Link = 'q:\hobl_bin\fast_api_resources\.venv-3.13.17\scripts\python.exe'
-    $model.LinkTarget = 'q:\custom python\Python-3.13.17\python.exe'
-    $model.MissingTarget = "$($model.Link).launcher.bak"
-    Expect-Failure { Invoke-FastApiDefender } 'missing'
-    Assert ($model.Reads -eq 0) 'Launcher link without backup reached Defender.'
-
+    # 5. Apply rollback on FailAdd / PartialAdd / IgnoreAdd / FailRead, plus failed-rollback retry recovery.
     foreach ($failure in 'FailAdd', 'PartialAdd', 'IgnoreAdd', 'FailRead') {
-        Reset-Case $failure
-        if ($failure -eq 'FailRead') { $model.FailRead = 2 }
-        else { $model[$failure] = 'q:\hobl_bin\fast_api_resources' }
+        Reset-Case "apply-$failure"
+        if ($failure -eq 'FailRead') { $model.FailRead = 2 } else { $model[$failure] = '.pyc' }
         Expect-Failure { Invoke-FastApiDefender } 'rolled back'
-        Assert ($model.Paths.Count + $model.Processes.Count -eq 0 -and -not (Test-Path -LiteralPath $stateFile)) "$failure left partial exclusions after rollback."
-    }
-
-    foreach ($failure in 'FailAdd', 'PartialAdd', 'IgnoreAdd') {
-        Reset-Case "process-$failure"
-        $model[$failure] = 'q:\hobl_bin\fast_api_resources\.venv-3.13.17\scripts\uv.exe'
-        Expect-Failure { Invoke-FastApiDefender } 'rolled back'
-        Assert ($model.Paths.Count + $model.Processes.Count -eq 0 -and -not (Test-Path -LiteralPath $stateFile)) 'Process failure left partial path/process exclusions.'
-        Assert ($model.Adds.Count -eq 2 -and $model.ProcessAdds.Count -ge 2) 'Process failure did not exercise a partial path+process transaction.'
+        Assert ($model.Extensions.Count -eq 0 -and -not (Test-Path -LiteralPath $stateFile)) "$failure left partial extension or journal."
     }
 
     Reset-Case 'query-failure'
     $model.FailRead = 1
     Expect-Failure { Invoke-FastApiDefender } 'read denied'
-    Assert ($model.Adds.Count -eq 0 -and -not (Test-Path -LiteralPath $stateFile)) 'Failed initial query wrote preferences/state.'
+    Assert ($model.ExtensionAdds.Count -eq 0 -and -not (Test-Path -LiteralPath $stateFile)) 'Initial query failure mutated Defender/state.'
 
     & {
         Reset-Case 'publish-failure'
         function Save-DefenderState { param($State) throw 'mock durable journal write denied' }
         Expect-Failure { Invoke-FastApiDefender } 'journal write denied'
-        Assert ($model.Adds.Count -eq 0 -and $model.Removes.Count -eq 0) 'Preferences changed before durable ownership was published.'
+        Assert ($model.ExtensionAdds.Count -eq 0 -and $model.ExtensionRemoves.Count -eq 0) 'Preferences changed before durable journal write.'
     }
 
     Reset-Case 'failed-rollback'
-    $model.PartialAdd = 'q:\hobl_bin\fast_api_resources'
-    $model.IgnoreRemove = 'q:\fastapi'
+    $model.PartialAdd = '.pyc'
+    $model.IgnoreRemove = 'pyc'
     Expect-Failure { Invoke-FastApiDefender } 'rollback also failed'
-    Assert (Test-Path -LiteralPath $stateFile) 'Unverified rollback lost its journal.'
+    Assert (Test-Path -LiteralPath $stateFile) 'Failed rollback lost its journal.'
     $model.IgnoreRemove = ''
-    $Action = 'Restore'; Invoke-FastApiDefender
-    Assert ($model.Paths.Count -eq 0 -and -not (Test-Path -LiteralPath $stateFile)) 'Retry failed to recover partial rollback.'
+    $Action = 'Restore'
+    $null = Invoke-FastApiDefender
+    Assert ($model.Extensions.Count -eq 0 -and -not (Test-Path -LiteralPath $stateFile)) 'Retry after failed rollback did not recover.'
 
     foreach ($failure in 'IgnoreRemove', 'FailRemove', 'FailRead') {
         Reset-Case "restore-$failure"
-        Invoke-FastApiDefender
-        if ($failure -eq 'FailRead') { $model.FailRead = $model.Reads + 2 }
-        else { $model[$failure] = 'q:\fastapi' }
+        $null = Invoke-FastApiDefender
+        if ($failure -eq 'FailRead') { $model.FailRead = $model.Reads + 2 } else { $model[$failure] = 'pyc' }
         $Action = 'Restore'
         Expect-Failure { Invoke-FastApiDefender } $(if ($failure -eq 'FailRead') { 'read denied' } else { 'Restore failed' })
         Assert (Test-Path -LiteralPath $stateFile) 'Failed Restore deleted recoverable ownership.'
         $model.FailRead = 0; $model.IgnoreRemove = ''; $model.FailRemove = ''
-        Invoke-FastApiDefender
-        Assert ($model.Paths.Count -eq 0 -and -not (Test-Path -LiteralPath $stateFile)) 'Restore retry was not idempotent.'
+        $null = Invoke-FastApiDefender
+        Assert ($model.Extensions.Count -eq 0 -and -not (Test-Path -LiteralPath $stateFile)) 'Restore retry was not idempotent.'
     }
 
-    foreach ($failure in 'IgnoreRemove', 'FailRemove') {
-        Reset-Case "process-restore-$failure"
-        Invoke-FastApiDefender
-        $model[$failure] = 'q:\custom python\python-3.13.17\python.exe'
-        $Action = 'Restore'
-        Expect-Failure { Invoke-FastApiDefender } 'Restore failed'
-        Assert (Test-Path -LiteralPath $stateFile) 'Unverified process Restore discarded recovery state.'
-        Assert ($model.Paths.Count -eq 0 -and $model.Processes.Count -eq 1) 'Restore did not continue removing independent owned entries.'
-        $model.IgnoreRemove = ''; $model.FailRemove = ''
-        Invoke-FastApiDefender
-        Assert ($model.Processes.Count -eq 0 -and -not (Test-Path -LiteralPath $stateFile)) 'Process Restore retry failed.'
-    }
-
-    Reset-Case 'interrupted-apply'
-    New-Item -ItemType Directory -Path $StateDir | Out-Null
-    $targets = Get-DefenderTargets
-    $journal = @{ version = 1; python_version = $PythonVersion; paths = $targets.paths; processes = $targets.processes
-                  added_paths = $targets.paths; added_processes = $targets.processes }
-    Save-DefenderState $journal
-    $original = Get-Content -LiteralPath $stateFile -Raw
-    $model.Paths.Add('q:\fastapi') # Simulate a crash between the two additions.
-    $model.Processes.Add($targets.processes[0])
-    Invoke-FastApiDefender
-    Assert ((Get-Content -LiteralPath $stateFile -Raw) -eq $original) 'Interrupted Apply lost the original owner list.'
-    Assert (($model.Adds -join ',') -eq 'q:\hobl_bin\fast_api_resources') 'Recovery did not add only the missing owned path.'
-    Assert ($model.ProcessAdds.Count -eq 2 -and $model.ProcessAdds -notcontains $targets.processes[0]) 'Recovery re-adopted a process exclusion from the interrupted Apply.'
-    $WorkloadDrive = 'Q:'
-    Expect-Failure { Invoke-FastApiDefender } 'targets changed'
-    $Action = 'Restore'; Invoke-FastApiDefender
-    Assert ($model.Paths.Count + $model.Processes.Count -eq 0) 'Crash recovery failed.'
-
+    # 6. Crash recovery: write-ahead-only crash & missing-preexisting refusal.
     Reset-Case 'crash-before-add'
     New-Item -ItemType Directory -Path $StateDir | Out-Null
-    Save-DefenderState $journal
+    Save-DefenderState @{ version = 2; extensions = @('.pyc'); added_extensions = @('.pyc') }
     $Action = 'Restore'
-    Invoke-FastApiDefender
-    Assert ($model.Removes.Count -eq 0 -and -not (Test-Path -LiteralPath $stateFile)) 'Write-ahead-only crash did not recover without mutations.'
+    $null = Invoke-FastApiDefender
+    Assert ($model.ExtensionRemoves.Count -eq 0 -and -not (Test-Path -LiteralPath $stateFile)) 'Write-ahead-only crash did not recover cleanly.'
 
-    Reset-Case 'missing-preexisting' @('q:\fastapi')
-    Invoke-FastApiDefender
-    $null = $model.Paths.Remove('q:\fastapi')
+    Reset-Case 'missing-preexisting' @('.pyc')
+    $null = Invoke-FastApiDefender
+    $null = $model.Extensions.Remove('.pyc')
     Expect-Failure { Invoke-FastApiDefender } 'refusing to adopt'
-    Assert ($model.Adds -notcontains 'q:\fastapi') 'Reapply adopted a formerly pre-existing exclusion.'
+    Assert ($model.ExtensionAdds.Count -eq 0) 'Reapply adopted a formerly pre-existing .pyc exclusion.'
 
-    foreach ($property in 'MissingTarget', 'ReparseTarget') {
-        Reset-Case $property
-        $model[$property] = 'q:\fastapi'
-        Expect-Failure { Invoke-FastApiDefender } $(if ($property -eq 'MissingTarget') { 'missing' } else { 'reparse-point' })
-        Assert ($model.Reads -eq 0 -and $model.Adds.Count -eq 0) 'Unsafe target reached Defender.'
-        Reset-Case "process-$property"
-        $model[$property] = 'q:\hobl_bin\fast_api_resources\.venv-3.13.17\scripts\uv.exe'
-        Expect-Failure { Invoke-FastApiDefender } $(if ($property -eq 'MissingTarget') { 'missing' } else { 'reparse-point' })
-        Assert ($model.Reads -eq 0) 'Missing/reparse executable reached Defender.'
+    # 7. Strict extension validation & corrupt state guards.
+    foreach ($badExt in '.py', '.exe', 'exe', '*', '.pyc ', '') {
+        if ($badExt -eq '.pyc ') { continue }
+        $threw = $false
+        try { $null = Assert-DefenderExtension $badExt } catch { $threw = $_.Exception.Message -like '*non-.pyc*' }
+        Assert $threw "Assert-DefenderExtension accepted unsafe extension '$badExt'."
     }
-    Reset-Case 'unsafe-state'
+    Reset-Case 'unsafe-v2-state'
     New-Item -ItemType Directory -Path $StateDir | Out-Null
-    @{ version = 1; python_version = $PythonVersion; paths = @('q:\'); processes = $journal.processes
-       added_paths = @('q:\'); added_processes = @() } | ConvertTo-Json | Set-Content -LiteralPath $stateFile
+    @{ version = 2; extensions = @('.exe'); added_extensions = @('.exe') } | ConvertTo-Json | Set-Content -LiteralPath $stateFile
     $Action = 'Restore'
-    Expect-Failure { Invoke-FastApiDefender } 'non-FastAPI'
-    Assert ($model.Reads -eq 0 -and $model.Removes.Count -eq 0 -and (Test-Path -LiteralPath $stateFile)) 'Invalid journal reached Defender or was destroyed.'
+    Expect-Failure { Invoke-FastApiDefender } 'non-.pyc'
+    Assert ($model.Reads -eq 0 -and $model.ExtensionRemoves.Count -eq 0 -and (Test-Path -LiteralPath $stateFile)) 'Unsafe v2 state reached Defender or was deleted.'
     Set-Content -LiteralPath $stateFile -Value '{bad-json'
     Expect-Failure { Invoke-FastApiDefender } ''
-    Assert ($model.Removes.Count -eq 0 -and (Test-Path -LiteralPath $stateFile)) 'Corrupt journal was silently discarded.'
+    Assert ($model.ExtensionRemoves.Count -eq 0 -and (Test-Path -LiteralPath $stateFile)) 'Corrupt journal was silently discarded.'
 
-    Reset-Case 'foreign-ownership'
+    # 8. Backward-compatible Restore of legacy version 1 saved_state.json (and refusal to Apply v2 while v1 is pending).
+    Reset-Case 'legacy-v1-restore' @('.keep') @('Q:\fastapi', 'Q:\hobl_bin\fast_api_resources', 'Q:\unrelated') @(
+        'Q:\hobl_bin\fast_api_resources\.venv-3.13.17\scripts\python.exe',
+        'Q:\hobl_bin\fast_api_resources\.venv-3.13.17\scripts\uv.exe',
+        'Q:\keep\other.exe'
+    )
     New-Item -ItemType Directory -Path $StateDir | Out-Null
-    @{ version = 1; python_version = $PythonVersion; paths = $journal.paths; processes = $journal.processes
-       added_paths = @('q:\hobl_workloads\fast_api'); added_processes = @() } | ConvertTo-Json | Set-Content -LiteralPath $stateFile
-    $Action = 'Restore'
-    Expect-Failure { Invoke-FastApiDefender } 'ownership'
-    Assert ($model.Reads -eq 0 -and $model.Removes.Count -eq 0) 'Journal ownership escaped its recorded targets.'
-
-    foreach ($unsafe in 'python.exe', 'uv.exe', 'git.exe', 'q:\*\python.exe') {
-        Reset-Case ([guid]::NewGuid().ToString())
-        New-Item -ItemType Directory -Path $StateDir | Out-Null
-        $bad = @{ version = 1; python_version = $PythonVersion; paths = $journal.paths; processes = @($unsafe, $journal.processes[1])
-                  added_paths = @(); added_processes = @($unsafe) }
-        $bad | ConvertTo-Json | Set-Content -LiteralPath $stateFile
-        $Action = 'Restore'
-        Expect-Failure { Invoke-FastApiDefender } 'exact full'
-        Assert ($model.Reads -eq 0 -and $model.ProcessRemoves.Count -eq 0) 'Bare-name or git/wildcard process reached Defender.'
+    $legacyJournal = @{
+        version = 1
+        python_version = '3.13.17'
+        paths = @('q:\fastapi', 'q:\hobl_bin\fast_api_resources')
+        processes = @(
+            'q:\hobl_bin\fast_api_resources\.venv-3.13.17\scripts\python.exe',
+            'q:\hobl_bin\fast_api_resources\.venv-3.13.17\scripts\uv.exe'
+        )
+        added_paths = @('q:\fastapi', 'q:\hobl_bin\fast_api_resources')
+        added_processes = @(
+            'q:\hobl_bin\fast_api_resources\.venv-3.13.17\scripts\python.exe',
+            'q:\hobl_bin\fast_api_resources\.venv-3.13.17\scripts\uv.exe'
+        )
     }
+    Save-DefenderState $legacyJournal
+    # Applying v2 while v1 is pending must fail fast until Restore runs.
+    Expect-Failure { Invoke-FastApiDefender } 'Pending legacy Defender state'
+    Assert ($model.ExtensionAdds.Count -eq 0) 'v2 Apply proceeded while v1 state was pending.'
+    # Restore cleans up legacy v1 paths/processes without touching unrelated paths/processes or extensions.
+    $Action = 'Restore'
+    $legacyOut = @(Invoke-FastApiDefender) -join "`n"
+    Assert ($legacyOut -like 'Defender Restore verified; helper-owned paths:*processes:*') "Unexpected legacy v1 Restore output: $legacyOut"
+    Assert (($model.Paths -join '|') -eq 'Q:\unrelated') 'Legacy v1 Restore removed unrelated path.'
+    Assert (($model.Processes -join '|') -eq 'Q:\keep\other.exe') 'Legacy v1 Restore removed unrelated process.'
+    Assert (($model.Extensions -join '|') -eq '.keep' -and $model.ExtensionRemoves.Count -eq 0) 'Legacy v1 Restore touched extensions.'
+    Assert (-not (Test-Path -LiteralPath $stateFile)) 'Legacy v1 Restore did not remove saved_state.json.'
 
+    # 9. Reparse-point state directory & exclusive state.lock guards.
     Reset-Case 'state-reparse'
     $originalStateDir = (New-Item -ItemType Directory -Path (Join-Path $root 'real-state')).FullName
-    $journal | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $originalStateDir 'saved_state.json')
+    @{ version = 2; extensions = @('.pyc'); added_extensions = @('.pyc') } | ConvertTo-Json |
+        Set-Content -LiteralPath (Join-Path $originalStateDir 'saved_state.json')
     New-Item -ItemType Junction -Path $StateDir -Target $originalStateDir | Out-Null
     $Action = 'Restore'
     Expect-Failure { Invoke-FastApiDefender } 'reparse-point'
-    Assert ($model.Reads -eq 0 -and $model.Removes.Count -eq 0) 'Reparse recovery state reached Defender.'
-    [IO.Directory]::Delete($StateDir) # Remove only the junction, including on Windows PowerShell 5.1.
+    Assert ($model.Reads -eq 0 -and $model.ExtensionRemoves.Count -eq 0) 'Reparse recovery state reached Defender.'
+    [IO.Directory]::Delete($StateDir)
 
     Reset-Case 'lock'
     New-Item -ItemType Directory -Path $StateDir | Out-Null
     $held = [IO.File]::Open((Join-Path $StateDir 'state.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
     try { Expect-Failure { Invoke-FastApiDefender } '' }
     finally { $held.Dispose() }
-    Assert ($model.Reads -eq 0 -and $model.Adds.Count -eq 0) 'Concurrent transaction touched Defender.'
-    Write-Host "PASS PowerShell $($PSVersionTable.PSVersion): scoped Defender Apply/Restore, ownership, write-ahead recovery, failure verification and path/lock guards; all Defender cmdlets mocked."
+    Assert ($model.Reads -eq 0 -and $model.ExtensionAdds.Count -eq 0) 'Concurrent transaction touched Defender.'
+
+    Write-Host "PASS PowerShell $($PSVersionTable.PSVersion): .pyc-only Defender ExclusionExtension Apply/Restore, dot/nodot readback, ownership, rollback, legacy v1 recovery, and reparse/lock guards; all Defender cmdlets mocked."
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop
 }
