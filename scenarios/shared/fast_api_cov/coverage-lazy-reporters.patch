@@ -1,0 +1,100 @@
+Experimental delta against coverage.py 7.17.2 (https://github.com/coveragepy/coveragepy).
+Upstream source: Copyright 2001 Gareth Rees; Copyright 2004-2026 Ned Batchelder.
+Licensed under the Apache License, Version 2.0: https://www.apache.org/licenses/LICENSE-2.0
+Upstream notices: https://github.com/coveragepy/coveragepy/blob/7.17.2/NOTICE.txt
+
+--- a/coverage/control.py
++++ b/coverage/control.py
+@@ -21,7 +21,6 @@ from types import FrameType
+ from typing import IO, Any, ClassVar, cast
+ 
+ from coverage import env
+-from coverage.annotate import AnnotateReporter
+ from coverage.collector import Collector
+ from coverage.config import CoverageConfig, read_coverage_config
+ from coverage.context import combine_context_switchers, should_start_context_test_function
+@@ -37,10 +36,7 @@ from coverage.debug import (
+ from coverage.disposition import disposition_debug_msg
+ from coverage.exceptions import ConfigError, CoverageException, CoverageWarning, PluginError
+ from coverage.files import PathAliases, abs_file, relative_filename, set_relative_directory
+-from coverage.html import HtmlReporter
+ from coverage.inorout import InOrOut
+-from coverage.jsonreport import JsonReporter
+-from coverage.lcovreport import LcovReporter
+ from coverage.misc import (
+     DefaultValue,
+     bool_or_none,
+@@ -53,8 +49,6 @@ from coverage.patch import apply_patches
+ from coverage.plugin import FileReporter
+ from coverage.plugin_support import Plugins, TCoverageInit
+ from coverage.python import PythonFileReporter
+-from coverage.report import SummaryReporter
+-from coverage.report_core import render_report
+ from coverage.results import Analysis, analysis_from_file_reporter
+ from coverage.types import (
+     FilePath,
+@@ -68,7 +62,6 @@ from coverage.types import (
+     TMorfs,
+ )
+ from coverage.version import __url__
+-from coverage.xmlreport import XmlReporter
+ 
+ os = isolate_module(os)
+ 
+@@ -1173,6 +1166,8 @@ class Coverage(TConfigurable):
+             sort=sort,
+             format=output_format,
+         ):
++            from coverage.report import SummaryReporter
++
+             reporter = SummaryReporter(self)
+             return reporter.report(morfs, outfile=file)
+ 
+@@ -1203,6 +1198,8 @@ class Coverage(TConfigurable):
+             report_include=include,
+             report_contexts=contexts,
+         ):
++            from coverage.annotate import AnnotateReporter
++
+             reporter = AnnotateReporter(self)
+             reporter.report(morfs, directory=directory)
+ 
+@@ -1260,6 +1257,8 @@ class Coverage(TConfigurable):
+             html_skip_empty=skip_empty,
+             precision=precision,
+         ):
++            from coverage.html import HtmlReporter
++
+             reporter = HtmlReporter(self)
+             assert self._data is not None
+             with self._data.keep_db_open():
+@@ -1297,6 +1296,9 @@ class Coverage(TConfigurable):
+             report_contexts=contexts,
+             skip_empty=skip_empty,
+         ):
++            from coverage.report_core import render_report
++            from coverage.xmlreport import XmlReporter
++
+             return render_report(self.config.xml_output, XmlReporter(self), morfs, self._message)
+ 
+     def json_report(
+@@ -1335,6 +1337,9 @@ class Coverage(TConfigurable):
+             json_pretty_print=pretty_print,
+             json_show_contexts=show_contexts,
+         ):
++            from coverage.jsonreport import JsonReporter
++            from coverage.report_core import render_report
++
+             return render_report(self.config.json_output, JsonReporter(self), morfs, self._message)
+ 
+     def lcov_report(
+@@ -1364,6 +1369,9 @@ class Coverage(TConfigurable):
+             lcov_output=outfile,
+             report_contexts=contexts,
+         ):
++            from coverage.lcovreport import LcovReporter
++            from coverage.report_core import render_report
++
+             return render_report(self.config.lcov_output, LcovReporter(self), morfs, self._message)
+ 
+     def sys_info(self) -> Iterable[tuple[str, Any]]:

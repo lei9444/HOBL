@@ -456,6 +456,10 @@ class TraceLoopTests(unittest.TestCase):
             {'wsl': 'on', 'win_pcore_serial': 'on'},
             {'wsl': 'on', 'sentry_fast_git': 'on'},
             {'wsl': 'on', 'inline_snapshot_lazy': 'on'},
+            {'wsl': 'on', 'logfire_lazy': 'on'},
+            {'wsl': 'on', 'anyio_lazy': 'on'},
+            {'wsl': 'on', 'cov_lazy_reporters': 'on'},
+            {'wsl': 'on', 'uv_link_mode': 'hardlink'},
         ]
         original = self.values.copy()
         for options in cases:
@@ -750,7 +754,7 @@ class TraceLoopTests(unittest.TestCase):
                     self.assertEqual({name: getattr(self.scenario, name) for name in all_on}, expected)
                     profile_log, = (row for row in captured.output if f'opt_profile={profile};' in row)
                     logged = dict(item.split('=') for item in profile_log.split('effective switches: ')[1].split(', '))
-                    self.assertEqual(logged, {**expected, 'socketserver_wakeup': 'off', 'xdist_fast_discover': 'off', 'cov_fast_parser': 'off', 'cov_parallel_parse': 'off', 'win_direct_stdio': 'off', 'win_pcore_serial': 'off', 'sentry_fast_git': 'off', 'inline_snapshot_lazy': 'off', 'argon2_neon': 'off', 'python_dll_build': 'off', 'exec_priority': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'wsl': 'off', 'defender_exclude': 'off'})
+                    self.assertEqual(logged, {**expected, 'socketserver_wakeup': 'off', 'xdist_fast_discover': 'off', 'cov_fast_parser': 'off', 'cov_parallel_parse': 'off', 'win_direct_stdio': 'off', 'win_pcore_serial': 'off', 'sentry_fast_git': 'off', 'inline_snapshot_lazy': 'off', 'logfire_lazy': 'off', 'anyio_lazy': 'off', 'cov_lazy_reporters': 'off', 'uv_link_mode': 'default', 'argon2_neon': 'off', 'python_dll_build': 'off', 'exec_priority': 'off', 'cpu_only': 'off', 'ppm_tune': 'off', 'wsl': 'off', 'defender_exclude': 'off'})
                     self.assertEqual({name: self.values['fast_api', name] for name in all_on}, individual)
                     self.scenario.checkPrepStatus.assert_called_once_with(['fast_api13_py3_13_17'])
                     self.scenario.runTest()
@@ -879,25 +883,39 @@ class TraceLoopTests(unittest.TestCase):
 
     def test_wave2_windows_only_switches_independent_validation_and_forwarding(self):
         s = self.scenario
-        switches = ('cov_parallel_parse', 'win_direct_stdio', 'win_pcore_serial', 'sentry_fast_git', 'inline_snapshot_lazy')
+        switches = ('cov_parallel_parse', 'win_direct_stdio', 'win_pcore_serial', 'sentry_fast_git',
+                    'inline_snapshot_lazy', 'logfire_lazy', 'anyio_lazy', 'cov_lazy_reporters')
         for name in switches:
             self.assertEqual(self.values['fast_api', name], 'off')
+        self.assertEqual(self.values['fast_api', 'uv_link_mode'], 'default')
         for profile in ('custom', 'all', 'windows_only', 'stock'):
-            for val in ('off', 'on'):
-                with self.subTest(profile=profile, val=val):
-                    self.values.update({('fast_api', 'opt_profile'): profile, **{('fast_api', n): val for n in switches}})
+            for val, link_mode in (('off', 'default'), ('on', 'hardlink')):
+                with self.subTest(profile=profile, val=val, link_mode=link_mode):
+                    self.values.update({
+                        ('fast_api', 'opt_profile'): profile,
+                        ('fast_api', 'uv_link_mode'): link_mode,
+                        **{('fast_api', n): val for n in switches},
+                    })
                     s._call.reset_mock()
+                    s._upload.reset_mock()
                     with self.assertLogs(level='INFO') as captured:
                         s.setUp()
                     for name in switches:
                         self.assertEqual(getattr(s, name), val)
                         self.assertTrue(any(f'{name}={val}' in row for row in captured.output))
+                    self.assertEqual(s.uv_link_mode, link_mode)
+                    self.assertTrue(any(f'uv_link_mode={link_mode}' in row for row in captured.output))
+                    uploaded = {Path(call.args[0]).name for call in s._upload.call_args_list}
+                    for patch_name in ('logfire-lazy.patch', 'anyio-lazy.patch', 'coverage-lazy-reporters.patch'):
+                        self.assertIn(patch_name, uploaded)
                     s.runTest()
                     expected_frag = (f'-CovParallelParse {val} -WinDirectStdio {val} '
                                      f'-WinPcoreSerial {val} -SentryFastGit {val} '
-                                     f'-InlineSnapshotLazy {val}')
+                                     f'-InlineSnapshotLazy {val} '
+                                     f'-LogfireLazy {val} -AnyioLazy {val} '
+                                     f'-CovLazyReporters {val} -UvLinkMode {link_mode}')
                     self.assertTrue(all(expected_frag in cmd for cmd in self.commands('fast_api_run.ps1')))
-        for name in switches:
+        for name in (*switches, 'uv_link_mode'):
             original = self.values.copy()
             try:
                 self.values['fast_api', name] = 'ON'

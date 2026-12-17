@@ -49,7 +49,11 @@ param(
     [ValidateSet('off', 'on')][string]$WinDirectStdio = "off",
     [ValidateSet('off', 'on')][string]$WinPcoreSerial = "off",
     [ValidateSet('off', 'on')][string]$SentryFastGit = "off",
-    [ValidateSet('off', 'on')][string]$InlineSnapshotLazy = "off"
+    [ValidateSet('off', 'on')][string]$InlineSnapshotLazy = "off",
+    [ValidateSet('off', 'on')][string]$LogfireLazy = "off",
+    [ValidateSet('off', 'on')][string]$AnyioLazy = "off",
+    [ValidateSet('off', 'on')][string]$CovLazyReporters = "off",
+    [ValidateSet('default', 'hardlink', 'clone', 'copy')][string]$UvLinkMode = "default"
 )
 if ($PythonDllBuild -ne 'off' -and ($PythonVersion -ne '3.13.17' -or -not $WorkloadDrive)) {
     throw " ERROR - python_dll_build=$PythonDllBuild requires Python 3.13.17 and a private workload drive."
@@ -1264,7 +1268,9 @@ try {
         --socketserver-wakeup $SocketserverWakeup.ToLowerInvariant() `
         --xdist-fast-discover $XdistFastDiscover.ToLowerInvariant() --cov-fast-parser $CovFastParser.ToLowerInvariant() `
         --cov-parallel-parse $CovParallelParse.ToLowerInvariant() --win-pcore-serial $WinPcoreSerial.ToLowerInvariant() `
-        --sentry-fast-git $SentryFastGit.ToLowerInvariant() --inline-snapshot-lazy $InlineSnapshotLazy.ToLowerInvariant() 2>&1 | log
+        --sentry-fast-git $SentryFastGit.ToLowerInvariant() --inline-snapshot-lazy $InlineSnapshotLazy.ToLowerInvariant() `
+        --logfire-lazy $LogfireLazy.ToLowerInvariant() --anyio-lazy $AnyioLazy.ToLowerInvariant() `
+        --cov-lazy-reporters $CovLazyReporters.ToLowerInvariant() 2>&1 | log
     if ($LASTEXITCODE -ne 0) { throw " ERROR - Could not prepare coverage variant '$CovVariant'; refusing to run." }
     Remove-HoblPytestTemps $workload.Checkout
     $pcoreCpuSets = $null
@@ -1287,25 +1293,37 @@ try {
         $buildLog = "$LOG_DIR\fast_api_build.log"
         "Build output: $buildLog" | log
         $buildArgs = @('build', '--python', $venvPython, '--no-python-downloads', '--no-config', '--default-index', $env:PIP_INDEX_URL, '--system-certs')
-        if ($WinDirectStdio -eq 'on') {
-            $buildRun = Invoke-HoblDirectExec -FilePath $venvUv -ArgumentList $buildArgs -LogPath $buildLog -WorkingDirectory (Get-Location).Path -CpuSetIds $pcoreCpuSets
-            $buildTime = $buildRun.Seconds
-            $buildExitCode = $buildRun.ExitCode
-        } elseif ($WinPcoreSerial -eq 'on' -and $pcoreCpuSets -and $pcoreCpuSets.Length -gt 0) {
-            $null = [HoblDirectExec]::SetCurrentProcessCpuSets($pcoreCpuSets)
-            try {
+        $hadUvLinkMode = Test-Path Env:UV_LINK_MODE
+        $savedUvLinkMode = if ($hadUvLinkMode) { $env:UV_LINK_MODE } else { $null }
+        $effectiveUvLinkMode = $UvLinkMode.ToLowerInvariant()
+        if ($effectiveUvLinkMode -ne 'default') {
+            $env:UV_LINK_MODE = $effectiveUvLinkMode
+            "Using UV_LINK_MODE=$effectiveUvLinkMode for uv build" | log
+        }
+        try {
+            if ($WinDirectStdio -eq 'on') {
+                $buildRun = Invoke-HoblDirectExec -FilePath $venvUv -ArgumentList $buildArgs -LogPath $buildLog -WorkingDirectory (Get-Location).Path -CpuSetIds $pcoreCpuSets
+                $buildTime = $buildRun.Seconds
+                $buildExitCode = $buildRun.ExitCode
+            } elseif ($WinPcoreSerial -eq 'on' -and $pcoreCpuSets -and $pcoreCpuSets.Length -gt 0) {
+                $null = [HoblDirectExec]::SetCurrentProcessCpuSets($pcoreCpuSets)
+                try {
+                    $buildTime = (Measure-Command {
+                        & $venvUv build --python $venvPython --no-python-downloads --no-config --default-index $env:PIP_INDEX_URL --system-certs *> $buildLog
+                    }).TotalSeconds
+                    $buildExitCode = $LASTEXITCODE
+                } finally {
+                    $null = [HoblDirectExec]::SetCurrentProcessCpuSets($null)
+                }
+            } else {
                 $buildTime = (Measure-Command {
                     & $venvUv build --python $venvPython --no-python-downloads --no-config --default-index $env:PIP_INDEX_URL --system-certs *> $buildLog
                 }).TotalSeconds
                 $buildExitCode = $LASTEXITCODE
-            } finally {
-                $null = [HoblDirectExec]::SetCurrentProcessCpuSets($null)
             }
-        } else {
-            $buildTime = (Measure-Command {
-                & $venvUv build --python $venvPython --no-python-downloads --no-config --default-index $env:PIP_INDEX_URL --system-certs *> $buildLog
-            }).TotalSeconds
-            $buildExitCode = $LASTEXITCODE
+        } finally {
+            if ($hadUvLinkMode) { $env:UV_LINK_MODE = $savedUvLinkMode }
+            else { Remove-Item Env:UV_LINK_MODE -ErrorAction SilentlyContinue }
         }
         Write-RunPhaseMarker "phase.run_build.end"
         if ($buildExitCode -ne 0) {
@@ -1429,6 +1447,8 @@ test_time,$testTime
         --cov-parallel-parse $CovParallelParse.ToLowerInvariant() --win-pcore-serial $WinPcoreSerial.ToLowerInvariant() `
         --sentry-fast-git $SentryFastGit.ToLowerInvariant() --win-direct-stdio $WinDirectStdio.ToLowerInvariant() `
         --inline-snapshot-lazy $InlineSnapshotLazy.ToLowerInvariant() `
+        --logfire-lazy $LogfireLazy.ToLowerInvariant() --anyio-lazy $AnyioLazy.ToLowerInvariant() `
+        --cov-lazy-reporters $CovLazyReporters.ToLowerInvariant() --uv-link-mode $UvLinkMode.ToLowerInvariant() `
         --python-dll-build $PythonDllBuild --python-dll-build-sha256 $pythonDllBuildSha256 --python-dll-build-toolset $pythonDllBuildToolset `
         --trials (Join-Path $latestLogDir "fast_api_cov_trials.jsonl") `
         --receipt (Join-Path $LOG_DIR "fast_api_cov_receipt.json") --workers $Workers --loop $LoopNum --exit-code $testExitCode 2>&1 | log

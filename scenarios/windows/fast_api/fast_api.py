@@ -69,6 +69,10 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'win_pcore_serial', 'off', desc="Pin uv build and pytest controller to highest-EfficiencyClass P-cores via SetProcessDefaultCpuSets while resetting xdist workers to all cores (off, on); Windows-only, independent of opt_profile.", valOptions=['off', 'on'])
     Params.setDefault(module, 'sentry_fast_git', 'off', desc="Patch sentry_sdk.utils.get_git_revision() to read .git/HEAD and refs in pure Python with stock git fallback (off, on); Windows-only, independent of opt_profile.", valOptions=['off', 'on'])
     Params.setDefault(module, 'inline_snapshot_lazy', 'off', desc="Defer eager rich/executing/asttokens imports in inline-snapshot 0.35.4 pytest plugin until needed (off, on); Windows-only, independent of opt_profile.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'logfire_lazy', 'off', desc="Defer eager rich/opentelemetry/requests imports in logfire 5.3.0 pytest plugins and config plus pure-Python git HEAD lookup (off, on); Windows-only, independent of opt_profile.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'anyio_lazy', 'off', desc="Defer eager backend/symbol imports in anyio 4.14.2 package root and pytest plugin until needed (off, on); Windows-only, independent of opt_profile.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'cov_lazy_reporters', 'off', desc="Defer eager report module imports (html/xml/json/lcov/annotate/summary) in coverage 7.17.2 control.py until report methods run (off, on); Windows-only, independent of opt_profile.", valOptions=['off', 'on'])
+    Params.setDefault(module, 'uv_link_mode', 'default', desc="Optional UV_LINK_MODE passed to uv build (default, hardlink, clone, copy); Windows-only, independent of opt_profile.", valOptions=['default', 'hardlink', 'clone', 'copy'])
     Params.setDefault(module, 'argon2_neon', 'off', desc="Build and stage native Windows ARM64 NEON Argon2 CFFI binding from approved feed (off, on, pool); independent of opt_profile.", valOptions=['off', 'on', 'pool'])
     Params.setDefault(module, 'python_dll_build', 'off', desc="Build/cache Clang-CL 23 PGO+LTO python313.dll (clang_pgo, clang_hybrid_pgo, or clang_hybrid_pgo_ng with zlib-ng + -mcpu=native + -O3 + richer PGO) and temporarily swap into the private workload runtime (Windows ARM64 Python 3.13.17 + workload_drive only); independent of opt_profile.", valOptions=['off', 'clang_pgo', 'clang_hybrid_pgo', 'clang_hybrid_pgo_ng'])
     Params.setDefault(module, 'exec_priority', 'off', desc="Windows process priority/foreground mode for Build/Test (off, high, foreground, foreground_high); independent of opt_profile.", valOptions=['off', 'high', 'foreground', 'foreground_high'])
@@ -165,11 +169,15 @@ class FastApi(core.app_scenario.Scenario):
         self.cov_fast_parser = Params.get(self.module, 'cov_fast_parser')
         if self.cov_fast_parser not in ('off', 'on'):
             raise ValueError(f"{self.module}:cov_fast_parser must be 'off' or 'on'.")
-        for name in ('cov_parallel_parse', 'win_direct_stdio', 'win_pcore_serial', 'sentry_fast_git', 'inline_snapshot_lazy'):
+        for name in ('cov_parallel_parse', 'win_direct_stdio', 'win_pcore_serial', 'sentry_fast_git', 'inline_snapshot_lazy',
+                     'logfire_lazy', 'anyio_lazy', 'cov_lazy_reporters'):
             value = Params.get(self.module, name)
             if value not in ('off', 'on'):
                 raise ValueError(f"{self.module}:{name} must be 'off' or 'on'.")
             setattr(self, name, value)
+        self.uv_link_mode = Params.get(self.module, 'uv_link_mode')
+        if self.uv_link_mode not in ('default', 'hardlink', 'clone', 'copy'):
+            raise ValueError(f"{self.module}:uv_link_mode must be 'default', 'hardlink', 'clone', or 'copy'.")
         self.python_dll_build = Params.get(self.module, 'python_dll_build')
         if self.python_dll_build not in ('off', 'clang_pgo', 'clang_hybrid_pgo', 'clang_hybrid_pgo_ng'):
             raise ValueError(f"{self.module}:python_dll_build must be 'off', 'clang_pgo', 'clang_hybrid_pgo' or 'clang_hybrid_pgo_ng'.")
@@ -178,11 +186,14 @@ class FastApi(core.app_scenario.Scenario):
             raise ValueError(f"{self.module}:exec_priority must be 'off', 'high', 'foreground', or 'foreground_high'.")
         if self.wsl == 'on' and (
             self.python_dll_build != 'off' or self.argon2_neon != 'off' or self.exec_priority != 'off'
-            or 'on' in (self.cov_parallel_parse, self.win_direct_stdio, self.win_pcore_serial, self.sentry_fast_git, self.inline_snapshot_lazy)
+            or self.uv_link_mode != 'default'
+            or 'on' in (self.cov_parallel_parse, self.win_direct_stdio, self.win_pcore_serial, self.sentry_fast_git,
+                        self.inline_snapshot_lazy, self.logfire_lazy, self.anyio_lazy, self.cov_lazy_reporters)
         ):
             raise ValueError(
                 f"{self.module}:wsl=on requires python_dll_build=off, argon2_neon=off, exec_priority=off, "
-                f"cov_parallel_parse=off, win_direct_stdio=off, win_pcore_serial=off, sentry_fast_git=off and inline_snapshot_lazy=off."
+                f"cov_parallel_parse=off, win_direct_stdio=off, win_pcore_serial=off, sentry_fast_git=off, "
+                f"inline_snapshot_lazy=off, logfire_lazy=off, anyio_lazy=off, cov_lazy_reporters=off and uv_link_mode=default."
             )
         drive = Params.get(self.module, 'workload_drive').strip()
         if self.wsl == 'on':
@@ -269,7 +280,7 @@ class FastApi(core.app_scenario.Scenario):
             for name in windows_only:
                 setattr(self, name, 'off')
         logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,
-                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'socketserver_wakeup', 'xdist_fast_discover', 'cov_fast_parser', 'cov_parallel_parse', 'win_direct_stdio', 'win_pcore_serial', 'sentry_fast_git', 'inline_snapshot_lazy', 'argon2_neon', 'python_dll_build', 'exec_priority', 'cpu_only', 'ppm_tune', 'wsl', 'defender_exclude')))
+                     ", ".join(f"{name}={getattr(self, name)}" for name in (*optimizations, 'socketserver_wakeup', 'xdist_fast_discover', 'cov_fast_parser', 'cov_parallel_parse', 'win_direct_stdio', 'win_pcore_serial', 'sentry_fast_git', 'inline_snapshot_lazy', 'logfire_lazy', 'anyio_lazy', 'cov_lazy_reporters', 'uv_link_mode', 'argon2_neon', 'python_dll_build', 'exec_priority', 'cpu_only', 'ppm_tune', 'wsl', 'defender_exclude')))
         if not re.fullmatch(r'auto|[0-9]+', self.workers):
             raise ValueError(f"{self.module}:workers must be 'auto' or a non-negative integer.")
 
@@ -360,6 +371,7 @@ class FastApi(core.app_scenario.Scenario):
                      "xdist-workermanage-parallel-parse.patch", "xdist-dsession-defer-teardown.patch",
                      "xdist-remote-parallel-parse.patch", "xdist-remote-parallel-parse-tail.patch",
                      "xdist-win-pcore-worker.patch", "sentry-fast-git.patch", "inline-snapshot-lazy.patch",
+                     "logfire-lazy.patch", "anyio-lazy.patch", "coverage-lazy-reporters.patch",
                      "hobl_argon2_neon.py", "argon2-blamka-round-neon.h", "argon2-opt-neon.c",
                      "hobl_py313_dll_lab.py", "cpython-313-win-hybrid-mimalloc-raw.patch"):
             self._upload(os.path.join("scenarios", "shared", "fast_api_cov", name), self.target, check_modified=False)
@@ -559,6 +571,8 @@ class FastApi(core.app_scenario.Scenario):
                             f' -CovParallelParse {self.cov_parallel_parse} -WinDirectStdio {self.win_direct_stdio}'
                             f' -WinPcoreSerial {self.win_pcore_serial} -SentryFastGit {self.sentry_fast_git}'
                             f' -InlineSnapshotLazy {self.inline_snapshot_lazy}'
+                            f' -LogfireLazy {self.logfire_lazy} -AnyioLazy {self.anyio_lazy}'
+                            f' -CovLazyReporters {self.cov_lazy_reporters} -UvLinkMode {self.uv_link_mode}'
                             f' -Argon2Neon {self.argon2_neon}'
                             f' -PythonDllBuild {self.python_dll_build}'
                             f' -ExecPriority {self.exec_priority}'

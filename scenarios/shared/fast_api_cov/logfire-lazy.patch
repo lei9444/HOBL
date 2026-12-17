@@ -1,0 +1,1024 @@
+Experimental delta against logfire 5.3.0 (https://github.com/pydantic/logfire).
+The MIT License (Copyright (c) 2024 Pydantic Services Inc.).
+
+--- a/logfire/__init__.py
++++ b/logfire/__init__.py
+@@ -2,116 +2,130 @@
+ 
+ from __future__ import annotations
+ 
+-from typing import Any
+-
+-from logfire.propagate import attach_context, get_context
+-from logfire.sampling import SamplingOptions
+-
+-from . import variables as variables
+-from ._internal.auto_trace import AutoTraceModule
+-from ._internal.auto_trace.rewrite_ast import no_auto_trace
+-from ._internal.baggage import get_baggage, set_baggage
+-from ._internal.cli import logfire_info
+-from ._internal.config import (
+-    AdvancedOptions,
+-    CodeSource,
+-    ConsoleOptions,
+-    LocalVariablesOptions,
+-    MetricsOptions,
+-    PydanticPlugin,
+-    VariablesOptions,
+-    configure,
+-)
+-from ._internal.constants import LevelName
+-from ._internal.main import Logfire, LogfireSpan
+-from ._internal.scrubbing import ScrubbingOptions, ScrubMatch
+-from ._internal.stack_info import add_non_user_code_prefix
+-from ._internal.utils import suppress_instrumentation
+-from .integrations.logging import LogfireLoggingHandler
+-from .integrations.structlog import LogfireProcessor as StructlogProcessor
++from importlib import import_module
++from typing import TYPE_CHECKING, Any
++
+ from .version import VERSION
+ 
+-DEFAULT_LOGFIRE_INSTANCE: Logfire = Logfire()
+-span = DEFAULT_LOGFIRE_INSTANCE.span
+-instrument = DEFAULT_LOGFIRE_INSTANCE.instrument
+-force_flush = DEFAULT_LOGFIRE_INSTANCE.force_flush
+-log_slow_async_callbacks = DEFAULT_LOGFIRE_INSTANCE.log_slow_async_callbacks
+-install_auto_tracing = DEFAULT_LOGFIRE_INSTANCE.install_auto_tracing
+-instrument_pydantic = DEFAULT_LOGFIRE_INSTANCE.instrument_pydantic
+-instrument_pydantic_ai = DEFAULT_LOGFIRE_INSTANCE.instrument_pydantic_ai
+-instrument_monty = DEFAULT_LOGFIRE_INSTANCE.instrument_monty
+-instrument_asgi = DEFAULT_LOGFIRE_INSTANCE.instrument_asgi
+-instrument_wsgi = DEFAULT_LOGFIRE_INSTANCE.instrument_wsgi
+-instrument_fastapi = DEFAULT_LOGFIRE_INSTANCE.instrument_fastapi
+-instrument_openai = DEFAULT_LOGFIRE_INSTANCE.instrument_openai
+-instrument_openai_agents = DEFAULT_LOGFIRE_INSTANCE.instrument_openai_agents
+-instrument_anthropic = DEFAULT_LOGFIRE_INSTANCE.instrument_anthropic
+-instrument_google_genai = DEFAULT_LOGFIRE_INSTANCE.instrument_google_genai
+-instrument_litellm = DEFAULT_LOGFIRE_INSTANCE.instrument_litellm
+-instrument_dspy = DEFAULT_LOGFIRE_INSTANCE.instrument_dspy
+-instrument_print = DEFAULT_LOGFIRE_INSTANCE.instrument_print
+-instrument_asyncpg = DEFAULT_LOGFIRE_INSTANCE.instrument_asyncpg
+-instrument_httpx = DEFAULT_LOGFIRE_INSTANCE.instrument_httpx
+-instrument_celery = DEFAULT_LOGFIRE_INSTANCE.instrument_celery
+-instrument_requests = DEFAULT_LOGFIRE_INSTANCE.instrument_requests
+-instrument_psycopg = DEFAULT_LOGFIRE_INSTANCE.instrument_psycopg
+-instrument_django = DEFAULT_LOGFIRE_INSTANCE.instrument_django
+-instrument_flask = DEFAULT_LOGFIRE_INSTANCE.instrument_flask
+-instrument_starlette = DEFAULT_LOGFIRE_INSTANCE.instrument_starlette
+-instrument_litestar = DEFAULT_LOGFIRE_INSTANCE.instrument_litestar
+-instrument_aiohttp_client = DEFAULT_LOGFIRE_INSTANCE.instrument_aiohttp_client
+-instrument_aiohttp_server = DEFAULT_LOGFIRE_INSTANCE.instrument_aiohttp_server
+-instrument_sqlalchemy = DEFAULT_LOGFIRE_INSTANCE.instrument_sqlalchemy
+-instrument_sqlite3 = DEFAULT_LOGFIRE_INSTANCE.instrument_sqlite3
+-instrument_aws_lambda = DEFAULT_LOGFIRE_INSTANCE.instrument_aws_lambda
+-instrument_redis = DEFAULT_LOGFIRE_INSTANCE.instrument_redis
+-instrument_pymongo = DEFAULT_LOGFIRE_INSTANCE.instrument_pymongo
+-instrument_mysql = DEFAULT_LOGFIRE_INSTANCE.instrument_mysql
+-instrument_surrealdb = DEFAULT_LOGFIRE_INSTANCE.instrument_surrealdb
+-instrument_snowflake = DEFAULT_LOGFIRE_INSTANCE.instrument_snowflake
+-instrument_system_metrics = DEFAULT_LOGFIRE_INSTANCE.instrument_system_metrics
+-instrument_mcp = DEFAULT_LOGFIRE_INSTANCE.instrument_mcp
+-instrument_claude_agent_sdk = DEFAULT_LOGFIRE_INSTANCE.instrument_claude_agent_sdk
+-suppress_scopes = DEFAULT_LOGFIRE_INSTANCE.suppress_scopes
+-shutdown = DEFAULT_LOGFIRE_INSTANCE.shutdown
+-with_tags = DEFAULT_LOGFIRE_INSTANCE.with_tags
+-# with_trace_sample_rate = DEFAULT_LOGFIRE_INSTANCE.with_trace_sample_rate
+-with_settings = DEFAULT_LOGFIRE_INSTANCE.with_settings
+-url_from_eval = DEFAULT_LOGFIRE_INSTANCE.url_from_eval
+-forward_export_request = DEFAULT_LOGFIRE_INSTANCE.forward_export_request
+-forward_export_request_starlette = DEFAULT_LOGFIRE_INSTANCE.forward_export_request_starlette
+-
+-# Logging
+-log = DEFAULT_LOGFIRE_INSTANCE.log
+-trace = DEFAULT_LOGFIRE_INSTANCE.trace
+-debug = DEFAULT_LOGFIRE_INSTANCE.debug
+-info = DEFAULT_LOGFIRE_INSTANCE.info
+-notice = DEFAULT_LOGFIRE_INSTANCE.notice
+-warn = DEFAULT_LOGFIRE_INSTANCE.warn
+-warning = DEFAULT_LOGFIRE_INSTANCE.warning
+-error = DEFAULT_LOGFIRE_INSTANCE.error
+-fatal = DEFAULT_LOGFIRE_INSTANCE.fatal
+-exception = DEFAULT_LOGFIRE_INSTANCE.exception
+-
+-# Metrics
+-metric_counter = DEFAULT_LOGFIRE_INSTANCE.metric_counter
+-metric_histogram = DEFAULT_LOGFIRE_INSTANCE.metric_histogram
+-metric_up_down_counter = DEFAULT_LOGFIRE_INSTANCE.metric_up_down_counter
+-metric_gauge = DEFAULT_LOGFIRE_INSTANCE.metric_gauge
+-metric_counter_callback = DEFAULT_LOGFIRE_INSTANCE.metric_counter_callback
+-metric_gauge_callback = DEFAULT_LOGFIRE_INSTANCE.metric_gauge_callback
+-metric_up_down_counter_callback = DEFAULT_LOGFIRE_INSTANCE.metric_up_down_counter_callback
+-
+-# Variables
+-var = DEFAULT_LOGFIRE_INSTANCE.var
+-template_var = DEFAULT_LOGFIRE_INSTANCE.template_var
+-variables_get = DEFAULT_LOGFIRE_INSTANCE.variables_get
+-variables_push = DEFAULT_LOGFIRE_INSTANCE.variables_push
+-variables_push_types = DEFAULT_LOGFIRE_INSTANCE.variables_push_types
+-variables_validate = DEFAULT_LOGFIRE_INSTANCE.variables_validate
+-variables_push_config = DEFAULT_LOGFIRE_INSTANCE.variables_push_config
+-variables_pull_config = DEFAULT_LOGFIRE_INSTANCE.variables_pull_config
+-variables_build_config = DEFAULT_LOGFIRE_INSTANCE.variables_build_config
++if TYPE_CHECKING:
++    from ._internal.main import Logfire
++
++__version__ = VERSION
++
++_LAZY_MODULE_EXPORTS: dict[str, tuple[str, str | None]] = {
++    'attach_context': ('logfire.propagate', 'attach_context'),
++    'get_context': ('logfire.propagate', 'get_context'),
++    'SamplingOptions': ('logfire.sampling', 'SamplingOptions'),
++    'variables': ('logfire.variables', None),
++    'AutoTraceModule': ('logfire._internal.auto_trace', 'AutoTraceModule'),
++    'no_auto_trace': ('logfire._internal.auto_trace.rewrite_ast', 'no_auto_trace'),
++    'get_baggage': ('logfire._internal.baggage', 'get_baggage'),
++    'set_baggage': ('logfire._internal.baggage', 'set_baggage'),
++    'logfire_info': ('logfire._internal.cli', 'logfire_info'),
++    'AdvancedOptions': ('logfire._internal.config', 'AdvancedOptions'),
++    'CodeSource': ('logfire._internal.config', 'CodeSource'),
++    'ConsoleOptions': ('logfire._internal.config', 'ConsoleOptions'),
++    'LocalVariablesOptions': ('logfire._internal.config', 'LocalVariablesOptions'),
++    'MetricsOptions': ('logfire._internal.config', 'MetricsOptions'),
++    'PydanticPlugin': ('logfire._internal.config', 'PydanticPlugin'),
++    'VariablesOptions': ('logfire._internal.config', 'VariablesOptions'),
++    'configure': ('logfire._internal.config', 'configure'),
++    'LevelName': ('logfire._internal.constants', 'LevelName'),
++    'Logfire': ('logfire._internal.main', 'Logfire'),
++    'LogfireSpan': ('logfire._internal.main', 'LogfireSpan'),
++    'ScrubbingOptions': ('logfire._internal.scrubbing', 'ScrubbingOptions'),
++    'ScrubMatch': ('logfire._internal.scrubbing', 'ScrubMatch'),
++    'add_non_user_code_prefix': ('logfire._internal.stack_info', 'add_non_user_code_prefix'),
++    'suppress_instrumentation': ('logfire._internal.utils', 'suppress_instrumentation'),
++    'LogfireLoggingHandler': ('logfire.integrations.logging', 'LogfireLoggingHandler'),
++    'StructlogProcessor': ('logfire.integrations.structlog', 'LogfireProcessor'),
++}
++
++_DEFAULT_INSTANCE_METHODS: frozenset[str] = frozenset({
++    'span',
++    'instrument',
++    'force_flush',
++    'log_slow_async_callbacks',
++    'install_auto_tracing',
++    'instrument_pydantic',
++    'instrument_pydantic_ai',
++    'instrument_monty',
++    'instrument_asgi',
++    'instrument_wsgi',
++    'instrument_fastapi',
++    'instrument_openai',
++    'instrument_openai_agents',
++    'instrument_anthropic',
++    'instrument_google_genai',
++    'instrument_litellm',
++    'instrument_dspy',
++    'instrument_print',
++    'instrument_asyncpg',
++    'instrument_httpx',
++    'instrument_celery',
++    'instrument_requests',
++    'instrument_psycopg',
++    'instrument_django',
++    'instrument_flask',
++    'instrument_starlette',
++    'instrument_litestar',
++    'instrument_aiohttp_client',
++    'instrument_aiohttp_server',
++    'instrument_sqlalchemy',
++    'instrument_sqlite3',
++    'instrument_aws_lambda',
++    'instrument_redis',
++    'instrument_pymongo',
++    'instrument_mysql',
++    'instrument_surrealdb',
++    'instrument_snowflake',
++    'instrument_system_metrics',
++    'instrument_mcp',
++    'instrument_claude_agent_sdk',
++    'suppress_scopes',
++    'shutdown',
++    'with_tags',
++    'with_settings',
++    'url_from_eval',
++    'forward_export_request',
++    'forward_export_request_starlette',
++    'log',
++    'trace',
++    'debug',
++    'info',
++    'notice',
++    'warn',
++    'warning',
++    'error',
++    'fatal',
++    'exception',
++    'metric_counter',
++    'metric_histogram',
++    'metric_up_down_counter',
++    'metric_gauge',
++    'metric_counter_callback',
++    'metric_gauge_callback',
++    'metric_up_down_counter_callback',
++    'var',
++    'template_var',
++    'variables_get',
++    'variables_push',
++    'variables_push_types',
++    'variables_validate',
++    'variables_push_config',
++    'variables_pull_config',
++    'variables_build_config',
++})
++
++
++def _get_default_instance() -> Logfire:
++    inst = globals().get('DEFAULT_LOGFIRE_INSTANCE')
++    if inst is None:
++        from ._internal.main import Logfire as _Logfire
++
++        inst = _Logfire()
++        globals()['DEFAULT_LOGFIRE_INSTANCE'] = inst
++    return inst
+ 
+ 
+ def loguru_handler() -> Any:
+@@ -125,7 +139,26 @@ def loguru_handler() -> Any:
+     return {'sink': loguru.LogfireHandler(), 'format': '{message}'}
+ 
+ 
+-__version__ = VERSION
++def __getattr__(name: str) -> Any:
++    if name == 'DEFAULT_LOGFIRE_INSTANCE':
++        return _get_default_instance()
++    if name in _DEFAULT_INSTANCE_METHODS:
++        val = getattr(_get_default_instance(), name)
++        globals()[name] = val
++        return val
++    target = _LAZY_MODULE_EXPORTS.get(name)
++    if target is not None:
++        mod_name, attr_name = target
++        mod = import_module(mod_name)
++        val = mod if attr_name is None else getattr(mod, attr_name)
++        globals()[name] = val
++        return val
++    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
++
++
++def __dir__() -> list[str]:
++    return sorted(set(globals()) | set(__all__) | {'DEFAULT_LOGFIRE_INSTANCE'})
++
+ 
+ __all__ = (
+     'Logfire',
+--- a/logfire/testing.py
++++ b/logfire/testing.py
+@@ -4,20 +4,16 @@ from __future__ import annotations
+ 
+ import json
+ from dataclasses import dataclass
+-from typing import Any, cast
++from typing import TYPE_CHECKING, Any, cast
+ 
+ import pytest
+-from opentelemetry.sdk._logs.export import SimpleLogRecordProcessor
+-from opentelemetry.sdk.metrics.export import InMemoryMetricReader, MetricsData
+-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+-from opentelemetry.sdk.trace.id_generator import IdGenerator
+ 
+-import logfire
++if TYPE_CHECKING:
++    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
++    from opentelemetry.sdk.trace.id_generator import IdGenerator
+ 
+-from ._internal.config import METRICS_PREFERRED_TEMPORALITY
+-from ._internal.constants import ONE_SECOND_IN_NANOSECONDS
+-from ._internal.exporters.test import TestExporter, TestLogExporter
+-from ._internal.utils import SeededRandomIdGenerator
++    from ._internal.exporters.test import TestExporter, TestLogExporter
++    from ._internal.utils import SeededRandomIdGenerator
+ 
+ __all__ = [
+     'capfire',
+@@ -30,35 +26,42 @@ __all__ = [
+ ]
+ 
+ 
+-@dataclass(repr=True)
+-class IncrementalIdGenerator(IdGenerator):
+-    """Generate sequentially incrementing span/trace IDs for testing.
++def _make_incremental_id_generator() -> type[Any]:
++    from opentelemetry.sdk.trace.id_generator import IdGenerator
+ 
+-    Trace IDs start at 1 and increment by 1 each time.
+-    Span IDs start at 1 and increment by 1 each time.
+-    """
++    @dataclass(repr=True)
++    class IncrementalIdGenerator(IdGenerator):
++        """Generate sequentially incrementing span/trace IDs for testing.
++
++        Trace IDs start at 1 and increment by 1 each time.
++        Span IDs start at 1 and increment by 1 each time.
++        """
+ 
+-    trace_id_counter = 0
+-    span_id_counter = 0
++        trace_id_counter = 0
++        span_id_counter = 0
+ 
+-    def reset_trace_span_ids(self) -> None:  # pragma: no cover
+-        """Resets the trace and span ids."""
+-        self.trace_id_counter = 0
+-        self.span_id_counter = 0
++        def reset_trace_span_ids(self) -> None:  # pragma: no cover
++            """Resets the trace and span ids."""
++            self.trace_id_counter = 0
++            self.span_id_counter = 0
+ 
+-    def generate_span_id(self) -> int:
+-        """Generates a span id."""
+-        self.span_id_counter += 1
+-        if self.span_id_counter > 2**64 - 1:  # pragma: no branch
+-            raise OverflowError('Span ID overflow')  # pragma: no cover
+-        return self.span_id_counter
++        def generate_span_id(self) -> int:
++            """Generates a span id."""
++            self.span_id_counter += 1
++            if self.span_id_counter > 2**64 - 1:  # pragma: no branch
++                raise OverflowError('Span ID overflow')  # pragma: no cover
++            return self.span_id_counter
+ 
+-    def generate_trace_id(self) -> int:
+-        """Generates a trace id."""
+-        self.trace_id_counter += 1
+-        if self.trace_id_counter > 2**128 - 1:  # pragma: no branch
+-            raise OverflowError('Trace ID overflow')  # pragma: no cover
+-        return self.trace_id_counter
++        def generate_trace_id(self) -> int:
++            """Generates a trace id."""
++            self.trace_id_counter += 1
++            if self.trace_id_counter > 2**128 - 1:  # pragma: no branch
++                raise OverflowError('Trace ID overflow')  # pragma: no cover
++            return self.trace_id_counter
++
++    IncrementalIdGenerator.__module__ = __name__
++    IncrementalIdGenerator.__qualname__ = 'IncrementalIdGenerator'
++    return IncrementalIdGenerator
+ 
+ 
+ # Making this a dataclass causes errors in the process pool end-to-end tests
+@@ -72,7 +75,7 @@ class TimeGenerator:
+         self.ns_time = ns_time
+ 
+     def __call__(self) -> int:  # noqa: D102
+-        self.ns_time += ONE_SECOND_IN_NANOSECONDS
++        self.ns_time += 1_000_000_000
+         return self.ns_time
+ 
+     def __repr__(self) -> str:
+@@ -101,6 +104,16 @@ class CaptureLogfire:
+ @pytest.fixture
+ def capfire() -> CaptureLogfire:
+     """A fixture that returns a CaptureLogfire instance."""
++    from opentelemetry.sdk._logs.export import SimpleLogRecordProcessor
++    from opentelemetry.sdk.metrics.export import InMemoryMetricReader
++    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
++
++    import logfire
++
++    from ._internal.config import METRICS_PREFERRED_TEMPORALITY
++    from ._internal.exporters.test import TestExporter, TestLogExporter
++
++    id_gen_cls = __getattr__('IncrementalIdGenerator')
+     exporter = TestExporter()
+     metrics_reader = InMemoryMetricReader(preferred_temporality=METRICS_PREFERRED_TEMPORALITY)
+     time_generator = TimeGenerator()
+@@ -109,7 +122,7 @@ def capfire() -> CaptureLogfire:
+         send_to_logfire=False,
+         console=False,
+         advanced=logfire.AdvancedOptions(
+-            id_generator=IncrementalIdGenerator(),
++            id_generator=id_gen_cls(),
+             ns_timestamp_generator=time_generator,
+             log_record_processors=[SimpleLogRecordProcessor(log_exporter)],
+         ),
+@@ -122,6 +135,35 @@ def capfire() -> CaptureLogfire:
+ 
+ def get_collected_metrics(metrics_reader: InMemoryMetricReader) -> list[dict[str, Any]]:
+     """Get the collected metrics as a list of dictionaries."""
++    from opentelemetry.sdk.metrics.export import MetricsData
++
+     exported_metrics = json.loads(cast(MetricsData, metrics_reader.get_metrics_data()).to_json())
+     [resource_metric] = exported_metrics['resource_metrics']
+     return [metric for scope_metric in resource_metric['scope_metrics'] for metric in scope_metric['metrics']]
++
++
++def __getattr__(name: str) -> Any:
++    if name == 'IncrementalIdGenerator':
++        cls = _make_incremental_id_generator()
++        globals()[name] = cls
++        return cls
++    if name == 'TestExporter':
++        from ._internal.exporters.test import TestExporter
++
++        globals()[name] = TestExporter
++        return TestExporter
++    if name == 'TestLogExporter':
++        from ._internal.exporters.test import TestLogExporter
++
++        globals()[name] = TestLogExporter
++        return TestLogExporter
++    if name == 'SeededRandomIdGenerator':
++        from ._internal.utils import SeededRandomIdGenerator
++
++        globals()[name] = SeededRandomIdGenerator
++        return SeededRandomIdGenerator
++    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
++
++
++def __dir__() -> list[str]:
++    return sorted(set(globals()) | set(__all__) | {'get_collected_metrics'})
+--- a/logfire/_internal/__init__.py
++++ b/logfire/_internal/__init__.py
+@@ -4,11 +4,11 @@ We use the `_internal` module to discourage imports from outside the package,
+ and thereby avoid causing breaking changes when refactoring the package.
+ """
+ 
+-from opentelemetry.sdk.resources import Resource
++import sys
+ 
+-from logfire._internal.utils import platform_is_emscripten
++if sys.platform == 'emscripten':  # pragma: no cover
++    from opentelemetry.sdk.resources import Resource
+ 
+-if platform_is_emscripten():  # pragma: no cover
+     # Resource.create starts a thread, which is not supported in Emscripten.
+     # We have to patch it early like this because it gets called just by importing OTel logs modules.
+     Resource.create = Resource  # pyright: ignore[reportAttributeAccessIssue]
+--- a/logfire/_internal/auth.py
++++ b/logfire/_internal/auth.py
+@@ -10,14 +10,11 @@ from pathlib import Path
+ from typing import TypedDict, cast
+ from urllib.parse import urljoin
+ 
+-import requests
+-from rich.console import Console
+-from rich.prompt import IntPrompt
+ from typing_extensions import Self
+ 
+ from logfire.exceptions import LogfireConfigError
+ 
+-from .utils import UnexpectedResponse, read_toml_file
++from .utils import read_toml_file
+ 
+ HOME_LOGFIRE = Path.home() / '.logfire'
+ """Folder used to store global configuration, and user tokens."""
+@@ -169,6 +166,9 @@ class UserTokenCollection:
+                 f'{i}. {token} ({"expired" if token.is_expired else "valid"})'
+                 for i, token in enumerate(tokens_list, start=1)
+             )
++            from rich.console import Console
++            from rich.prompt import IntPrompt
++
+             int_choice = IntPrompt.ask(
+                 f'Multiple user tokens found. Please select one:\n{choices_str}\n',
+                 choices=[str(i) for i in range(1, len(tokens_list) + 1)],
+@@ -256,6 +256,10 @@ def request_device_code(session: requests.Session, base_api_url: str) -> tuple[s
+         The device code and the frontend URL to authenticate the device at, as a `NewDeviceFlow` dict.
+     """
+     machine_name = platform.uname()[1]
++    import requests
++
++    from .utils import UnexpectedResponse
++
+     device_auth_endpoint = urljoin(base_api_url, '/v1/device-auth/new/')
+     try:
+         res = session.post(device_auth_endpoint, params={'machine_name': machine_name}, timeout=_DEVICE_FLOW_TIMEOUT)
+@@ -281,6 +285,10 @@ def poll_for_token(session: requests.Session, device_code: str, base_api_url: st
+     Returns:
+         The user token.
+     """
++    import requests
++
++    from .utils import UnexpectedResponse
++
+     auth_endpoint = urljoin(base_api_url, f'/v1/device-auth/wait/{device_code}')
+     errors = 0
+     while True:
+--- a/logfire/_internal/config.py
++++ b/logfire/_internal/config.py
+@@ -23,14 +23,9 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
+ from urllib.parse import urljoin
+ from uuid import uuid4
+ 
+-import requests
+ from opentelemetry import trace
+ from opentelemetry._logs import NoOpLoggerProvider, set_logger_provider
+ from opentelemetry.environment_variables import OTEL_LOGS_EXPORTER, OTEL_METRICS_EXPORTER, OTEL_TRACES_EXPORTER
+-from opentelemetry.exporter.otlp.proto.http import Compression
+-from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
+-from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
+-from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+ from opentelemetry.metrics import NoOpMeterProvider, set_meter_provider
+ from opentelemetry.propagate import get_global_textmap, set_global_textmap
+ from opentelemetry.sdk import resources as otel_resources
+@@ -64,22 +59,17 @@ from opentelemetry.sdk.trace import (
+ from opentelemetry.sdk.trace.export import BatchSpanProcessor, SimpleSpanProcessor, SpanExporter
+ from opentelemetry.sdk.trace.id_generator import IdGenerator
+ from opentelemetry.sdk.trace.sampling import ParentBasedTraceIdRatio, Sampler
+-from rich.console import Console
+-from rich.prompt import Confirm, Prompt
+ from typing_extensions import Self, assert_type
+ 
+ from logfire._internal.auth import LOGFIRE_TOKEN_REGION_PATTERN, REGIONS
+ from logfire._internal.baggage import DirectBaggageAttributesSpanProcessor
+-from logfire._internal.collect_system_info import collect_package_info
+ from logfire.exceptions import LogfireConfigError
+ from logfire.sampling import SamplingOptions
+-from logfire.sampling._tail_sampling import TailSamplingProcessor
+ from logfire.variables.abstract import NoOpVariableProvider, VariableProvider
+ from logfire.version import VERSION
+ 
+ from ..propagate import NoExtractTraceContextPropagator, WarnOnExtractTraceContextPropagator
+ from ..types import ExceptionCallback
+-from .client import InvalidProjectName, LogfireClient, ProjectAlreadyExists
+ from .config_params import CompressionValues, ParamManager, PydanticPluginRecordValues, normalize_token
+ from .constants import (
+     ATTRIBUTES_CONFIG,
+@@ -93,36 +83,16 @@ from .constants import (
+     RESOURCE_ATTRIBUTES_VERSION,
+     LevelName,
+ )
+-from .exporters.console import (
+-    ConsoleColorsValues,
+-    ConsoleLogExporter,
+-    IndentedConsoleSpanExporter,
+-    ShowParentsConsoleSpanExporter,
+-    SimpleConsoleSpanExporter,
+-)
+ from .exporters.dynamic_batch import DynamicBatchSpanProcessor
+ from .exporters.logs import CheckSuppressInstrumentationLogProcessorWrapper, MainLogProcessorWrapper
+-from .exporters.otlp import (
+-    BodySizeCheckingOTLPSpanExporter,
+-    OTLPExporterHttpSession,
+-    QuietLogExporter,
+-    QuietSpanExporter,
+-    RetryFewerSpansSpanExporter,
+-    cleanup_disk_retryers,
+-    zstd_compress,
+-)
+ from .exporters.processor_wrapper import CheckSuppressInstrumentationProcessorWrapper, MainSpanProcessorWrapper
+-from .exporters.quiet_metrics import QuietMetricExporter
+ from .exporters.remove_pending import RemovePendingSpansExporter
+ from .exporters.test import TestExporter
+-from .forwarding import OTLPForwardingManager
+-from .http_transport import install_connection_policy
+ from .integrations.executors import instrument_executors
+ from .interactive import ask_or_default, ask_required, require_answer
+ from .logs import ProxyLoggerProvider
+ from .metrics import ProxyMeterProvider
+ from .scrubbing import NOOP_SCRUBBER, BaseScrubber, Scrubber, ScrubbingOptions
+-from .server_response import ServerResponseCallback, install_logfire_response_hook
+ from .stack_info import warn_at_user_stacklevel
+ from .tracer import OPEN_SPANS, PendingSpanProcessor, ProxyTracerProvider
+ from .utils import (
+@@ -137,10 +107,26 @@ from .utils import (
+ if TYPE_CHECKING:
+     from typing import TextIO
+ 
++    import requests
++
+     from logfire.variables import VariablesConfig
+     from logfire.variables.variable import TemplateVariable, Variable
+ 
++    from .client import LogfireClient
++    from .exporters.console import ConsoleColorsValues
+     from .main import Logfire
++    from .server_response import ServerResponseCallback
++
++
++class _EmptyOTLPForwardingManager:
++    def has_destinations(self) -> bool:
++        return False
++
++    def force_flush(self, timeout_millis: int = 30_000) -> bool:
++        return True
++
++    def shutdown(self, timeout_millis: int = 30_000, *, drain_queued: bool = True) -> bool:
++        return True
+ 
+ 
+ CREDENTIALS_FILENAME = 'logfire_credentials.json'
+@@ -1016,7 +1002,7 @@ class LogfireConfig(_LogfireConfigData):
+         self._variable_provider: VariableProvider = NoOpVariableProvider()
+         self._logger_provider = ProxyLoggerProvider(NoOpLoggerProvider())
+         _register_at_fork_resource_updates(self._tracer_provider, self._meter_provider, self._logger_provider)
+-        self._otlp_forwarding = OTLPForwardingManager([])
++        self._otlp_forwarding: Any = _EmptyOTLPForwardingManager()
+         self._variables: dict[str, Variable[Any] | TemplateVariable[Any, Any]] = {}
+         # This ensures that we only call OTEL's global set_tracer_provider once to avoid warnings.
+         self._has_set_providers = False
+@@ -1196,7 +1182,11 @@ class LogfireConfig(_LogfireConfigData):
+             user_deferred_processors: list[SpanProcessor] = []
+             main_multiprocessor = SynchronousMultiSpanProcessor()
+ 
+-            pending_span_exporter_types: tuple[type[SpanExporter], ...] = (TestExporter, SimpleConsoleSpanExporter)
++            pending_span_exporter_types: tuple[type[SpanExporter], ...] = (TestExporter,)
++            if self.console:
++                from .exporters.console import SimpleConsoleSpanExporter
++
++                pending_span_exporter_types += (SimpleConsoleSpanExporter,)
+             if self.advanced.pending_spans:
+                 pending_span_exporter_types += (RemovePendingSpansExporter,)
+ 
+@@ -1219,6 +1209,13 @@ class LogfireConfig(_LogfireConfigData):
+             log_record_processors = list(self.advanced.log_record_processors)
+ 
+             if self.console:
++                from .exporters.console import (
++                    ConsoleLogExporter,
++                    IndentedConsoleSpanExporter,
++                    ShowParentsConsoleSpanExporter,
++                    SimpleConsoleSpanExporter,
++                )
++
+                 if self.console.span_style == 'simple':  # pragma: no cover
+                     exporter_cls = SimpleConsoleSpanExporter
+                 elif self.console.span_style == 'indented':  # pragma: no cover
+@@ -1259,6 +1256,8 @@ class LogfireConfig(_LogfireConfigData):
+                     # If we don't have tokens or credentials from a file,
+                     # try initializing a new project and writing a new creds file.
+                     # note, we only do this if `send_to_logfire` is explicitly `True`, not 'if-token-present'
++                    from .client import LogfireClient
++
+                     client = LogfireClient.from_url(self.advanced.base_url, self.advanced.server_response_hook)
+                     credentials = LogfireCredentials.initialize_project(client=client)
+                     credentials.write_creds_file(self.data_dir)
+@@ -1314,6 +1313,20 @@ class LogfireConfig(_LogfireConfigData):
+                         thread = Thread(target=check_tokens, name='check_logfire_token')
+                         thread.start()
+ 
++                    from opentelemetry.exporter.otlp.proto.http import Compression
++                    from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
++                    from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
++                    from .exporters.otlp import (
++                        BodySizeCheckingOTLPSpanExporter,
++                        OTLPExporterHttpSession,
++                        QuietLogExporter,
++                        QuietSpanExporter,
++                        RetryFewerSpansSpanExporter,
++                        zstd_compress,
++                    )
++                    from .exporters.quiet_metrics import QuietMetricExporter
++                    from .server_response import install_logfire_response_hook
++
+                     use_zstd = self.advanced.compression == 'zstd'
+                     if use_zstd and zstd_compress is None:
+                         warn_at_user_stacklevel(
+@@ -1409,6 +1422,8 @@ class LogfireConfig(_LogfireConfigData):
+                     deferred_multi = SynchronousMultiSpanProcessor()
+                     for p in deferred_processors:
+                         deferred_multi.add_span_processor(p)
++                from logfire.sampling._tail_sampling import TailSamplingProcessor
++
+                 root_processor = TailSamplingProcessor(
+                     main_multiprocessor,
+                     self.sampling.tail,
+@@ -1433,6 +1448,8 @@ class LogfireConfig(_LogfireConfigData):
+             otlp_logs_exporter = os.getenv(OTEL_LOGS_EXPORTER, '').lower()
+ 
+             if (otlp_endpoint or otlp_traces_endpoint) and otlp_traces_exporter in ('otlp', ''):
++                from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
++
+                 add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
+ 
+             if (
+@@ -1440,9 +1457,13 @@ class LogfireConfig(_LogfireConfigData):
+                 and otlp_metrics_exporter in ('otlp', '')
+                 and metric_readers is not None
+             ):
++                from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
++
+                 metric_readers += [PeriodicExportingMetricReader(OTLPMetricExporter())]
+ 
+             if (otlp_endpoint or otlp_logs_endpoint) and otlp_logs_exporter in ('otlp', ''):
++                from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
++
+                 if emscripten:  # pragma: no cover
+                     # BatchLogRecordProcessor uses threads which fail in Pyodide / Emscripten
+                     logfire_log_processor = SimpleLogRecordProcessor(OTLPLogExporter())
+@@ -1533,10 +1554,15 @@ class LogfireConfig(_LogfireConfigData):
+             atexit.register(shutdown_otlp_forwarding)
+ 
+             previous_otlp_forwarding = self._otlp_forwarding
+-            self._otlp_forwarding = OTLPForwardingManager(
+-                otlp_forwarding_destinations,
+-                server_response_hook=self.advanced.server_response_hook,
+-            )
++            if otlp_forwarding_destinations:
++                from .forwarding import OTLPForwardingManager
++
++                self._otlp_forwarding = OTLPForwardingManager(
++                    otlp_forwarding_destinations,
++                    server_response_hook=self.advanced.server_response_hook,
++                )
++            else:
++                self._otlp_forwarding = _EmptyOTLPForwardingManager()
+             previous_otlp_forwarding.shutdown(0, drain_queued=False)
+             self._initialized = True
+ 
+@@ -1698,6 +1724,11 @@ class LogfireConfig(_LogfireConfigData):
+             )
+ 
+     def _initialize_credentials_from_token(self, token: str) -> LogfireCredentials | None:
++        import requests
++
++        from .http_transport import install_connection_policy
++        from .server_response import install_logfire_response_hook
++
+         session = requests.Session()
+         install_connection_policy(session)
+         install_logfire_response_hook(session, self.advanced.server_response_hook)
+@@ -1777,6 +1808,8 @@ def emit_configuration_span(config: LogfireConfig, logfire_instance: Logfire, *,
+     if not config.advanced.emit_configuration_span:
+         return
+ 
++    from logfire._internal.collect_system_info import collect_package_info
++
+     sampling = config.sampling
+     if isinstance(config.token, str):  # pragma: no cover
+         token_count = 1
+@@ -1858,7 +1891,9 @@ def patched_os_exit(code: int):  # pragma: no cover
+             config = config_ref()
+             if config is not None:
+                 config.force_flush()
+-        cleanup_disk_retryers()
++        otlp_mod = sys.modules.get('logfire._internal.exporters.otlp')
++        if otlp_mod is not None:
++            otlp_mod.cleanup_disk_retryers()
+     except:  # noqa  # weird errors can happen during shutdown, ignore them *all* with a bare except
+         pass
+     return original_os_exit(code)
+@@ -1927,6 +1962,8 @@ class LogfireCredentials:
+         Raises:
+             LogfireConfigError: If the token is invalid.
+         """
++        import requests
++
+         try:
+             response = session.get(
+                 urljoin(base_url, '/v1/info'),
+@@ -1989,6 +2026,9 @@ class LogfireCredentials:
+         project_message = 'projects'
+         filtered_projects = projects
+ 
++        from rich.console import Console
++        from rich.prompt import Prompt
++
+         console = Console(file=sys.stderr)
+ 
+         if organization is not None:
+@@ -2092,6 +2132,10 @@ class LogfireCredentials:
+         Raises:
+             LogfireConfigError: If there was an error creating projects.
+         """
++        from rich.prompt import Confirm, Prompt
++
++        from .client import InvalidProjectName, ProjectAlreadyExists
++
+         organizations: list[str] = [item['organization_name'] for item in client.get_user_organizations()]
+         if not organizations:
+             raise LogfireConfigError(
+@@ -2250,6 +2294,8 @@ class LogfireCredentials:
+         Raises:
+             LogfireConfigError: If there was an error on creating/configuring the project.
+         """
++        from rich.prompt import Confirm, Prompt
++
+         credentials: dict[str, Any] | None = None
+ 
+         print(
+@@ -2349,10 +2395,100 @@ def get_base_url_from_token(token: str, warn_unknown_region: bool = True) -> str
+     return REGIONS[region]['base_url']
+ 
+ 
++_NO_GIT_REPO = object()
++
++
++def _fast_git_revision_hash() -> Any:
++    if os.environ.get('GIT_DIR') or os.environ.get('GIT_WORK_TREE'):
++        return None
++    try:
++        cur = os.getcwd()
++    except OSError:
++        return None
++    git_dir = None
++    while True:
++        dot_git = os.path.join(cur, '.git')
++        if os.path.isdir(dot_git):
++            git_dir = dot_git
++            break
++        if os.path.isfile(dot_git):
++            try:
++                with open(dot_git, encoding='utf-8') as fh:
++                    line = fh.readline().strip()
++            except OSError:
++                return None
++            if not line.startswith('gitdir:'):
++                return None
++            target = line[7:].strip()
++            git_dir = target if os.path.isabs(target) else os.path.normpath(os.path.join(cur, target))
++            break
++        parent = os.path.dirname(cur)
++        if parent == cur:
++            return _NO_GIT_REPO
++        cur = parent
++    try:
++        with open(os.path.join(git_dir, 'HEAD'), encoding='utf-8') as fh:
++            head = fh.readline().strip()
++    except OSError:
++        return None
++    if not head:
++        return None
++    if len(head) in (40, 64) and all(ch in '0123456789abcdefABCDEF' for ch in head):
++        return head
++    if not head.startswith('ref:'):
++        return None
++    ref_name = head[4:].strip()
++    if not ref_name:
++        return None
++    common_dir = git_dir
++    commondir_file = os.path.join(git_dir, 'commondir')
++    if os.path.isfile(commondir_file):
++        try:
++            with open(commondir_file, encoding='utf-8') as fh:
++                rel = fh.readline().strip()
++            if rel:
++                common_dir = rel if os.path.isabs(rel) else os.path.normpath(os.path.join(git_dir, rel))
++        except OSError:
++            return None
++    ref_parts = ref_name.split('/')
++    for base in (git_dir, common_dir):
++        ref_path = os.path.join(base, *ref_parts)
++        if os.path.isfile(ref_path):
++            try:
++                with open(ref_path, encoding='utf-8') as fh:
++                    rev = fh.readline().strip()
++            except OSError:
++                return None
++            if len(rev) in (40, 64) and all(ch in '0123456789abcdefABCDEF' for ch in rev):
++                return rev
++            return None
++    packed = os.path.join(common_dir, 'packed-refs')
++    if os.path.isfile(packed):
++        try:
++            with open(packed, encoding='utf-8') as fh:
++                for raw_line in fh:
++                    if not raw_line or raw_line[0] in '#^':
++                        continue
++                    parts = raw_line.strip().split(' ', 1)
++                    if len(parts) == 2 and parts[1] == ref_name:
++                        rev = parts[0]
++                        if len(rev) in (40, 64) and all(ch in '0123456789abcdefABCDEF' for ch in rev):
++                            return rev
++        except OSError:
++            return None
++    return None
++
++
+ def get_git_revision_hash() -> str:
+     """Get the current git commit hash."""
+     import subprocess
+ 
++    fast = _fast_git_revision_hash()
++    if fast is _NO_GIT_REPO:
++        raise subprocess.CalledProcessError(128, ['git', 'rev-parse', 'HEAD'])
++    if isinstance(fast, str):
++        return fast
++
+     return (
+         subprocess.check_output(
+             ['git', 'rev-parse', 'HEAD'],
+--- a/logfire/_internal/config_params.py
++++ b/logfire/_internal/config_params.py
+@@ -17,7 +17,7 @@ from logfire.exceptions import LogfireConfigError
+ 
+ from . import config
+ from .constants import LevelName
+-from .exporters.console import ConsoleColorsValues
++ConsoleColorsValues = Literal['auto', 'always', 'never']
+ from .utils import read_toml_file
+ 
+ T = TypeVar('T')
+--- a/logfire/_internal/integrations/pytest.py
++++ b/logfire/_internal/integrations/pytest.py
+@@ -11,7 +11,6 @@ import os
+ from collections.abc import Generator
+ from typing import TYPE_CHECKING, Any
+ 
+-from opentelemetry.trace import StatusCode
+ 
+ if TYPE_CHECKING:
+     import pytest
+@@ -448,6 +447,8 @@ def pytest_runtest_makereport(
+     span.set_attribute('test.duration_ms', report.duration * 1000)
+ 
+     if report.failed:
++        from opentelemetry.trace import StatusCode
++
+         span.set_status(
+             StatusCode.ERROR,
+             f'{call.excinfo.typename}: {call.excinfo.value}' if call.excinfo else 'Test failed',  # pragma: no branch
+--- a/logfire/_internal/utils.py
++++ b/logfire/_internal/utils.py
+@@ -33,7 +33,6 @@ from opentelemetry.sdk.trace.id_generator import IdGenerator
+ from opentelemetry.sdk.util.instrumentation import InstrumentationScope
+ from opentelemetry.trace.status import Status
+ from opentelemetry.util import types as otel_types
+-from requests import RequestException, Response
+ 
+ from logfire._internal.stack_info import is_user_code
+ from logfire._internal.ulid import ulid
+@@ -176,39 +175,54 @@ def span_to_dict(span: ReadableSpan) -> ReadableSpanDict:
+     )
+ 
+ 
+-class UnexpectedResponse(RequestException):
+-    """An unexpected response was received from the server."""
++def _make_unexpected_response() -> type[Any]:
++    from requests import RequestException, Response
+ 
+-    response: Response  # pyright: ignore[reportIncompatibleVariableOverride]
++    class UnexpectedResponse(RequestException):
++        """An unexpected response was received from the server."""
+ 
+-    def __init__(self, response: Response) -> None:
+-        super().__init__(f'Unexpected response: {response.status_code}', response=response)
++        response: Response  # pyright: ignore[reportIncompatibleVariableOverride]
+ 
+-    def __str__(self) -> str:
+-        assert self.response is not None  # silence type checker
+-        try:
+-            body_json = self.response.json()
+-        except ValueError:
++        def __init__(self, response: Response) -> None:
++            super().__init__(f'Unexpected response: {response.status_code}', response=response)
++
++        def __str__(self) -> str:
++            assert self.response is not None  # silence type checker
+             try:
+-                body = self.response.text
+-            except ValueError:  # pragma: no cover
+-                body = '[binary data]'
+-        else:  # pragma: no cover
+-            body = json.dumps(body_json, indent=2)
+-        request = self.response.request
+-        return (
+-            f'Unexpected response {self.response.status_code}\n\n'
+-            f'{request.method} {request.url} —> {self.response.status_code}\n'
+-            f'body: {truncate_string(body, max_length=120)}\n'
+-            'If the error persists, please contact us. '
+-            '(See https://logfire.pydantic.dev/docs/help/ for contact information.)'
+-        )
+-
+-    @classmethod
+-    def raise_for_status(cls, response: Response) -> None:
+-        """Like the requests method, but raises a more informative exception."""
+-        if response.status_code not in range(200, 300):
+-            raise cls(response)
++                body_json = self.response.json()
++            except ValueError:
++                try:
++                    body = self.response.text
++                except ValueError:  # pragma: no cover
++                    body = '[binary data]'
++            else:  # pragma: no cover
++                body = json.dumps(body_json, indent=2)
++            request = self.response.request
++            return (
++                f'Unexpected response {self.response.status_code}\n\n'
++                f'{request.method} {request.url} —> {self.response.status_code}\n'
++                f'body: {truncate_string(body, max_length=120)}\n'
++                'If the error persists, please contact us. '
++                '(See https://logfire.pydantic.dev/docs/help/ for contact information.)'
++            )
++
++        @classmethod
++        def raise_for_status(cls, response: Response) -> None:
++            """Like the requests method, but raises a more informative exception."""
++            if response.status_code not in range(200, 300):
++                raise cls(response)
++
++    UnexpectedResponse.__module__ = __name__
++    UnexpectedResponse.__qualname__ = 'UnexpectedResponse'
++    return UnexpectedResponse
++
++
++def __getattr__(name: str) -> Any:
++    if name == 'UnexpectedResponse':
++        cls = _make_unexpected_response()
++        globals()[name] = cls
++        return cls
++    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+ 
+ 
+ READ_TOKEN_FILENAME = 'read_token.json'

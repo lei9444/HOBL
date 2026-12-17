@@ -151,6 +151,11 @@ if ($Case) {
         if ($env:PYTEST_PLUGINS -ne 'fixture_plugin' -or $env:PYTHONPATH -ne 'fixture_path') {
             throw 'Coverage overlay polluted the build environment.'
         }
+        $expectedLinkMode = if ($UvLinkMode -ne 'default') { $UvLinkMode } else { $null }
+        $actualLinkMode = if (Test-Path Env:UV_LINK_MODE) { $env:UV_LINK_MODE } else { $null }
+        if ($actualLinkMode -ne $expectedLinkMode) {
+            throw "Unexpected UV_LINK_MODE during uv build: $actualLinkMode"
+        }
         Record ('uv ' + ($args -join ' '))
         "$Case build output"
         if ($Case -eq 'BuildException') { throw 'injected build exception' }
@@ -202,8 +207,19 @@ if ($Case) {
                 $args[[array]::IndexOf($args, '--xdist-fast-loadgroup') + 1] -ne $XdistFastLoadgroup -or
                 $args[[array]::IndexOf($args, '--xdist-file-dispatch') + 1] -ne $XdistFileDispatch -or
                 $args[[array]::IndexOf($args, '--socketserver-wakeup') + 1] -ne $SocketserverWakeup -or
+                $args[[array]::IndexOf($args, '--logfire-lazy') + 1] -ne $LogfireLazy -or
+                $args[[array]::IndexOf($args, '--anyio-lazy') + 1] -ne $AnyioLazy -or
+                $args[[array]::IndexOf($args, '--cov-lazy-reporters') + 1] -ne $CovLazyReporters -or
                 $args[[array]::IndexOf($args, '--win-direct-git') + 1] -ne $WinDirectGit) {
                 throw 'Path variant options not passed to overlay preparation/finalization.'
+            }
+            if ($args[3] -eq 'finalize') {
+                if ($args[[array]::IndexOf($args, '--uv-link-mode') + 1] -ne $UvLinkMode) {
+                    throw 'UvLinkMode not passed to overlay finalization.'
+                }
+                if (Test-Path Env:UV_LINK_MODE) {
+                    throw 'UV_LINK_MODE leaked past uv build.'
+                }
             }
             if ($args[3] -eq 'prepare') {
                 Record 'cov.prepare'
@@ -359,6 +375,11 @@ if ($Case) {
     $WinPcoreSerial = 'off'
     $SentryFastGit = if ($Case -eq 'Selected') { 'on' } else { 'off' }
     $InlineSnapshotLazy = if ($Case -eq 'Selected') { 'on' } else { 'off' }
+    $LogfireLazy = if ($Case -eq 'Selected') { 'on' } else { 'off' }
+    $AnyioLazy = if ($Case -eq 'Selected') { 'on' } else { 'off' }
+    $CovLazyReporters = if ($Case -eq 'Selected') { 'on' } else { 'off' }
+    $UvLinkMode = if ($Case -eq 'Selected') { 'hardlink' } else { 'default' }
+    Remove-Item Env:UV_LINK_MODE -ErrorAction SilentlyContinue
     $WinDirectGit = if ($Case -eq 'Default') { 'off' } else { 'on' }
     $ProtobufUpb = if ($Case -eq 'SelectedSerial') { 'off' } else { 'on' }
     $Argon2Neon = if ($Case -eq 'Selected') { 'pool' } else { 'off' }
@@ -814,9 +835,9 @@ $bindSysmon = [scriptblock]::Create($runnerParameters + "`n`$CovSysmon")
 Assert ((& $bindSysmon) -eq 'on' -and (& $bindSysmon -CovSysmon off) -eq 'off') 'Sysmon defaults/override changed.'
 $bindFastExit = [scriptblock]::Create($runnerParameters + "`n`$XdistFastWorkerExit")
 Assert ((& $bindFastExit) -eq 'on' -and (& $bindFastExit -XdistFastWorkerExit off) -eq 'off') 'Fast worker exit defaults/override changed.'
-foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf', 'WinFastPlatform', 'WinLazyMimetypes', 'WinTimeoutWatchdog', 'WinVenvSymlink', 'AnyioThreadCache', 'CollectStatCache', 'XdistFastLoadgroup', 'XdistFileDispatch', 'WinDirectGit', 'Argon2Neon', 'SocketserverWakeup', 'XdistFastDiscover', 'CovFastParser', 'CovParallelParse', 'WinDirectStdio', 'WinPcoreSerial', 'SentryFastGit', 'InlineSnapshotLazy') {
+foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'PytestParallelRmrf', 'WinFastPlatform', 'WinLazyMimetypes', 'WinTimeoutWatchdog', 'WinVenvSymlink', 'AnyioThreadCache', 'CollectStatCache', 'XdistFastLoadgroup', 'XdistFileDispatch', 'WinDirectGit', 'Argon2Neon', 'SocketserverWakeup', 'XdistFastDiscover', 'CovFastParser', 'CovParallelParse', 'WinDirectStdio', 'WinPcoreSerial', 'SentryFastGit', 'InlineSnapshotLazy', 'LogfireLazy', 'AnyioLazy', 'CovLazyReporters') {
     $binding = [scriptblock]::Create($runnerParameters + "`n`$$name")
-    $default = if ($name -in 'Argon2Neon', 'SocketserverWakeup', 'XdistFastDiscover', 'CovFastParser', 'CovParallelParse', 'WinDirectStdio', 'WinPcoreSerial', 'SentryFastGit', 'InlineSnapshotLazy') { 'off' } else { 'on' }
+    $default = if ($name -in 'Argon2Neon', 'SocketserverWakeup', 'XdistFastDiscover', 'CovFastParser', 'CovParallelParse', 'WinDirectStdio', 'WinPcoreSerial', 'SentryFastGit', 'InlineSnapshotLazy', 'LogfireLazy', 'AnyioLazy', 'CovLazyReporters') { 'off' } else { 'on' }
     $override = if ($default -eq 'off') { 'on' } else { 'off' }
     $arguments = @{}; $arguments[$name] = $override
     Assert ((& $binding) -eq $default -and (& $binding @arguments) -eq $override) "$name runner binding/default incorrect."
@@ -825,6 +846,11 @@ foreach ($name in 'CovBulkCombine', 'PytestNoDoubleGc', 'PytestFastCtrlExit', 'P
     try { & $binding @arguments | Out-Null } catch { $rejected = $true }
     Assert $rejected "$name accepted invalid input."
 }
+$bindUvLinkMode = [scriptblock]::Create($runnerParameters + "`n`$UvLinkMode")
+Assert ((& $bindUvLinkMode) -eq 'default' -and (& $bindUvLinkMode -UvLinkMode hardlink) -eq 'hardlink' -and (& $bindUvLinkMode -UvLinkMode clone) -eq 'clone' -and (& $bindUvLinkMode -UvLinkMode copy) -eq 'copy') 'UvLinkMode runner binding/default incorrect.'
+$uvRejected = $false
+try { & $bindUvLinkMode -UvLinkMode invalid | Out-Null } catch { $uvRejected = $true }
+Assert $uvRejected 'UvLinkMode accepted invalid input.'
 
 # Live unit test for HoblDirectExec (CreateFileW + CreateProcessW + CommandLineToArgvW quoting + GetSystemCpuSetInformation + SetProcessDefaultCpuSets).
 & {

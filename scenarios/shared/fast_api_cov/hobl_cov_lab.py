@@ -159,6 +159,25 @@ INLINE_SNAPSHOT_FILES = {
     "inline_snapshot/_format.py": ("dea0147a0accc17f2150e4bf93f4e66275c8cc109e6e057d902f628d5e69a0c7", "beda5dcb2ae61d9d70301837d43fb040cd6cc431e0c57e746b0203754d2a6328"),
     "inline_snapshot/_problems.py": ("4dda982b845cd243eb3872e80406331c88e0b96de2a2caf3914d24be85501fe1", "aa8a9e8b44c7163c02fed1b62271ff7d48b458c5f57a02c86817f9575cfca479"),
 }
+LOGFIRE_LAZY_FILES = {
+    "logfire/__init__.py": ("c91b95c2e0e6804bed1e4d025ce69d3d2b049c8601a9769cb4635207dae14aaf", "5312974dbb87e45334031607de35e2104b60d5c5b9303a8863fb1bfe3c63c804"),
+    "logfire/testing.py": ("834a936e8b6be9bdad11f7006d6f4d9efded27d26962af3001fe4c5582e8613a", "3684db3842d70d34fdc52ec38ae23fc914b2f116971001a78e3de8584ca68e77"),
+    "logfire/_internal/__init__.py": ("2204ecca37763c2b960870b05bce16975d8f111e95b2d93cfc67ab82cf7a6917", "86bd13d8a2913c936b48721563f59a72fe0c34be3646c791075a6c5f9e52fc4e"),
+    "logfire/_internal/auth.py": ("fbfc3b01fda138c1979dfb9f604d3533a5ccf94b81a37c455af3efd13474d2d8", "e9d077e10a125f1fb4d17253ab41629a870e67e6907beed32f43b91ca2caa3be"),
+    "logfire/_internal/config.py": ("9e7ea19f636ee60c51914d1c6e805ca1cdcac9c3a911ed7f9df65ffb630be5c7", "11f021f27efd3f1c6fd3100a760f7466ecd1f422b7a4aa03780d67aabdf08b78"),
+    "logfire/_internal/config_params.py": ("22337598228ebdcabf36fd06cc79746aed0a97615a34ec9298346da135a2944e", "1089b2d840752a54f4840088a05336a08f40835ecd65ca3efa3c4b50431eabb5"),
+    "logfire/_internal/integrations/pytest.py": ("68dd51af53d8a8ce86ad7e57b1b5229bc0fd94e287370e7d6aaec9928423cfc9", "095fa451820e21c115301ca8d5b7968786a2875488ac0d1f72ee69f393b38561"),
+    "logfire/_internal/utils.py": ("1ead586c561a913cc0bdcede3120b549dec8ada76a9cd5ac74f049b7890d4d52", "a1f4ebcecaef69ed0515784eddcdd9eaaada302e928c45e11b64d2a1ec38725b"),
+}
+ANYIO_LAZY_FILES = {
+    "anyio/__init__.py": ("1e2b5421fcef0288d279a1d5989f6b167f24ff223adc6eacfe350bd900a17f85", "9dfa9b5236fd55e3915e46b5f6e4b92766cda869604db9044791dd9b810ca1e4"),
+    "anyio/abc/__init__.py": ("ea65a1725fe919786b8195473ff4c27ccbc85c83a9f66ae810533dd1f60253f5", "dbd04479c593297db3549bdd215e31cef9d1d75f798d6c8bdaa6b88acbda13d8"),
+    "anyio/pytest_plugin.py": ("a5a32923f54c3507f66e2af42dfbe03295d28982681c3cd674a5154f2a079af4", "a28a384edff68d38e78cdec819e8169a8689c5253890f6834ec51ed7f605f89c"),
+}
+COV_CONTROL_SHA256 = {
+    "stock": "f1448bd8b9237766d2f693c2626bb6888c4865e049b9f2b8f9ec3b29d1d4da3d",
+    "lazy_reporters": "b7d8c34845714f635e8a877f0571ad4a85ff0b34dae9d767c188dbb9230cd030",
+}
 PYTEST_MAIN_SHA256 = {
     "stock": "8ee2725057ff1811e2ae9ebdf1befb7518195f8f333f9f8ca024d76a4b80780e",
     "direct_collect": "8d390bfc92baf30af2dd56bf4acbd6362a7a6ae269fb26d1304864eb83605557",
@@ -629,7 +648,7 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
             argon2_neon="off", argon2_cache=None, argon2_index_url=None,
             socketserver_wakeup="off", xdist_fast_discover="off", cov_fast_parser="off",
             cov_parallel_parse="off", win_pcore_serial="off", sentry_fast_git="off",
-            inline_snapshot_lazy="off"):
+            inline_snapshot_lazy="off", logfire_lazy="off", anyio_lazy="off", cov_lazy_reporters="off"):
     if overlay.name not in VARIANTS:
         raise ValueError(f"Unknown coverage lab variant: {overlay.name}")
     if (cov_winabs not in ("off", "on") or realpath_variant not in ("off", "stock", "exact")
@@ -646,7 +665,7 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
                                                             xdist_fast_loadgroup, win_direct_git, xdist_file_dispatch,
                                                             socketserver_wakeup, xdist_fast_discover, cov_fast_parser,
                                                             cov_parallel_parse, win_pcore_serial, sentry_fast_git,
-                                                            inline_snapshot_lazy))):
+                                                            inline_snapshot_lazy, logfire_lazy, anyio_lazy, cov_lazy_reporters))):
         raise ValueError("Invalid Windows path optimization selection")
     if (cov_winabs != "off" or realpath_variant != "off" or proactor_wakeup != "off" or win_nt_finalpath != "off") and sys.platform != "win32":
         raise ValueError("Path optimizations require Windows")
@@ -683,6 +702,7 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
     check_source(coverage / "data.py", DATA_SHA256["off"])
     check_source(coverage / "parser.py", PARSER_SHA256["stock"])
     check_source(coverage / "python.py", COV_PYTHON_SHA256["stock"])
+    check_source(coverage / "control.py", COV_CONTROL_SHA256["stock"])
     git = shutil.which("git")
     if not git:
         raise FileNotFoundError("Git is required for the FastAPI coverage experiment")
@@ -733,6 +753,17 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
         source = Path(__file__).with_name("hobl_thread_cache.py")
         check_source(source, THREAD_HELPERS[source.name])
         shutil.copyfile(source, overlay / "anyio" / "_hobl_thread_cache.py")
+    if anyio_lazy == "on":
+        if not (overlay / "anyio").exists():
+            package = venv_package("anyio", "anyio", "4.14.2")
+            shutil.copytree(package, overlay / "anyio", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        for rel, (stock_hash, _) in ANYIO_LAZY_FILES.items():
+            check_source(overlay / rel, stock_hash)
+            target = overlay / rel
+            target.write_bytes(target.read_bytes().replace(b"\r\n", b"\n"))
+        apply_delta(git, overlay, overlay / "anyio" / "pytest_plugin.py", "anyio-lazy.patch", 1)
+        for rel, (_, patched_hash) in ANYIO_LAZY_FILES.items():
+            check_source(overlay / rel, patched_hash)
     if win_timeout_watchdog == "on":
         source = venv_package("pytest-timeout", "pytest_timeout.py", "2.4.0")
         check_source(source, THREAD_FILES["pytest_timeout.py"][0])
@@ -835,6 +866,11 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
         cov_python.write_bytes(cov_python.read_bytes().replace(b"\r\n", b"\n"))
         apply_delta(git, overlay, cov_python, "coverage-parallel-parse.patch", 1)
     check_source(cov_python, COV_PYTHON_SHA256["parallel_parse" if cov_parallel_parse == "on" else "stock"])
+    cov_control = overlay / "coverage" / "control.py"
+    if cov_lazy_reporters == "on":
+        cov_control.write_bytes(cov_control.read_bytes().replace(b"\r\n", b"\n"))
+        apply_delta(git, overlay, cov_control, "coverage-lazy-reporters.patch", 1)
+    check_source(cov_control, COV_CONTROL_SHA256["lazy_reporters" if cov_lazy_reporters == "on" else "stock"])
     if sentry_fast_git == "on":
         sentry_pkg = venv_package("sentry-sdk", "sentry_sdk", "2.70.0")
         check_source(sentry_pkg / "utils.py", SENTRY_UTILS_SHA256["stock"])
@@ -853,6 +889,17 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
             target.write_bytes(target.read_bytes().replace(b"\r\n", b"\n"))
         apply_delta(git, overlay, overlay / "inline_snapshot" / "pytest_plugin.py", "inline-snapshot-lazy.patch", 1)
         for rel, (_, patched_hash) in INLINE_SNAPSHOT_FILES.items():
+            check_source(overlay / rel, patched_hash)
+    if logfire_lazy == "on":
+        logfire_pkg = venv_package("logfire", "logfire", "5.3.0")
+        for rel, (stock_hash, _) in LOGFIRE_LAZY_FILES.items():
+            check_source(logfire_pkg.parent / rel, stock_hash)
+        shutil.copytree(logfire_pkg, overlay / "logfire", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        for rel in LOGFIRE_LAZY_FILES:
+            target = overlay / rel
+            target.write_bytes(target.read_bytes().replace(b"\r\n", b"\n"))
+        apply_delta(git, overlay, overlay / "logfire" / "__init__.py", "logfire-lazy.patch", 1)
+        for rel, (_, patched_hash) in LOGFIRE_LAZY_FILES.items():
             check_source(overlay / rel, patched_hash)
     check_source(engine, ENGINE_SHA256[report + ("+bulk" if cov_bulk_combine == "on" else "")])
     check_source(overlay / "coverage" / "data.py", DATA_SHA256[cov_bulk_combine])
@@ -893,14 +940,17 @@ def prepare(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup="
          "cov_parallel_parse": cov_parallel_parse,
          "win_pcore_serial": win_pcore_serial,
          "sentry_fast_git": sentry_fast_git,
-         "inline_snapshot_lazy": inline_snapshot_lazy}), encoding="utf-8")
+         "inline_snapshot_lazy": inline_snapshot_lazy,
+         "logfire_lazy": logfire_lazy,
+         "anyio_lazy": anyio_lazy,
+         "cov_lazy_reporters": cov_lazy_reporters}), encoding="utf-8")
     if "on" in (win_fast_platform, win_lazy_mimetypes,
                 win_timeout_watchdog, win_venv_symlink, anyio_thread_cache, collect_stat_cache,
                 xdist_fast_loadgroup, win_direct_git, xdist_file_dispatch):
         (overlay / "runtime_receipts").mkdir()
     shutil.copyfile(__file__, overlay / Path(__file__).name)
     (overlay / "source.txt").write_text(str(Path.cwd().resolve()), encoding="utf-8")
-    for package in ("coverage", "pytest_cov", "xdist", "_pytest", "pytest", "anyio", "sentry_sdk", "inline_snapshot"):
+    for package in ("coverage", "pytest_cov", "xdist", "_pytest", "pytest", "anyio", "sentry_sdk", "inline_snapshot", "logfire"):
         path = overlay / package
         if path.is_dir() and not compileall.compile_dir(path, quiet=1, force=True):
             raise RuntimeError(f"Cannot precompile the verified overlay package: {path}")
@@ -925,7 +975,7 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
              xdist_fast_loadgroup="off", win_direct_git="off", xdist_file_dispatch="off", argon2_neon="off",
              socketserver_wakeup="off", xdist_fast_discover="off", cov_fast_parser="off",
              cov_parallel_parse="off", win_pcore_serial="off", sentry_fast_git="off",
-             inline_snapshot_lazy="off"):
+             inline_snapshot_lazy="off", logfire_lazy="off", anyio_lazy="off", cov_lazy_reporters="off"):
     settings = json.loads((overlay / "settings.json").read_text(encoding="utf-8"))
     if settings != {"cov_winabs": cov_winabs, "realpath_variant": realpath_variant, "proactor_wakeup": proactor_wakeup,
                     "cov_numbits": cov_numbits, "cov_sqlite_keepopen": cov_sqlite_keepopen,
@@ -947,7 +997,10 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
                     "cov_parallel_parse": cov_parallel_parse,
                     "win_pcore_serial": win_pcore_serial,
                     "sentry_fast_git": sentry_fast_git,
-                    "inline_snapshot_lazy": inline_snapshot_lazy}:
+                    "inline_snapshot_lazy": inline_snapshot_lazy,
+                    "logfire_lazy": logfire_lazy,
+                    "anyio_lazy": anyio_lazy,
+                    "cov_lazy_reporters": cov_lazy_reporters}:
         raise ValueError("Overlay path settings do not match requested variants")
     report, reader = VARIANTS[overlay.name]
     engine = overlay / "pytest_cov" / "engine.py"
@@ -1007,7 +1060,7 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
     result["thread_sources"] = {relative: check_source(overlay / relative, digest)
                                 for relative, digest in thread_sources(settings).items()}
     for package, needed in (("_pytest", "on" in (pytest_no_double_gc, pytest_parallel_rmrf, collect_stat_cache, xdist_file_dispatch)),
-                            ("pytest", pytest_fast_ctrl_exit == "on"), ("anyio", anyio_thread_cache == "on"),
+                            ("pytest", pytest_fast_ctrl_exit == "on"), ("anyio", anyio_thread_cache == "on" or anyio_lazy == "on"),
                             ("pytest_timeout.py", win_timeout_watchdog == "on")):
         if (overlay / package).exists() != needed:
             raise ValueError(f"Unexpected pytest package staging: {package}")
@@ -1084,6 +1137,33 @@ def identity(overlay, cov_winabs="off", realpath_variant="off", proactor_wakeup=
         result["inline_snapshot_plugin_path"] = str(overlay / "inline_snapshot" / "pytest_plugin.py")
     elif (overlay / "inline_snapshot").exists():
         raise ValueError("Disabled inline_snapshot_lazy overlay must not contain inline_snapshot")
+    result["logfire_lazy"] = logfire_lazy
+    if logfire_lazy == "on":
+        result["logfire_lazy_hashes"] = {
+            rel: check_source(overlay / rel, patched_hash)
+            for rel, (_, patched_hash) in LOGFIRE_LAZY_FILES.items()
+        }
+        result["logfire_testing_path"] = str(overlay / "logfire" / "testing.py")
+    elif (overlay / "logfire").exists():
+        raise ValueError("Disabled logfire_lazy overlay must not contain logfire")
+    result["anyio_lazy"] = anyio_lazy
+    if anyio_lazy == "on":
+        result["anyio_lazy_hashes"] = {
+            rel: check_source(overlay / rel, patched_hash)
+            for rel, (_, patched_hash) in ANYIO_LAZY_FILES.items()
+        }
+        result["anyio_pytest_plugin_path"] = str(overlay / "anyio" / "pytest_plugin.py")
+    elif (overlay / "anyio").exists():
+        for rel, (stock_hash, _) in ANYIO_LAZY_FILES.items():
+            check_source(overlay / rel, stock_hash)
+    cov_control = overlay / "coverage" / "control.py"
+    cov_control_variant = "lazy_reporters" if cov_lazy_reporters == "on" else "stock"
+    result.update(
+        cov_lazy_reporters=cov_lazy_reporters,
+        cov_control_variant=cov_control_variant,
+        cov_control_sha256=check_source(cov_control, COV_CONTROL_SHA256[cov_control_variant]),
+        cov_control_path=str(cov_control),
+    )
     if win_nt_finalpath == "on":
         helper = overlay / "_hobl_finalpath_lab.py"
         result.update(finalpath_path=str(helper), finalpath_sha256=check_source(helper, FINALPATH_SHA256))
@@ -1422,6 +1502,30 @@ def pytest_sessionstart(session):
             raise RuntimeError(f"pytest loaded {loaded_isnap.__file__}, not the patched inline_snapshot overlay")
     elif (overlay / "inline_snapshot").exists():
         raise RuntimeError("Disabled inline_snapshot_lazy overlay must not contain inline_snapshot")
+    if settings["logfire_lazy"] == "on":
+        for rel, (_, patched_hash) in LOGFIRE_LAZY_FILES.items():
+            check_source(overlay / rel, patched_hash)
+        for mod_name, rel in (("logfire.testing", "logfire/testing.py"),
+                              ("logfire._internal.integrations.pytest", "logfire/_internal/integrations/pytest.py")):
+            loaded_lf = sys.modules.get(mod_name)
+            if loaded_lf is not None and Path(loaded_lf.__file__).resolve(strict=True) != overlay / rel:
+                raise RuntimeError(f"pytest loaded {loaded_lf.__file__}, not the patched {mod_name} overlay")
+    elif (overlay / "logfire").exists():
+        raise RuntimeError("Disabled logfire_lazy overlay must not contain logfire")
+    if settings["anyio_lazy"] == "on":
+        for rel, (_, patched_hash) in ANYIO_LAZY_FILES.items():
+            check_source(overlay / rel, patched_hash)
+        for mod_name, rel in (("anyio", "anyio/__init__.py"), ("anyio.pytest_plugin", "anyio/pytest_plugin.py")):
+            loaded_anyio = sys.modules.get(mod_name)
+            if loaded_anyio is not None and Path(loaded_anyio.__file__).resolve(strict=True) != overlay / rel:
+                raise RuntimeError(f"pytest loaded {loaded_anyio.__file__}, not the patched {mod_name} overlay")
+    elif (overlay / "anyio").exists():
+        for rel, (stock_hash, _) in ANYIO_LAZY_FILES.items():
+            check_source(overlay / rel, stock_hash)
+    cov_control_path = Path(import_module("coverage.control").__file__).resolve(strict=True)
+    if cov_control_path != overlay / "coverage" / "control.py":
+        raise RuntimeError(f"pytest loaded {cov_control_path}, not the requested coverage.control overlay")
+    check_source(cov_control_path, COV_CONTROL_SHA256["lazy_reporters" if settings["cov_lazy_reporters"] == "on" else "stock"])
     for name, (relative, _, hashes) in PYTEST_PATCHES.items():
         expected = overlay / relative
         if expected.exists():
@@ -1565,7 +1669,8 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
              python_dll_build="off", python_dll_build_sha256="", python_dll_build_toolset="",
              socketserver_wakeup="off", xdist_fast_discover="off", cov_fast_parser="off",
              cov_parallel_parse="off", win_pcore_serial="off", sentry_fast_git="off",
-             win_direct_stdio="off", inline_snapshot_lazy="off"):
+             win_direct_stdio="off", inline_snapshot_lazy="off", logfire_lazy="off",
+             anyio_lazy="off", cov_lazy_reporters="off", uv_link_mode="default"):
     expected = identity(overlay, cov_winabs, realpath_variant, proactor_wakeup, cov_numbits, cov_sqlite_keepopen,
                         xdist_parallel_start, xdist_early_exit, cov_buffered_lines, xdist_no_dup_cov, win_nt_finalpath, protobuf_upb,
                         cov_sysmon, xdist_fast_worker_exit,
@@ -1578,7 +1683,8 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
                         socketserver_wakeup=socketserver_wakeup, xdist_fast_discover=xdist_fast_discover,
                         cov_fast_parser=cov_fast_parser, cov_parallel_parse=cov_parallel_parse,
                         win_pcore_serial=win_pcore_serial, sentry_fast_git=sentry_fast_git,
-                        inline_snapshot_lazy=inline_snapshot_lazy)
+                        inline_snapshot_lazy=inline_snapshot_lazy, logfire_lazy=logfire_lazy,
+                        anyio_lazy=anyio_lazy, cov_lazy_reporters=cov_lazy_reporters)
     path = overlay / "loaded.json"
     if not path.is_file():
         raise ValueError("The pytest controller did not attest the requested coverage variant; see the test log")
@@ -1587,6 +1693,7 @@ def finalize(overlay, metrics, trials, receipt_path, workers, loop, exit_code, c
         raise ValueError("Controller coverage identity does not match the requested overlay")
     receipt.setdefault("exec_priority", (os.environ.get("HOBL_EXEC_PRIORITY") or "off").strip().lower())
     receipt["win_direct_stdio"] = win_direct_stdio
+    receipt["uv_link_mode"] = uv_link_mode
     exec_dir = overlay / "exec_priority_receipts"
     if exec_dir.is_dir():
         try:
@@ -1706,6 +1813,7 @@ if __name__ == "__main__":
     result.add_argument("--python-dll-build-sha256", default="")
     result.add_argument("--python-dll-build-toolset", default="")
     result.add_argument("--win-direct-stdio", choices=("off", "on"), default="off")
+    result.add_argument("--uv-link-mode", choices=("default", "hardlink", "clone", "copy"), default="default")
     for command in (prep, result):
         command.add_argument("--cov-winabs", choices=("off", "on"), default="off")
         command.add_argument("--realpath-variant", choices=("off", "stock", "exact"), default="off")
@@ -1741,6 +1849,9 @@ if __name__ == "__main__":
         command.add_argument("--win-pcore-serial", choices=("off", "on"), default="off")
         command.add_argument("--sentry-fast-git", choices=("off", "on"), default="off")
         command.add_argument("--inline-snapshot-lazy", choices=("off", "on"), default="off")
+        command.add_argument("--logfire-lazy", choices=("off", "on"), default="off")
+        command.add_argument("--anyio-lazy", choices=("off", "on"), default="off")
+        command.add_argument("--cov-lazy-reporters", choices=("off", "on"), default="off")
     args = parser.parse_args()
     try:
         if args.action == "prepare":
@@ -1755,7 +1866,7 @@ if __name__ == "__main__":
                     args.argon2_neon, args.argon2_cache, args.argon2_index_url,
                     args.socketserver_wakeup, args.xdist_fast_discover, args.cov_fast_parser,
                     args.cov_parallel_parse, args.win_pcore_serial, args.sentry_fast_git,
-                    args.inline_snapshot_lazy)
+                    args.inline_snapshot_lazy, args.logfire_lazy, args.anyio_lazy, args.cov_lazy_reporters)
         else:
             finalize(args.overlay.resolve(), args.metrics, args.trials, args.receipt,
                      args.workers, args.loop, args.exit_code, args.cov_winabs, args.realpath_variant, args.proactor_wakeup,
@@ -1769,6 +1880,7 @@ if __name__ == "__main__":
                      args.python_dll_build, args.python_dll_build_sha256, args.python_dll_build_toolset,
                      args.socketserver_wakeup, args.xdist_fast_discover, args.cov_fast_parser,
                      args.cov_parallel_parse, args.win_pcore_serial, args.sentry_fast_git,
-                     args.win_direct_stdio, args.inline_snapshot_lazy)
+                     args.win_direct_stdio, args.inline_snapshot_lazy, args.logfire_lazy,
+                     args.anyio_lazy, args.cov_lazy_reporters, args.uv_link_mode)
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f" ERROR - Coverage variant: {error}")
