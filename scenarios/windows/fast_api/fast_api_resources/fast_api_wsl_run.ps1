@@ -9,7 +9,7 @@ param(
     [ValidatePattern('\A(?:[A-Za-z0-9][A-Za-z0-9._-]{0,63})?\z')][string]$Distro = '',
     [Parameter(Mandatory)][ValidatePattern('\Afast_api13_wsl[A-Za-z0-9._-]*\.ready\z')][string]$PrepReceipt,
     [ValidateSet('off', 'on')][string]$CpuOnly = 'off',
-    [ValidateSet('stock', 'reuse', 'combined')][string]$CovVariant = 'combined',
+    [ValidateSet('stock', 'bitmap', 'reuse', 'combined')][string]$CovVariant = 'combined',
     [ValidateSet('off', 'on')][string]$CovNumbits = 'on',
     [ValidateSet('off', 'on')][string]$CovSqliteKeepopen = 'on',
     [ValidateSet('off', 'on')][string]$XdistParallelStart = 'on',

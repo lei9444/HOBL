@@ -75,7 +75,7 @@ while [ "$#" -gt 0 ]; do
                 0)
                     case "$1" in
                         "") POSITION=1 ;;
-                        stock|reuse|combined) COV_VARIANT="$1"; POSITION=1 ;;
+                        stock|bitmap|reuse|combined) COV_VARIANT="$1"; POSITION=1 ;;
                         /*)
                             # Legacy callers put the trace pair before the optional variant.
                             TRACE_DIR="$1"; POSITION=2; LEGACY_TRACE_FIRST=1
@@ -100,7 +100,7 @@ done
 VENV_NAME=".venv"
 if [ "$TARGET_PYTHON_VERSION" != "3.12.10" ]; then VENV_NAME=".venv-$TARGET_PYTHON_VERSION"; fi
 case "$COV_VARIANT" in
-    stock|reuse|combined) ;;
+    stock|bitmap|reuse|combined) ;;
     *) echo " ERROR - Invalid coverage variant: $COV_VARIANT"; exit 1 ;;
 esac
 if [ "$TRACE_DIR" = "''" ] || [ "$TRACE_TOKEN" = "''" ] ||

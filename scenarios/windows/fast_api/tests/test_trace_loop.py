@@ -30,11 +30,12 @@ class TraceLoopTests(unittest.TestCase):
             ('global', 'trace_filemode'): '1',
         }
         self.providers = 'CPU DiskIO FileIO hobl_phases.wprp power_light.wprp CPU'
-        params = SimpleNamespace(
+        self._params = params = SimpleNamespace(
             setDefault=lambda section, key, value, **kw: self.values.setdefault((section, key), value),
             get=lambda section, key, **kw: self.values.get((section, key), ''),
             getCalculated=lambda key: self.providers,
             dumpResolved=Mock(),
+            overrides={},
         )
         # Avoid importing unrelated UI/driver dependencies; execute the actual framework methods.
         tree = ast.parse((root / 'core' / 'app_scenario.py').read_text(encoding='utf-8-sig'))
@@ -236,11 +237,9 @@ class TraceLoopTests(unittest.TestCase):
 
     def test_defender_presets_and_resolved_drives_do_not_change_timed_runner_commands(self):
         s = self.scenario
-        volume = '11111111-2222-3333-4444-555555555555'
-        s._check_remote_file_exists = Mock(return_value=True)
         s._call.side_effect = lambda cmd, **kw: (
-            f'\\\\?\\Volume{{{volume}}}\\' if cmd[0] == 'mountvol.exe' else
-            f'G: \\\\?\\Volume{{{volume}}}\\' if 'fast_api_dev_drive.ps1' in cmd[1] else self.rpc(cmd, **kw))
+            'DEVDRIVE: G:\n' if '-Action Discover' in cmd[1] else
+            'PREPARED: READY\n' if '-Action CheckPrepared' in cmd[1] else self.rpc(cmd, **kw))
         self.values['fast_api', 'defender_exclude'] = 'on'
         for profile in ('custom', 'all', 'windows_only', 'stock'):
             for drive, resolved in (('', ''), ('F:', 'F:'), ('devdrive', 'G:')):
@@ -406,7 +405,7 @@ class TraceLoopTests(unittest.TestCase):
             if 'fast_api_defender.ps1' in cmd[1]:
                 events.append('restore')
                 return 'verified'
-            if 'fast_api_dev_drive.ps1' in cmd[1]:
+            if '-Action Discover' in cmd[1]:
                 events.append('drive-probe')
                 raise RuntimeError('new drive unavailable')
             return self.rpc(cmd, **kw)
@@ -798,11 +797,9 @@ class TraceLoopTests(unittest.TestCase):
 
     def test_python_dll_build_validation_uploads_and_forwarding(self):
         s = self.scenario
-        volume = '11111111-2222-3333-4444-555555555555'
-        s._check_remote_file_exists = Mock(return_value=True)
         s._call.side_effect = lambda command, **kw: (
-            '\\\\?\\Volume{%s}\\' % volume if command[0] == 'mountvol.exe' else
-            'F: \\\\?\\Volume{%s}\\' % volume if 'fast_api_dev_drive.ps1' in command[1] else self.rpc(command, **kw))
+            'DEVDRIVE: F:\n' if '-Action Discover' in command[1] else
+            'PREPARED: READY\n' if '-Action CheckPrepared' in command[1] else self.rpc(command, **kw))
         self.assertEqual(self.values['fast_api', 'python_dll_build'], 'off')
         for profile in ('custom', 'all', 'windows_only', 'stock'):
             for selection in ('off', 'clang_pgo', 'clang_hybrid_pgo', 'clang_hybrid_pgo_ng'):
@@ -1041,7 +1038,7 @@ class TraceLoopTests(unittest.TestCase):
         self.assertEqual(config['Output'], r'E:\hobl data\fast_api_001.etl')
         self.assertFalse(s.trace_started)
         self.assertFalse(self.commands('-start') or self.commands('-cancel'))
-        s._remote_make_dir.assert_not_called()
+        s._remote_make_dir.assert_called_once_with(s.target)
         s.createPrepStatusControlFile.assert_not_called()
         sources = [Path(call.args[0]).name for call in s._upload.call_args_list]
         self.assertIn('fast_api_trace.ps1', sources)
@@ -1138,37 +1135,34 @@ class TraceLoopTests(unittest.TestCase):
         self.values.update({('fast_api', 'trace_loop'): '2', ('fast_api', 'workload_drive'): 'F:',
                             ('fast_api', 'python_version'): '3.12.10'})
         s = self.scenario
-        volume = '11111111-2222-3333-4444-555555555555'
-        s._check_remote_file_exists = Mock(return_value=True)
-        s._call.side_effect = lambda command, **kw: ('\\\\?\\Volume{%s}\\' % volume
-                                                     if command[0] == 'mountvol.exe' else self.rpc(command, **kw))
+        s._call.side_effect = lambda command, **kw: (
+            'PREPARED: READY\n' if '-Action CheckPrepared' in command[1] else self.rpc(command, **kw))
         s.setUp()
-        s.checkPrepStatus.assert_called_once_with(['fast_api13_drive_v2_F_' + volume])
+        s.checkPrepStatus.assert_called_once_with(['fast_api13_drive_F'])
         sources = [Path(call.args[0]).name for call in s._upload.call_args_list]
+        self.assertIn('workload_drive.ps1', sources)
         self.assertIn('fast_api_trace.ps1', sources)
         self.assertIn('fast_api_runtime.py', sources)
         self.assertNotIn('fast_api_prep.ps1', sources)
-        s._remote_make_dir.assert_not_called()
+        s._remote_make_dir.assert_called_once_with(s.target)
         s.runTest()
         for runner in self.commands('fast_api_run.ps1'):
             self.assertIn('-WorkloadDrive F:', runner)
-            self.assertIn('-ExpectedVolumeId ' + volume, runner)
+            self.assertIn('-PrepMarker fast_api13_drive_F', runner)
 
     def test_selected_loop_and_discovered_devdrive_preserve_cached_environment(self):
         self.values.update({('fast_api', 'trace_loop'): '2', ('fast_api', 'workload_drive'): 'devdrive',
                             ('fast_api', 'python_version'): '3.12.10'})
         s = self.scenario
-        volume = '11111111-2222-3333-4444-555555555555'
-        s._check_remote_file_exists = Mock(return_value=True)
-        s._call.side_effect = lambda command, **kw: ('G: \\\\?\\Volume{%s}\\' % volume
-            if 'fast_api_dev_drive.ps1' in command[1] else self.rpc(command, **kw))
+        s._call.side_effect = lambda command, **kw: (
+            'DEVDRIVE: G:\n' if '-Action Discover' in command[1] else
+            'PREPARED: READY\n' if '-Action CheckPrepared' in command[1] else self.rpc(command, **kw))
         s._remote_make_dir.side_effect = lambda path, delete=False: self.assertFalse(delete)
         s.setUp()
-        s.checkPrepStatus.assert_called_once_with(['fast_api13_drive_v2_G_' + volume])
-        s._check_remote_file_exists.assert_called_once_with(
-            fr'G:\hobl_workloads\fast_api\.venv\fast_api13_drive_v2_G_{volume}.ready', in_exec_path=False)
+        s.checkPrepStatus.assert_called_once_with(['fast_api13_drive_G'])
+        self.assertEqual(len(self.commands('-Action CheckPrepared')), 1)
         sources = [Path(call.args[0]).name for call in s._upload.call_args_list]
-        for name in ('fast_api_dev_drive.ps1', 'fast_api_trace.ps1', 'fast_api_runtime.py', 'fast_api_run.ps1'):
+        for name in ('workload_drive.ps1', 'fast_api_trace.ps1', 'fast_api_runtime.py', 'fast_api_run.ps1'):
             self.assertIn(name, sources)
         self.assertNotIn('fast_api_prep.ps1', sources)
         self.assertTrue(all(Path(call.args[0]).suffix for call in s._upload.call_args_list))
@@ -1180,7 +1174,7 @@ class TraceLoopTests(unittest.TestCase):
         self.assertEqual([i + 1 for i, runner in enumerate(runners) if '-TraceConfig' in runner], [2])
         for runner in runners:
             self.assertIn('-WorkloadDrive G:', runner)
-            self.assertIn('-ExpectedVolumeId ' + volume, runner)
+            self.assertIn('-PrepMarker fast_api13_drive_G', runner)
             self.assertIn('-RequireDevDrive', runner)
             self.assertIn('-Workers auto', runner)
         self.assertIn(s.trace_config, runners[1])
@@ -1305,12 +1299,28 @@ class TraceLoopTests(unittest.TestCase):
 
     def test_invalid_cov_variant_fails_before_devdrive_or_upload(self):
         self.values['fast_api', 'workload_drive'] = 'devdrive'
-        for variant in ('', 'Combined', 'bitmap', 'stock -OtherOption'):
+        for variant in ('', 'Combined', 'invalid', 'stock -OtherOption'):
             with self.subTest(variant=variant), self.assertRaisesRegex(ValueError, 'cov_variant'):
                 self.values['fast_api', 'cov_variant'] = variant
                 self.scenario.setUp()
         self.scenario._call.assert_not_called()
         self.scenario._upload.assert_not_called()
+
+    def test_zero_profile_defaults_off_and_preserves_explicit_overrides(self):
+        s = self.scenario
+        self.values.update({('fast_api', 'opt_profile'): 'zero', ('fast_api', 'cov_variant'): 'bitmap',
+                            ('fast_api', 'realpath_variant'): 'exact'})
+        self._params.overrides = {'fast_api': {'cov_variant': 'bitmap', 'realpath_variant': 'exact'}}
+        try:
+            s.setUp()
+            self.assertEqual(s.cov_variant, 'bitmap')
+            self.assertEqual(s.realpath_variant, 'exact')
+            self.assertEqual(s.cov_numbits, 'off')
+            self.assertEqual(s.cov_sysmon, 'off')
+            self.assertEqual(s.xdist_file_dispatch, 'off')
+            self.assertEqual(s.cov_winabs, 'off')
+        finally:
+            self._params.overrides = {}
 
     def test_numbits_switch_validation_and_forwarding(self):
         for value in ('off', 'on'):
@@ -1491,36 +1501,35 @@ class TraceLoopTests(unittest.TestCase):
 
     def test_python_version_markers_receipts_and_prep_forwarding(self):
         s = self.scenario
-        volume = '11111111-2222-3333-4444-555555555555'
         self.assertEqual(self.values['fast_api', 'python_version'], '3.13.17')
         for drive in ('', 'F:', 'devdrive'):
             s._call.side_effect = lambda command, **kw: (
-                '\\\\?\\Volume{%s}\\' % volume if command[0] == 'mountvol.exe' else
-                'F: \\\\?\\Volume{%s}\\' % volume if 'fast_api_dev_drive.ps1' in command[1] else self.rpc(command, **kw))
+                'DEVDRIVE: F:\n' if '-Action Discover' in command[1] else
+                'PREPARED: READY\n' if '-Action CheckPrepared' in command[1] else self.rpc(command, **kw))
             for version in ('3.12.10', '3.13.17'):
                 for fresh in (False, True):
                     with self.subTest(drive=drive, version=version, fresh=fresh):
                         self.values.update({('fast_api', 'workload_drive'): drive, ('fast_api', 'python_version'): version})
                         suffix = '13' + ('_py' + version.replace('.', '_') if version != '3.12.10' else '')
                         if drive:
-                            suffix += '_drive_v2_F_' + volume
+                            suffix += '_drive_F'
                         venv = '.venv' if version == '3.12.10' else '.venv-' + version
                         s.checkPrepStatus.reset_mock()
                         s.checkPrepStatus.return_value = fresh
                         s.createPrepStatusControlFile.reset_mock()
-                        s._check_remote_file_exists = Mock(return_value=True)
                         s._call.reset_mock()
                         s.setUp()
                         s.checkPrepStatus.assert_called_once_with(['fast_api' + suffix])
                         if drive and not fresh:
-                            s._check_remote_file_exists.assert_called_once_with(
-                                fr'F:\hobl_workloads\fast_api\{venv}\fast_api{suffix}.ready', in_exec_path=False)
+                            check_cmds = self.commands('-Action CheckPrepared')
+                            self.assertEqual(len(check_cmds), 1)
+                            self.assertIn(f'{venv}\\Scripts\\python.exe', check_cmds[0])
                         if fresh:
                             s.createPrepStatusControlFile.assert_called_once_with(suffix)
                             prep, = self.commands('fast_api_prep.ps1')
                             self.assertIn('-PythonVersion ' + version, prep)
                             if drive:
-                                self.assertIn('-PrepReceipt fast_api' + suffix + '.ready', prep)
+                                self.assertIn('-WorkloadDrive F:', prep)
                         else:
                             s.createPrepStatusControlFile.assert_not_called()
                             self.assertFalse(self.commands('fast_api_prep.ps1'))

@@ -206,7 +206,7 @@ NUMBITS_SHA256 = {
     "stock": "f9fc2e82d8bad8b5378a1e6316270c051fb63ba86e8fbf49c49a358dd3ac653c",
     "int_or": "9bad73fc535c9cf585673228ba2f62ca1bce940f6de38455e4a60104a5408d7b",
 }
-VARIANTS = {"stock": ("stock", "stock"), "reuse": ("reuse", "stock"), "combined": ("reuse", "bitmap")}
+VARIANTS = {"stock": ("stock", "stock"), "bitmap": ("stock", "bitmap"), "reuse": ("reuse", "stock"), "combined": ("reuse", "bitmap")}
 TIMINGS = ("coverage_report_time_s", "coverage_bitmap_read_time_s")
 FINALPATH_SHA256 = "585ad4a9162b0690631d9bc764a35d8e64222cbd5c9a13163bc0fc90f396f3e8"
 WIN_STDLIB_SHA256 = "03e15af2d3aaa0820662864e078e93a69817b8a3341ba7be96bda54131d702f3"

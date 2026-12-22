@@ -4,11 +4,6 @@
 param(
     [string]$logFile = "",
     [string]$WorkloadDrive = "",
-    [string]$ExpectedVolumeId = "",
-    [switch]$RequireDevDrive,
-    # The host names the receipt; only accept a safe Windows basename here.
-    [ValidatePattern('\A(?!(?:con|prn|aux|nul|com[0-9]|lpt[0-9])\.)[a-zA-Z0-9_-]{1,249}\.ready\z')]
-    [string]$PrepReceipt,
     [ValidateSet('3.12.10', '3.13.17')][string]$PythonVersion = "3.13.17"
 )
 
@@ -443,9 +438,20 @@ set
 }
 
 Set-Content -Path $logFile -encoding utf8 "-- FastAPI prep started ($logSuffix version)"
-$layoutScript = Join-Path $PSScriptRoot 'fast_api_workload.ps1'
-$layoutArgs = @{ WorkloadDrive = $WorkloadDrive; ExpectedVolumeId = $ExpectedVolumeId; PythonVersion = $pyenvVersion; RequireDevDrive = $RequireDevDrive }
-if (-not (& $layoutScript @layoutArgs -ValidateOnly)) { throw " ERROR - Could not validate FastAPI workload paths." }
+. "$PSScriptRoot\workload_drive.ps1"
+try {
+    $workload = Resolve-WorkloadDrive -WorkloadDrive $WorkloadDrive -Scenario fast_api -MinFreeBytes 2GB
+    $workload.LogLines | log
+    Test-WorkloadWritable -Workload $workload
+} catch {
+    $_.Exception.Message | log
+    Exit 1
+}
+$venvName = if ($PythonVersion -eq '3.12.10') { '.venv' } else { ".venv-$PythonVersion" }
+$cloneParent = if ($workload.IsExplicit) { $workload.Root } else { "$scriptDrive\" }
+$repoDir = Join-Path $cloneParent "fastapi"
+$venvDir = if ($workload.IsExplicit) { Join-Path $workload.Root $venvName } else { "$scriptDrive\hobl_bin\fast_api_resources\$venvName" }
+$uvCacheDir = if ($workload.IsExplicit) { Join-Path $workload.Root "uv-cache" } else { "" }
 checkSetLocation $PSScriptRoot
 
 "Detected architecture: $arch (Processor: $processorArch)" | log
@@ -887,26 +893,57 @@ if ($whichPython) {
 pyenv versions | log
 
 # Machine-level installation is complete. Only FastAPI operations use the workload temp/cache.
-$workload = & $layoutScript @layoutArgs
-if (-not $workload) { throw " ERROR - Could not initialize FastAPI workload paths." }
+try {
+    Clear-WorkloadReceipt -Workload $workload
+    if ($workload.IsExplicit) {
+        if ((Test-Path -LiteralPath $repoDir) -and -not (Test-Path -LiteralPath (Join-Path $repoDir ".git") -PathType Container)) {
+            "Removing incomplete HOBL-owned checkout before re-cloning: $repoDir" | log
+            Remove-Item -LiteralPath $repoDir -Recurse -Force -ErrorAction Stop
+        }
+        if (-not (Test-Path -LiteralPath $workload.Root)) {
+            New-Item -ItemType Directory -Path $workload.Root -Force -ErrorAction Stop | Out-Null
+        }
+    }
+    Set-WorkloadTemp -Workload $workload
+    if ($uvCacheDir) {
+        New-Item -ItemType Directory -Path $uvCacheDir -Force -ErrorAction Stop | Out-Null
+    }
+} catch {
+    $msg = $_.Exception.Message
+    if ($msg -notmatch '^\s*ERROR\s*-\s*') { $msg = " ERROR - $msg" }
+    $msg | log
+    Exit 1
+}
+if ($workload.IsExplicit) {
+    [Environment]::SetEnvironmentVariable('PYTHONHOME', $null, 'Process')
+    [Environment]::SetEnvironmentVariable('PYTHONPATH', $null, 'Process')
+}
+$uvCacheLog = if ($uvCacheDir) { $uvCacheDir } elseif ($env:UV_CACHE_DIR) { $env:UV_CACHE_DIR } else { '<default>' }
+"FastAPI workload paths: checkout=$repoDir; venv=$venvDir; uv_cache=$uvCacheLog; temp=$env:TEMP" | log
+
 "-- Cloning git repo" | log
-git clone https://github.com/fastapi/fastapi.git $workload.Checkout
-checkGitClone $lastexitcode $workload.Checkout
+checkSetLocation $cloneParent
+git clone https://github.com/fastapi/fastapi.git
+checkGitClone $lastexitcode $repoDir
 
 "-- Checkout" | log
-checkSetLocation $workload.Checkout
+checkSetLocation $repoDir
 $targetVersion = "0.162.5"
 
 # Ensure tags are available for checkout when repo already exists
 git fetch --tags --force 2>$null | Out-Null
 
 if (-not (Test-Path ".git")) {
-    " ERROR - $($workload.Checkout) is not a git repository" | log
+    " ERROR - $repoDir is not a git repository" | log
     Exit 1
 }
 
 if ((git rev-parse -q --verify "refs/tags/$targetVersion" 2>$null) -and $LASTEXITCODE -eq 0) {
-    git checkout "tags/$targetVersion"
+    if ($workload.IsExplicit) {
+        git checkout --force "tags/$targetVersion"
+    } else {
+        git checkout "tags/$targetVersion"
+    }
     check($lastexitcode)
 } else {
     " ERROR - FastAPI tag not found: $targetVersion" | log
@@ -921,38 +958,31 @@ if ((git rev-parse -q --verify "refs/tags/$targetVersion" 2>$null) -and $LASTEXI
 # Packages live in this scenario's private venv directory, NOT in the shared pyenv
 # site-packages. This isolates fast_api's packages from any future `pyenv install`
 # (force or otherwise) from other scenarios, and from `pyenv global` switches.
-$venvDir = $workload.Venv
 $pyenvPythonRaw = (pyenv which python 2>$null)
 if (-not $pyenvPythonRaw) {
-    " ERROR - pyenv which python returned no path; pyenv install may have failed" | log
+    " ERROR - pyenv which python returned no path; shared pyenv install for $pyenvVersion may be missing or corrupt (python.exe absent). Repair pyenv on the DUT and re-run." | log
     Exit 1
 }
 $pyenvPython = $pyenvPythonRaw.Trim()
-if (-not (Test-Path $pyenvPython)) {
-    " ERROR - pyenv python not found at: $pyenvPython" | log
+if (-not (Test-Path -LiteralPath $pyenvPython -PathType Leaf)) {
+    " ERROR - pyenv python not found at '$pyenvPython'; shared pyenv install for $pyenvVersion appears corrupt. Repair pyenv on the DUT and re-run." | log
     Exit 1
 }
 "Base pyenv python: $pyenvPython" | log
-$basePython = $pyenvPython
-if ($WorkloadDrive) {
-    $runtimeTool = Join-Path $PSScriptRoot 'fast_api_runtime.py'
-    & $pyenvPython -I -S -B $runtimeTool stage $workload.Runtime $pyenvVersion 2>&1 | log
-    check($LASTEXITCODE)
-    $basePython = Join-Path $workload.Runtime 'python.exe'
-} else {
-    $currentPythonVersion = & $basePython --version
-    if ($currentPythonVersion -ne "Python $PythonVersion") {
-        " ERROR - Wrong pyenv Python version: $currentPythonVersion (expected $PythonVersion)." | log
-        Exit 1
-    }
+$currentPythonVersion = & $pyenvPython --version 2>&1
+"Current Python version: $currentPythonVersion ($pyenvPython)" | log
+if ($LASTEXITCODE -ne 0 -or $currentPythonVersion -ne "Python $PythonVersion") {
+    " ERROR - Wrong pyenv Python version: $currentPythonVersion (expected $PythonVersion)." | log
+    Exit 1
 }
+"Correct Python version ($pyenvVersion) is active" | log
 
 if (Test-Path -LiteralPath $venvDir) {
     "Removing existing venv to ensure clean rebuild: $venvDir" | log
     Remove-Item -LiteralPath $venvDir -Recurse -Force -ErrorAction Stop
 }
 "Creating venv at: $venvDir" | log
-& $basePython -m venv $venvDir
+& $pyenvPython -m venv $venvDir
 check($lastexitcode)
 
 $venvPython = Join-Path $venvDir "Scripts\python.exe"
@@ -962,12 +992,6 @@ if (-not (Test-Path $venvPython)) {
     Exit 1
 }
 "Venv python: $venvPython" | log
-if ($WorkloadDrive) {
-    $env:VIRTUAL_ENV = $venvDir
-    $env:PATH = "$venvDir\Scripts;$($workload.Runtime);$env:PATH"
-    & $venvPython -I -B $runtimeTool verify $workload.Runtime $pyenvVersion --venv $venvDir 2>&1 | log
-    check($LASTEXITCODE)
-}
 
 # Microsoft-managed devices block direct access to public PyPI (CISO Central Feed
 # Services policy). Install through the approved Microsoft package feed proxy instead.
@@ -989,16 +1013,21 @@ if (-not (Test-Path -LiteralPath $uvExe) -or -not (Test-Path -LiteralPath "uv.lo
     Exit 1
 }
 $dependencyFile = Join-Path $PSScriptRoot "fast_api_dependencies.txt"
+$uvCacheArgs = if ($uvCacheDir) { @('--cache-dir', $uvCacheDir) } else { @() }
 "Exporting test dependencies from the release's unchanged uv.lock..." | log
-& $uvExe export --frozen --offline --no-python-downloads --python $venvPython --no-dev --group tests --extra all --no-emit-project --format requirements.txt --output-file $dependencyFile --quiet
+& $uvExe export @uvCacheArgs --frozen --offline --no-python-downloads --python $venvPython --no-dev --group tests --extra all --no-emit-project --format requirements.txt --output-file $dependencyFile --quiet
 check($lastexitcode)
 & $venvPip install --index-url $pypiIndexUrl --require-hashes -r $dependencyFile
 check($lastexitcode)
 & $venvPip install --index-url $pypiIndexUrl --no-deps --editable .
 check($lastexitcode)
 
-if ($PrepReceipt) {
-    New-Item -ItemType File -Path (Join-Path $venvDir $PrepReceipt) -ErrorAction Stop | Out-Null
+try {
+    Write-WorkloadReceipt -Workload $workload
+    if ($workload.IsExplicit) { "Wrote workload prep receipt: $($workload.Receipt)" | log }
+} catch {
+    $_.Exception.Message | log
+    Exit 1
 }
 "-- FastAPI prep completed ($logSuffix version)" | log
 "Python version: $pyenvVersion installed successfully" | log

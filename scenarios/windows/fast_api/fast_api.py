@@ -14,6 +14,7 @@ import re
 import uuid
 import core.app_scenario
 from core.parameters import Params
+from utilities.open_source import workload_drive
 from utilities.ppm_tune_support import PpmTuning, parse_ppm_settings
 from datetime import datetime
 
@@ -31,10 +32,10 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'wsl', 'off', desc="Run inside a WSL2 distro's native Linux filesystem; independent of optimization presets.", valOptions=['off', 'on'])
     Params.setDefault(module, 'wsl_distro', '', desc="Optional installed WSL2 distro name; empty uses the DUT default.")
     Params.setDefault(module, 'defender_exclude', 'on', desc="Temporarily exclude only the .pyc file extension from Defender (ExclusionExtension = '.pyc'; no path or process exclusions); restore helper-owned entry after the run. Disabled in WSL.", valOptions=['off', 'on'])
-    Params.setDefault(module, 'opt_profile', 'custom', desc="Optimization preset; custom preserves individual switches, other presets override them.", valOptions=['custom', 'all', 'windows_only', 'stock'])
+    Params.setDefault(module, 'opt_profile', 'custom', desc="Optimization preset; custom preserves individual switches, zero starts preset switches off/stock unless overridden.", valOptions=['custom', 'all', 'windows_only', 'stock', 'zero'])
     Params.setDefault(module, 'workload_drive', '', desc="Optional DUT drive letter (e.g. E:) or 'devdrive' to require the DUT's only fixed, lettered Windows Dev Drive.")
     Params.setDefault(module, 'trace_loop', '0', desc="Capture combined ETL profiles only during this 1-based loop's Build/Test; 0 keeps whole-scenario tracing.")
-    Params.setDefault(module, 'cov_variant', 'combined', desc="Coverage report optimization variant.", valOptions=['stock', 'reuse', 'combined'])
+    Params.setDefault(module, 'cov_variant', 'combined', desc="Coverage report optimization variant.", valOptions=['stock', 'bitmap', 'reuse', 'combined'])
     Params.setDefault(module, 'cov_winabs', 'on', desc="Windows coverage abs_file optimization.", valOptions=['off', 'on'])
     Params.setDefault(module, 'realpath_variant', 'exact', desc="Windows CPython realpath implementation.", valOptions=['off', 'stock', 'exact'])
     Params.setDefault(module, 'proactor_wakeup', 'iocp', desc="Windows CPython Proactor wakeup implementation.", valOptions=['off', 'iocp'])
@@ -152,8 +153,8 @@ class FastApi(core.app_scenario.Scenario):
         if self.ppm_tune == 'on' and global_ppm:
             logging.info("fast_api: ppm_tune is owned by global:tools; skipping scenario Apply/Restore and using ppm_tune:* tool settings.")
         self.opt_profile = Params.get(self.module, 'opt_profile')
-        if self.opt_profile not in ('custom', 'all', 'windows_only', 'stock'):
-            raise ValueError(f"{self.module}:opt_profile must be 'custom', 'all', 'windows_only', or 'stock'.")
+        if self.opt_profile not in ('custom', 'all', 'windows_only', 'stock', 'zero'):
+            raise ValueError(f"{self.module}:opt_profile must be 'custom', 'all', 'windows_only', 'stock', or 'zero'.")
         self.python_version = Params.get(self.module, 'python_version')
         if self.python_version not in ('3.12.10', '3.13.17'):
             raise ValueError(f"{self.module}:python_version must be '3.12.10' or '3.13.17'.")
@@ -207,8 +208,8 @@ class FastApi(core.app_scenario.Scenario):
         self.trace_config = ""
         self.trace_pending = False
         self.cov_variant = Params.get(self.module, 'cov_variant')
-        if self.cov_variant not in ('stock', 'reuse', 'combined'):
-            raise ValueError(f"{self.module}:cov_variant must be 'stock', 'reuse', or 'combined'.")
+        if self.cov_variant not in ('stock', 'bitmap', 'reuse', 'combined'):
+            raise ValueError(f"{self.module}:cov_variant must be 'stock', 'bitmap', 'reuse', or 'combined'.")
         self.cov_winabs = Params.get(self.module, 'cov_winabs')
         self.realpath_variant = Params.get(self.module, 'realpath_variant')
         if self.cov_winabs not in ('off', 'on'):
@@ -272,7 +273,12 @@ class FastApi(core.app_scenario.Scenario):
             'win_timeout_watchdog': 'on', 'win_venv_symlink': 'on', 'win_direct_git': 'on',
         }
         optimizations = {**cross_platform, **windows_only}
-        if self.opt_profile != 'custom':
+        if self.opt_profile == 'zero':
+            overrides = getattr(Params, 'overrides', {}).get(self.module, {})
+            for name in optimizations:
+                if name not in overrides:
+                    setattr(self, name, 'stock' if name == 'cov_variant' else 'off')
+        elif self.opt_profile != 'custom':
             for name, enabled_value in optimizations.items():
                 enabled = self.opt_profile == 'all' or (self.opt_profile == 'windows_only' and name in windows_only)
                 setattr(self, name, enabled_value if enabled else ('stock' if name == 'cov_variant' else 'off'))
@@ -296,61 +302,47 @@ class FastApi(core.app_scenario.Scenario):
 
         self.target = f"{self.dut_exec_path}\\{self.resources}"
         source = os.path.join("scenarios", "windows", self.module, self.resources)
-        if drive and drive.lower() != 'devdrive' and not re.fullmatch(r'[A-Za-z]:', drive):
-            raise ValueError(f"{self.module}:workload_drive must be 'devdrive' or a DUT drive letter such as 'E:'.")
         self._recover_defender()
         if self.wsl == 'on':
             self._prepare_wsl(source)
             self._set_up_measurement(ppm_settings, global_ppm)
             return
-        require_dev_drive = drive.lower() == 'devdrive'
+
+        # Upload helper first so workload_drive discovery and CheckPrepared can run on the DUT.
+        self._remote_make_dir(self.target)
+        self._upload(workload_drive.HELPER_PS1, self.target, check_modified=False)
+        drive, require_dev_drive = workload_drive.resolve_workload_drive(self)
+        self.drive_arg = f" -WorkloadDrive {drive}" if drive else ""
+        self.run_drive_arg = f"{self.drive_arg} -RequireDevDrive" if require_dev_drive else self.drive_arg
+
         prep_suffix = self.prep_version
         if self.python_version != '3.12.10':
             prep_suffix += '_py' + self.python_version.replace('.', '_')
-        volume_receipt = None
-        self.drive_arg = ""
-        prep_arg = ""
         if drive:
-            if require_dev_drive:
-                probe = "fast_api_dev_drive.ps1"
-                self._remote_make_dir(self.target)
-                self._upload(os.path.join(source, probe), self.target, check_modified=False)
-                found = self._call(["pwsh", f'-NoProfile -NonInteractive -File "{self.target}\\{probe}"']).strip().splitlines()
-                if len(found) != 1:
-                    letters = ", ".join(line.partition(" ")[0] for line in found) or "none"
-                    raise RuntimeError(f"{self.module}:workload_drive=devdrive requires exactly one fixed, lettered "
-                                       f"Windows Dev Drive on the DUT; found {letters}. No drive was selected.")
-                identity = found[0]
-            else:
-                mount = self._call(["mountvol.exe", f"{drive.upper()}\\ /L"]).strip()
-                identity = f"{drive} {mount}"
-            match = re.fullmatch(r'([a-z]:) \\\\\?\\Volume\{([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\}\\', identity, re.I | re.ASCII)
-            if not match:
-                raise RuntimeError(f"Cannot identify the FastAPI workload volume for {drive}: {identity!r}")
-            drive, volume_id = match[1].upper(), match[2].lower()
-            prep_suffix += f"_drive_v2_{drive[0]}_{volume_id}"
-            self.drive_arg = f" -WorkloadDrive {drive} -ExpectedVolumeId {volume_id}"
-            if require_dev_drive:
-                self.drive_arg += " -RequireDevDrive"
-                logging.info("FastAPI selected Windows Dev Drive %s (%s) on the DUT", drive, volume_id)
-            receipt_name = f"{self.module}{prep_suffix}.ready"
-            volume_receipt = fr"{drive}\hobl_workloads\fast_api\{venv_name}\{receipt_name}"
-            prep_arg = f" -PrepReceipt {receipt_name}"
+            prep_suffix += f"_drive_{drive[0]}"
+        self.prep_marker = self.module + prep_suffix
 
-        logging.info("FastAPI prep marker: %s%s", self.module, prep_suffix)
-        needs_prep = self.checkPrepStatus([self.module + prep_suffix])
-        if volume_receipt and not needs_prep and self.prep_status_enable:
-            needs_prep = not self._check_remote_file_exists(volume_receipt, in_exec_path=False)
+        logging.info("FastAPI prep marker: %s", self.prep_marker)
+        needs_prep = bool(self.checkPrepStatus([self.prep_marker]))
+        if drive and not needs_prep and self.prep_status_enable:
+            required_paths = [
+                "fastapi\\.git",
+                "fastapi\\pyproject.toml",
+                "fastapi\\tests",
+                "fastapi\\scripts\\tests",
+                f"{venv_name}\\Scripts\\python.exe",
+                f"{venv_name}\\Scripts\\uv.exe",
+            ]
+            if not workload_drive.check_workload_prepared(self, drive, required_paths=required_paths):
+                needs_prep = True
 
         # A directory upload would delete the default .venv when preparing another drive.
-        files = ["fast_api_workload.ps1", f"{self.module}_run.ps1", "fast_api_venv_link.ps1"]
+        files = [f"{self.module}_run.ps1", "fast_api_venv_link.ps1"]
         if self.trace_loop:
             files.append("fast_api_trace.ps1")
         if drive:
             files.append("fast_api_runtime.py")
         if needs_prep:
-            if not require_dev_drive:
-                self._remote_make_dir(self.target)
             files.extend([f"{self.module}_prep.ps1", ".vsconfig_arm64", ".vsconfig_x64"])
         for name in files:
             self._upload(os.path.join(source, name), self.target, check_modified=False)
@@ -379,11 +371,9 @@ class FastApi(core.app_scenario.Scenario):
         if needs_prep:
             logging.info("Executing FastAPI prep; this may take 10-15 minutes...")
             try:
-                self._call(["pwsh", f"{self.target}\\{self.module}_prep.ps1 -PythonVersion {self.python_version}{self.drive_arg}{prep_arg}"])
+                self._call(["pwsh", f"{self.target}\\{self.module}_prep.ps1 -PythonVersion {self.python_version}{self.drive_arg}"])
             finally:
                 self._copy_data_from_remote(self.result_dir)
-            if volume_receipt and not self._check_remote_file_exists(volume_receipt, in_exec_path=False):
-                raise RuntimeError(f"FastAPI prep did not leave its success marker at {volume_receipt}.")
             self.createPrepStatusControlFile(prep_suffix)
 
         self._set_up_measurement(ppm_settings, global_ppm)
@@ -577,7 +567,8 @@ class FastApi(core.app_scenario.Scenario):
                             f' -PythonDllBuild {self.python_dll_build}'
                             f' -ExecPriority {self.exec_priority}'
                             f' -CpuOnly {self.cpu_only}'
-                            f'{self.drive_arg}{trace_arg}'], timeout=3600,
+                            f' -PrepMarker {self.prep_marker}'
+                            f'{self.run_drive_arg}{trace_arg}'], timeout=3600,
                             **({'priority': 'High'} if self.exec_priority in ('high', 'foreground_high') else {}))
             except Exception:
                 try:

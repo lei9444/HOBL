@@ -260,7 +260,7 @@ class HostTests(unittest.TestCase):
         self.assertFalse(s.trace_pending)
 
     def test_coverage_variant_validation_precedes_all_remote_operations(self):
-        for value in ('', 'Combined', 'bitmap', 'reuse;other'):
+        for value in ('', 'Combined', 'invalid', 'reuse;other'):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'cov_variant'):
                 self.values['mac_fast_api', 'cov_variant'] = value
                 self.scenario.setUp()
@@ -269,7 +269,7 @@ class HostTests(unittest.TestCase):
 
     def test_coverage_variants_upload_shared_files_without_directory_replacement(self):
         s = self.scenario
-        for variant in ('stock', 'reuse', 'combined'):
+        for variant in ('stock', 'bitmap', 'reuse', 'combined'):
             for fresh in (False, True):
                 with self.subTest(variant=variant, fresh=fresh):
                     self.values['mac_fast_api', 'cov_variant'] = variant

@@ -29,7 +29,7 @@ done
 case "$version" in 3.12.10|3.13.17) ;; *) echo " ERROR - Invalid Python version"; exit 1 ;; esac
 [[ $workers =~ ^(auto|[0-9]+)$ && $loop =~ ^[1-9][0-9]*$ ]] || { echo " ERROR - Invalid workers/loop"; exit 1; }
 [[ $cpu_only == on || $cpu_only == off ]] || { echo " ERROR - Invalid CPU mode"; exit 1; }
-[[ $variant == stock || $variant == reuse || $variant == combined ]] || { echo " ERROR - Invalid coverage variant"; exit 1; }
+[[ $variant == stock || $variant == bitmap || $variant == reuse || $variant == combined ]] || { echo " ERROR - Invalid coverage variant"; exit 1; }
 [[ $receipt =~ ^fast_api13_wsl[A-Za-z0-9._-]*\.ready$ ]] || { echo " ERROR - Invalid receipt"; exit 1; }
 root=$(realpath -e -- "$root")
 case "$root" in /mnt/*) echo " ERROR - Windows-mounted workload refused"; exit 1 ;; esac

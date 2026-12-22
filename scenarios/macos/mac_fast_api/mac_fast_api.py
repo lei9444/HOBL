@@ -27,9 +27,9 @@ class MacFastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'loops', '5')
     Params.setDefault(module, 'workers', 'auto')
     Params.setDefault(module, 'python_version', '3.13.17', desc="Python runtime with an isolated per-version environment.", valOptions=['3.12.10', '3.13.17'])
-    Params.setDefault(module, 'opt_profile', 'custom', desc="Optimization preset; windows_only uses stock macOS, custom preserves individual switches.", valOptions=['custom', 'all', 'windows_only', 'stock'])
+    Params.setDefault(module, 'opt_profile', 'custom', desc="Optimization preset; custom preserves individual switches, zero starts all preset switches off/stock unless overridden.", valOptions=['custom', 'all', 'windows_only', 'stock', 'zero'])
     Params.setDefault(module, 'trace_loop', '0', desc="Capture detailed macOS diagnostics only during this 1-based loop's Build/Test; 0 disables detailed loop capture.")
-    Params.setDefault(module, 'cov_variant', 'combined', desc="Coverage report optimization variant.", valOptions=['stock', 'reuse', 'combined'])
+    Params.setDefault(module, 'cov_variant', 'combined', desc="Coverage report optimization variant.", valOptions=['stock', 'bitmap', 'reuse', 'combined'])
     Params.setDefault(module, 'cov_numbits', 'on', desc="Coverage integer bitmap union.", valOptions=['off', 'on'])
     Params.setDefault(module, 'cov_sqlite_keepopen', 'on', desc="Reuse coverage SQLite connections.", valOptions=['off', 'on'])
     Params.setDefault(module, 'xdist_parallel_start', 'on', desc="Start direct local xdist gateways in parallel.", valOptions=['off', 'on'])
@@ -83,8 +83,8 @@ class MacFastApi(core.app_scenario.Scenario):
         if self.cpu_only not in ('off', 'on'):
             raise ValueError(f"{self.module}:cpu_only must be 'off' or 'on'.")
         self.opt_profile = Params.get(self.module, 'opt_profile')
-        if self.opt_profile not in ('custom', 'all', 'windows_only', 'stock'):
-            raise ValueError(f"{self.module}:opt_profile must be 'custom', 'all', 'windows_only', or 'stock'.")
+        if self.opt_profile not in ('custom', 'all', 'windows_only', 'stock', 'zero'):
+            raise ValueError(f"{self.module}:opt_profile must be 'custom', 'all', 'windows_only', 'stock', or 'zero'.")
         self.python_version = Params.get(self.module, 'python_version')
         if self.python_version not in ('3.12.10', '3.13.17'):
             raise ValueError(f"{self.module}:python_version must be '3.12.10' or '3.13.17'.")
@@ -94,8 +94,8 @@ class MacFastApi(core.app_scenario.Scenario):
             prep_suffix += '_py' + self.python_version.replace('.', '_')
             venv_name += '-' + self.python_version
         self.cov_variant = Params.get(self.module, 'cov_variant')
-        if self.cov_variant not in ('stock', 'reuse', 'combined'):
-            raise ValueError(f"{self.module}:cov_variant must be 'stock', 'reuse', or 'combined'.")
+        if self.cov_variant not in ('stock', 'bitmap', 'reuse', 'combined'):
+            raise ValueError(f"{self.module}:cov_variant must be 'stock', 'bitmap', 'reuse', or 'combined'.")
         self.cov_numbits = Params.get(self.module, 'cov_numbits')
         if self.cov_numbits not in ('off', 'on'):
             raise ValueError(f"{self.module}:cov_numbits must be 'off' or 'on'.")
@@ -135,7 +135,12 @@ class MacFastApi(core.app_scenario.Scenario):
             'anyio_thread_cache': 'on', 'collect_stat_cache': 'on', 'xdist_fast_loadgroup': 'on',
             'xdist_file_dispatch': 'on',
         }
-        if self.opt_profile != 'custom':
+        if self.opt_profile == 'zero':
+            overrides = Params.overrides.get(self.module, {})
+            for name in optimizations:
+                if name not in overrides:
+                    setattr(self, name, 'stock' if name == 'cov_variant' else 'off')
+        elif self.opt_profile != 'custom':
             for name, enabled_value in optimizations.items():
                 setattr(self, name, enabled_value if self.opt_profile == 'all' else ('stock' if name == 'cov_variant' else 'off'))
         logging.info("%s: opt_profile=%s; effective switches: %s", self.module, self.opt_profile,

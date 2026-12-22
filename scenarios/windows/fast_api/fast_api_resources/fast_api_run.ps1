@@ -6,10 +6,10 @@ param(
     [string]$startTime = (Get-Date).ToString("o"),
     [string]$Workers = "auto",
     [string]$WorkloadDrive = "",
-    [string]$ExpectedVolumeId = "",
+    [string]$PrepMarker = "",
     [switch]$RequireDevDrive,
     [string]$TraceConfig = "",
-    [ValidateSet('stock', 'reuse', 'combined')][string]$CovVariant = "combined",
+    [ValidateSet('stock', 'bitmap', 'reuse', 'combined')][string]$CovVariant = "combined",
     [ValidateSet('off', 'on')][string]$CovWinabs = "on",
     [ValidateSet('off', 'stock', 'exact')][string]$RealpathVariant = "exact",
     [ValidateSet('off', 'iocp')][string]$ProactorWakeup = "iocp",
@@ -275,7 +275,7 @@ function Initialize-HoblPythonDll {
     if ($Selection -eq 'on' -and ($Architecture -ne 'ARM64' -or -not $dllNames.ContainsKey($PythonVersion) -or -not $WorkloadDrive -or -not $OverrideDllPath)) {
         throw " ERROR - python_dll_build requires Windows ARM64, Python 3.13.17, a private workload drive and an override DLL path."
     }
-    if (-not $WorkloadDrive -or -not $dllNames.ContainsKey($PythonVersion)) { return }
+    if (-not $WorkloadDrive -or -not $dllNames.ContainsKey($PythonVersion) -or -not $Workload.Runtime) { return }
     $root = [IO.Path]::GetFullPath((Split-Path -Parent $Workload.Venv))
     $runtime = [IO.Path]::GetFullPath($Workload.Runtime)
     $tag = if ($Architecture -eq 'ARM64') { "$PythonVersion-arm" } else { $PythonVersion }
@@ -1085,12 +1085,47 @@ if (-not $WorkloadDrive) {
         "Run the FastAPI prep script first to install the correct Python version." | log
         Exit 1
     }
+} else {
+    # Refresh process-only PATH so prep-installed tools (e.g. git) are visible even when the RPC service has a stale PATH.
+    $machinePath = [System.Environment]::GetEnvironmentVariable('PATH', 'Machine')
+    $userPath = [System.Environment]::GetEnvironmentVariable('PATH', 'User')
+    $env:PATH = (@($machinePath, $userPath) | Where-Object { $_ }) -join ';'
 }
 
-$workload = & "$PSScriptRoot\fast_api_workload.ps1" -WorkloadDrive $WorkloadDrive -ExpectedVolumeId $ExpectedVolumeId -PythonVersion $pyenvVersion -RequireDevDrive:$RequireDevDrive
-if (-not $workload) { throw " ERROR - Could not initialize FastAPI workload paths." }
+. "$PSScriptRoot\workload_drive.ps1"
+try {
+    $workload = Resolve-WorkloadDrive -WorkloadDrive $WorkloadDrive -Scenario fast_api -MinFreeBytes 512MB -RequireDevDrive:$RequireDevDrive
+    $workload.LogLines | log
+    Set-WorkloadTemp -Workload $workload
+} catch {
+    $_.Exception.Message | log
+    Exit 1
+}
+$venvName = if ($PythonVersion -eq '3.12.10') { '.venv' } else { ".venv-$PythonVersion" }
+$repoDir = Join-Path $(if ($workload.IsExplicit) { $workload.Root } else { "$scriptDrive\" }) "fastapi"
+$venvDir = if ($workload.IsExplicit) { Join-Path $workload.Root $venvName } else { "$scriptDrive\hobl_bin\fast_api_resources\$venvName" }
+$uvCacheDir = if ($workload.IsExplicit) { Join-Path $workload.Root "uv-cache" } else { "" }
+if ($workload.IsExplicit) {
+    try {
+        New-Item -ItemType Directory -Path $uvCacheDir -Force -ErrorAction Stop | Out-Null
+    } catch {
+        " ERROR - Failed to create uv cache directory '$uvCacheDir': $($_.Exception.Message)" | log
+        Exit 1
+    }
+    [Environment]::SetEnvironmentVariable('PYTHONHOME', $null, 'Process')
+    [Environment]::SetEnvironmentVariable('PYTHONPATH', $null, 'Process')
+}
+$workload.Checkout = $repoDir
+$workload.Venv = $venvDir
+$workload.Runtime = $null
+$uvCacheLog = if ($uvCacheDir) { $uvCacheDir } elseif ($env:UV_CACHE_DIR) { $env:UV_CACHE_DIR } else { '<default>' }
+"FastAPI workload paths: checkout=$repoDir; venv=$venvDir; uv_cache=$uvCacheLog; temp=$env:TEMP" | log
+
 $dllState = @{ RestoreRequired = $false; Lock = $null }
 $venvLinkState = @{ RestoreRequired = $false; Lock = $null }
+$pyvenvCfgPath = Join-Path $venvDir 'pyvenv.cfg'
+$savedPyvenvCfg = $null
+$pyvenvCfgRestore = $false
 . "$PSScriptRoot\fast_api_venv_link.ps1"
 $testExitCode = $null
 $savedExecPriority = [Environment]::GetEnvironmentVariable('HOBL_EXEC_PRIORITY', 'Process')
@@ -1103,6 +1138,16 @@ if ($PythonDllBuild -ne 'off') {
     if ($logSuffix -ne 'ARM64' -or $PythonVersion -ne '3.13.17' -or -not $WorkloadDrive) {
         throw " ERROR - python_dll_build=$PythonDllBuild requires Windows ARM64, Python 3.13.17 and a private workload drive."
     }
+    $origBasePython = Get-HoblVenvBasePython $workload.Venv $PythonVersion ''
+    $privateRuntime = Join-Path $workload.Root "python-$pyenvVersion"
+    & $origBasePython -I -S -B "$PSScriptRoot\fast_api_runtime.py" stage $privateRuntime $pyenvVersion 2>&1 | log
+    if ($LASTEXITCODE -ne 0) { throw " ERROR - Failed to stage on-demand private Python runtime at $privateRuntime." }
+    $workload.Runtime = $privateRuntime
+    $savedPyvenvCfg = Get-Content -LiteralPath $pyvenvCfgPath -Raw -ErrorAction Stop
+    $patchedCfg = [regex]::Replace($savedPyvenvCfg, '(?m)^(\s*home\s*=\s*).*$', "`$1$privateRuntime")
+    $patchedCfg = [regex]::Replace($patchedCfg, '(?m)^(\s*(?:base-)?executable\s*=\s*).*$', "`$1$(Join-Path $privateRuntime 'python.exe')")
+    Set-Content -LiteralPath $pyvenvCfgPath -Value $patchedCfg -NoNewline -Encoding utf8 -ErrorAction Stop
+    $pyvenvCfgRestore = $true
     $py313DllCache = Join-Path (Split-Path -Parent $workload.Venv) "py313-dll-cache"
     $dllBuildJson = Join-Path $LOG_DIR "py313_dll_build.json"
     $runtimePython = Join-Path $workload.Runtime "python.exe"
@@ -1123,7 +1168,8 @@ Initialize-HoblPythonDll -State $dllState -Workload $workload -WorkloadDrive $Wo
     -Selection $(if ($PythonDllBuild -and $PythonDllBuild -ne 'off') { 'on' } else { 'off' }) `
     -OverrideDllPath $overrideDllPath -OverrideLabel $overrideDllLabel
 Initialize-HoblVenvLauncher -State $venvLinkState -Workload $workload -PythonVersion $PythonVersion -Selection $WinVenvSymlink
-$reprep = "Remove this configuration's FastAPI marker (see hobl.log) from $scriptDrive\hobl_bin\prep_status on the DUT and re-run."
+$effectiveMarker = if ($PrepMarker) { $PrepMarker } else { "fast_api13" }
+$reprep = "delete $scriptDrive\hobl_bin\prep_status\$effectiveMarker on the DUT and re-run."
 if ($CpuOnly -eq 'off' -and -not (Test-Path -LiteralPath $workload.Checkout -PathType Container)) {
     " ERROR - FastAPI checkout missing at $($workload.Checkout). $reprep" | log
     Exit 1
@@ -1143,12 +1189,12 @@ if (-not (Test-Path $venvPython)) {
 
 $venvUv = Join-Path (Split-Path -Parent $venvPython) "uv.exe"
 if ($CpuOnly -eq 'off' -and -not (Test-Path -LiteralPath $venvUv -PathType Leaf)) {
-    " ERROR - uv missing at $venvUv. Re-run FastAPI prep." | log
+    " ERROR - uv missing at $venvUv. Re-prep required: $reprep" | log
     Exit 1
 }
 if ($CpuOnly -eq 'off') { "Using uv: $venvUv" | log }
 
-if ($WorkloadDrive) {
+if ($workload.Runtime) {
     $env:VIRTUAL_ENV = $workload.Venv
     $env:PATH = "$($workload.Venv)\Scripts;$($workload.Runtime);$env:PATH"
     & $venvPython -I -B "$PSScriptRoot\fast_api_runtime.py" verify $workload.Runtime $pyenvVersion --venv $workload.Venv 2>&1 | log
@@ -1164,7 +1210,7 @@ $expectedPythonVersion = $PythonVersion
 $validationCode = @"
 import sys
 actual = sys.version.split()[0]
-print('Python', actual, flush=True)
+print('base_prefix:', sys.base_prefix, '| Python', actual, flush=True)
 if actual != '$expectedPythonVersion':
     sys.exit(' ERROR - Wrong venv Python version: ' + actual + ' (expected $expectedPythonVersion). Re-prep required.')
 import coverage, pytest
@@ -1292,7 +1338,8 @@ try {
         # so file redirection is the only way to capture build/test output.
         $buildLog = "$LOG_DIR\fast_api_build.log"
         "Build output: $buildLog" | log
-        $buildArgs = @('build', '--python', $venvPython, '--no-python-downloads', '--no-config', '--default-index', $env:PIP_INDEX_URL, '--system-certs')
+        $uvCacheArgs = if ($uvCacheDir) { @('--cache-dir', $uvCacheDir) } else { @() }
+        $buildArgs = @('build') + $uvCacheArgs + @('--python', $venvPython, '--no-python-downloads', '--no-config', '--default-index', $env:PIP_INDEX_URL, '--system-certs')
         $hadUvLinkMode = Test-Path Env:UV_LINK_MODE
         $savedUvLinkMode = if ($hadUvLinkMode) { $env:UV_LINK_MODE } else { $null }
         $effectiveUvLinkMode = $UvLinkMode.ToLowerInvariant()
@@ -1309,7 +1356,7 @@ try {
                 $null = [HoblDirectExec]::SetCurrentProcessCpuSets($pcoreCpuSets)
                 try {
                     $buildTime = (Measure-Command {
-                        & $venvUv build --python $venvPython --no-python-downloads --no-config --default-index $env:PIP_INDEX_URL --system-certs *> $buildLog
+                        & $venvUv build @uvCacheArgs --python $venvPython --no-python-downloads --no-config --default-index $env:PIP_INDEX_URL --system-certs *> $buildLog
                     }).TotalSeconds
                     $buildExitCode = $LASTEXITCODE
                 } finally {
@@ -1317,7 +1364,7 @@ try {
                 }
             } else {
                 $buildTime = (Measure-Command {
-                    & $venvUv build --python $venvPython --no-python-downloads --no-config --default-index $env:PIP_INDEX_URL --system-certs *> $buildLog
+                    & $venvUv build @uvCacheArgs --python $venvPython --no-python-downloads --no-config --default-index $env:PIP_INDEX_URL --system-certs *> $buildLog
                 }).TotalSeconds
                 $buildExitCode = $LASTEXITCODE
             }
@@ -1414,6 +1461,7 @@ try {
     "Build Time:  ${buildTime}s" | log
     "Test Time:   ${testTime}s" | log
     "scenario_runtime (total): ${scenarioRuntime}s" | log
+    "Workload Drive: $($workload.Drive) ($($workload.FileSystem), devdrive=$($workload.DevDrive))" | log
     "========================================" | log
 
     # Write metrics CSV file (key,value format)
@@ -1421,9 +1469,12 @@ try {
 scenario_runtime,$scenarioRuntime
 build_time,$buildTime
 test_time,$testTime
+workload_drive,$($workload.Drive)
+workload_filesystem,$($workload.FileSystem)
+workload_devdrive,$($workload.DevDrive)
 "@
 
-    Set-Content -Path $METRICS_FILE -Value $metricsContent -NoNewline
+    Set-Content -Path $METRICS_FILE -Value $metricsContent -NoNewline -ErrorAction Stop
     & $venvPython -I -B $coverageHelper finalize $overlay --metrics $METRICS_FILE `
         --cov-winabs $CovWinabs.ToLowerInvariant() --realpath-variant $RealpathVariant.ToLowerInvariant() `
         --proactor-wakeup $ProactorWakeup.ToLowerInvariant() `
@@ -1493,10 +1544,17 @@ $elapsedTime,$buildTime,$testTime,$scenarioRuntime
             " ERROR - Venv launcher restoration failed; backup retained at $($venvLinkState.Backup): $($_.Exception.Message)" | log
             throw
         } finally {
-            try { Restore-HoblPythonDll $dllState }
-            catch {
-                " ERROR - Stock Python DLL restoration failed; backup retained at $($dllState.Backup): $($_.Exception.Message)" | log
-                throw
+            try {
+                if ($pyvenvCfgRestore -and $null -ne $savedPyvenvCfg) {
+                    Set-Content -LiteralPath $pyvenvCfgPath -Value $savedPyvenvCfg -NoNewline -Encoding utf8 -ErrorAction Stop
+                    $pyvenvCfgRestore = $false
+                }
+            } finally {
+                try { Restore-HoblPythonDll $dllState }
+                catch {
+                    " ERROR - Stock Python DLL restoration failed; backup retained at $($dllState.Backup): $($_.Exception.Message)" | log
+                    throw
+                }
             }
         }
     } catch {
