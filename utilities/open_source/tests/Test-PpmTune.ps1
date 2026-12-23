@@ -11,8 +11,8 @@ if ($errors.Count) { throw " ERROR - PPM script syntax: $errors" }
 function Assert([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw " ERROR - $Message" }
 }
-$binding = [scriptblock]::Create($ast.ParamBlock.Extent.Text + "`n@(`$CpMinCores, `$Epp, `$SchedPolicy, `$CpMinCores1, `$Epp1, `$BoostPolicy, `$HeteroContainment, `$MinState, `$MinState1)")
-Assert ((& $binding -Action Apply) -join ',' -eq '100,0,2,,,,,,') 'Parameter defaults changed.'
+$binding = [scriptblock]::Create($ast.ParamBlock.Extent.Text + "`n@(`$CpMinCores, `$Epp, `$SchedPolicy, `$CpMinCores1, `$Epp1, `$BoostPolicy, `$HeteroContainment, `$MinState, `$MinState1, `$MinState2)")
+Assert ((& $binding -Action Apply) -join ',' -eq '100,0,2,,,,,,,') 'Parameter defaults changed.'
 foreach ($options in @(@{CpMinCores=-1}, @{CpMinCores=101}, @{Epp=-1}, @{Epp=101}, @{SchedPolicy=-1}, @{SchedPolicy=6})) {
     $rejected = $false
     try { & $binding -Action Apply @options | Out-Null } catch { $rejected = $true }
@@ -32,7 +32,7 @@ Assert ((ConvertTo-OptionalPpmInt 'HeteroContainment' '0' 1) -eq 0) 'Valid zero 
 Assert ((ConvertTo-OptionalPpmInt 'MinState' '5' 100) -eq 5) 'Valid MinState failed.'
 foreach ($bad in @(@('CpMinCores1', '-1', 100), @('CpMinCores1', '101', 100), @('Epp1', 'bad', 100),
                    @('BoostPolicy', ' ', 100), @('HeteroContainment', '2', 1),
-                   @('MinState', '101', 100), @('MinState1', '-1', 100))) {
+                   @('MinState', '101', 100), @('MinState1', '-1', 100), @('MinState2', '101', 100))) {
     $rejected = $false
     try { ConvertTo-OptionalPpmInt $bad[0] $bad[1] $bad[2] | Out-Null } catch { $rejected = $_.Exception.Message -like '*ERROR -*' }
     Assert $rejected "Invalid optional parameter $($bad[0])=$($bad[1]) was accepted."
@@ -55,6 +55,7 @@ $BoostPolicy = ''
 $HeteroContainment = ''
 $MinState = ''
 $MinState1 = ''
+$MinState2 = ''
 $targetStatement = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith('$targets =') }
 . ([scriptblock]::Create($targetStatement.Extent.Text))
 Assert ($targets[5].Name -eq 'SHORTSCHEDPOLICY' -and $targets[5].Guid -eq 'bae08b81-2d5e-4688-ad6a-13243356654b') 'SHORTSCHEDPOLICY GUID must end in 54b.'
@@ -83,10 +84,11 @@ function Reset-Case([string]$Name) {
         $model.Schemes[$schemeGuid][$target.Guid] = if ($target.Max -eq 1) { 1 } elseif ($i -lt 4) { 10 + $i } elseif ($target.Name -eq 'PERFBOOSTPOL') { 60 } elseif ($target.Name -like 'PROCTHROTTLEMIN*') { 5 } else { 1 }
         $model.Schemes[$bestPerfOverlay][$target.Guid] = if ($target.Max -eq 1) { 1 } elseif ($i -lt 4) { 40 + $i } elseif ($target.Name -eq 'PERFBOOSTPOL') { 60 } elseif ($target.Name -like 'PROCTHROTTLEMIN*') { 5 } else { 4 }
     }
-    # Scheme-only CPMINCORES1, overlay-only PERFEPP1, and scheme-only PERFBOOSTPOL (mirrors N1X).
+    # Scheme-only CPMINCORES1, overlay-only PERFEPP1, scheme-only PERFBOOSTPOL and PROCTHROTTLEMIN2 (mirrors N1X).
     $model.Schemes[$bestPerfOverlay].Remove($targets[1].Guid)
     $model.Schemes[$schemeGuid].Remove($targets[3].Guid)
     $model.Schemes[$bestPerfOverlay].Remove($targets[6].Guid)
+    $model.Schemes[$bestPerfOverlay].Remove($targets[10].Guid)
 }
 function Start-Sleep { param($Seconds) }
 function powercfg.exe {
@@ -153,7 +155,7 @@ try {
         if ($saved.overlayOrig.ContainsKey($key)) { Assert ($saved.overlayOrig[$key] -eq $overlayBefore[$key]) 'Overlay inherited scheme values.' }
     }
     Assert ($saved.schemeOrig.Count -eq 5 -and $saved.overlayOrig.Count -eq 5) 'Default Apply should back up only the 6 core targets (5+5 supported).'
-    foreach ($optIdx in 6, 7, 8, 9) {
+    foreach ($optIdx in 6, 7, 8, 9, 10) {
         Assert (-not $saved.schemeOrig.ContainsKey($targets[$optIdx].Guid)) "Optional setting $($targets[$optIdx].Name) should not be backed up when omitted."
     }
     $beforeDump = Get-Content -Raw -LiteralPath (Join-Path $dataDir 'ppm_overlay_before.txt')
@@ -165,7 +167,8 @@ try {
         }
     }
     Assert ($model.Schemes[$schemeGuid][$targets[6].Guid] -eq 60 -and $model.Schemes[$schemeGuid][$targets[7].Guid] -eq 1 -and
-            $model.Schemes[$schemeGuid][$targets[8].Guid] -eq 5 -and $model.Schemes[$schemeGuid][$targets[9].Guid] -eq 5) 'Inactive optional settings were unexpectedly modified.'
+            $model.Schemes[$schemeGuid][$targets[8].Guid] -eq 5 -and $model.Schemes[$schemeGuid][$targets[9].Guid] -eq 5 -and
+            $model.Schemes[$schemeGuid][$targets[10].Guid] -eq 5) 'Inactive optional settings were unexpectedly modified.'
     $targets[2].Value = $targets[3].Value = 22
     Invoke-PpmTune
     Assert ([Convert]::ToBase64String([IO.File]::ReadAllBytes($stateFile)) -eq $originalBytes) 'Re-Apply overwrote original saved_state.json.'
@@ -297,20 +300,20 @@ try {
 
     Reset-Case 'fine-grained'
     $CpMinCores = 0; $CpMinCores1 = '100'; $Epp = 50; $Epp1 = '0'; $SchedPolicy = 2; $BoostPolicy = '100'; $HeteroContainment = '0'
-    $MinState = '20'; $MinState1 = '100'
+    $MinState = '20'; $MinState1 = '100'; $MinState2 = '95'
     $targets = Get-PpmTargets
     $schemeBefore = $model.Schemes[$schemeGuid].Clone()
     $overlayBefore = $model.Schemes[$bestPerfOverlay].Clone()
     $Action = 'Apply'
     Invoke-PpmTune
     $saved = Read-PpmState
-    Assert ($saved.schemeOrig.Count -eq 9 -and $saved.overlayOrig.Count -eq 8) 'Fine-grained Apply did not back up active optional targets independently.'
+    Assert ($saved.schemeOrig.Count -eq 10 -and $saved.overlayOrig.Count -eq 8) 'Fine-grained Apply did not back up active optional targets independently.'
     Assert ($model.Schemes[$schemeGuid][$targets[0].Guid] -eq 0 -and $model.Schemes[$schemeGuid][$targets[1].Guid] -eq 100) 'Class 0 and Class 1 CPMINCORES were not set independently.'
     Assert ($model.Schemes[$bestPerfOverlay][$targets[2].Guid] -eq 50 -and $model.Schemes[$bestPerfOverlay][$targets[3].Guid] -eq 0) 'Class 0 and Class 1 PERFEPP were not set independently.'
     Assert ($model.Schemes[$schemeGuid][$targets[6].Guid] -eq 100 -and -not $model.Schemes[$bestPerfOverlay].ContainsKey($targets[6].Guid)) 'PERFBOOSTPOL was not applied to scheme and skipped on overlay.'
     Assert ($model.Schemes[$schemeGuid][$targets[7].Guid] -eq 0 -and $model.Schemes[$bestPerfOverlay][$targets[7].Guid] -eq 0) 'HETEROCONTAINMENTPOLICY was not applied to both scheme and overlay.'
-    Assert ($model.Schemes[$schemeGuid][$targets[8].Guid] -eq 20 -and $model.Schemes[$schemeGuid][$targets[9].Guid] -eq 100) 'PROCTHROTTLEMIN and PROCTHROTTLEMIN1 were not set independently.'
-    Assert ($model.Schemes[$bestPerfOverlay][$targets[8].Guid] -eq 20 -and $model.Schemes[$bestPerfOverlay][$targets[9].Guid] -eq 100) 'Overlay PROCTHROTTLEMIN/1 were not set independently.'
+    Assert ($model.Schemes[$schemeGuid][$targets[8].Guid] -eq 20 -and $model.Schemes[$schemeGuid][$targets[9].Guid] -eq 100 -and $model.Schemes[$schemeGuid][$targets[10].Guid] -eq 95) 'PROCTHROTTLEMIN, PROCTHROTTLEMIN1 and PROCTHROTTLEMIN2 were not set independently.'
+    Assert ($model.Schemes[$bestPerfOverlay][$targets[8].Guid] -eq 20 -and $model.Schemes[$bestPerfOverlay][$targets[9].Guid] -eq 100 -and -not $model.Schemes[$bestPerfOverlay].ContainsKey($targets[10].Guid)) 'Overlay PROCTHROTTLEMIN/1/2 handling failed.'
     # Re-Apply with changed BoostPolicy preserves original saved_state.json byte-for-byte even though overlay lacks PERFBOOSTPOL.
     $originalBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($stateFile))
     $BoostPolicy = '80'; $targets = Get-PpmTargets
@@ -318,7 +321,7 @@ try {
     Assert ([Convert]::ToBase64String([IO.File]::ReadAllBytes($stateFile)) -eq $originalBytes) 'Fine-grained re-Apply overwrote original backup.'
     Assert ($model.Schemes[$schemeGuid][$targets[6].Guid] -eq 80) 'Fine-grained re-Apply did not update PERFBOOSTPOL.'
     # Restore called WITHOUT optional parameters still restores every backed-up optional setting!
-    $CpMinCores = 100; $Epp = 0; $CpMinCores1 = ''; $Epp1 = ''; $BoostPolicy = ''; $HeteroContainment = ''; $MinState = ''; $MinState1 = ''
+    $CpMinCores = 100; $Epp = 0; $CpMinCores1 = ''; $Epp1 = ''; $BoostPolicy = ''; $HeteroContainment = ''; $MinState = ''; $MinState1 = ''; $MinState2 = ''
     $targets = Get-PpmTargets
     $Action = 'Restore'
     Invoke-PpmTune
@@ -326,29 +329,29 @@ try {
     foreach ($key in $schemeBefore.Keys) { Assert ($model.Schemes[$schemeGuid][$key] -eq $schemeBefore[$key]) "Scheme $key not restored after fine-grained tuning." }
     foreach ($key in $overlayBefore.Keys) { Assert ($model.Schemes[$bestPerfOverlay][$key] -eq $overlayBefore[$key]) "Overlay $key not restored after fine-grained tuning." }
 
-    # Standalone MinState1 without MinState modifies only PROCTHROTTLEMIN1, leaving PROCTHROTTLEMIN untouched.
+    # Standalone MinState1 without MinState modifies only PROCTHROTTLEMIN1, leaving PROCTHROTTLEMIN and PROCTHROTTLEMIN2 untouched.
     Reset-Case 'minstate1-only'
-    $CpMinCores = 100; $Epp = 0; $SchedPolicy = 2; $CpMinCores1 = ''; $Epp1 = ''; $BoostPolicy = ''; $HeteroContainment = ''; $MinState = ''; $MinState1 = '100'
+    $CpMinCores = 100; $Epp = 0; $SchedPolicy = 2; $CpMinCores1 = ''; $Epp1 = ''; $BoostPolicy = ''; $HeteroContainment = ''; $MinState = ''; $MinState1 = '100'; $MinState2 = ''
     $targets = Get-PpmTargets
     $schemeBefore = $model.Schemes[$schemeGuid].Clone()
     $overlayBefore = $model.Schemes[$bestPerfOverlay].Clone()
     $Action = 'Apply'
     Invoke-PpmTune
     $saved = Read-PpmState
-    Assert (-not $saved.schemeOrig.ContainsKey($targets[8].Guid) -and $saved.schemeOrig.ContainsKey($targets[9].Guid)) 'Standalone MinState1 backed up PROCTHROTTLEMIN unexpectedly.'
-    Assert ($model.Schemes[$schemeGuid][$targets[8].Guid] -eq 5 -and $model.Schemes[$schemeGuid][$targets[9].Guid] -eq 100) 'Standalone MinState1 did not isolate PROCTHROTTLEMIN1.'
+    Assert (-not $saved.schemeOrig.ContainsKey($targets[8].Guid) -and $saved.schemeOrig.ContainsKey($targets[9].Guid) -and -not $saved.schemeOrig.ContainsKey($targets[10].Guid)) 'Standalone MinState1 backed up PROCTHROTTLEMIN/2 unexpectedly.'
+    Assert ($model.Schemes[$schemeGuid][$targets[8].Guid] -eq 5 -and $model.Schemes[$schemeGuid][$targets[9].Guid] -eq 100 -and $model.Schemes[$schemeGuid][$targets[10].Guid] -eq 5) 'Standalone MinState1 did not isolate PROCTHROTTLEMIN1.'
     $MinState1 = ''; $targets = Get-PpmTargets
     $Action = 'Restore'
     Invoke-PpmTune
     foreach ($key in $schemeBefore.Keys) { Assert ($model.Schemes[$schemeGuid][$key] -eq $schemeBefore[$key]) "Scheme $key not restored after MinState1-only." }
     foreach ($key in $overlayBefore.Keys) { Assert ($model.Schemes[$bestPerfOverlay][$key] -eq $overlayBefore[$key]) "Overlay $key not restored after MinState1-only." }
 
-    # MinState alone applies to both PROCTHROTTLEMIN and PROCTHROTTLEMIN1.
+    # MinState alone applies to PROCTHROTTLEMIN, PROCTHROTTLEMIN1, and PROCTHROTTLEMIN2.
     Reset-Case 'minstate-shared'
-    $MinState = '85'; $MinState1 = ''; $targets = Get-PpmTargets
+    $MinState = '85'; $MinState1 = ''; $MinState2 = ''; $targets = Get-PpmTargets
     $Action = 'Apply'
     Invoke-PpmTune
-    Assert ($model.Schemes[$schemeGuid][$targets[8].Guid] -eq 85 -and $model.Schemes[$schemeGuid][$targets[9].Guid] -eq 85) 'MinState alone did not apply to both PROCTHROTTLEMIN and PROCTHROTTLEMIN1.'
+    Assert ($model.Schemes[$schemeGuid][$targets[8].Guid] -eq 85 -and $model.Schemes[$schemeGuid][$targets[9].Guid] -eq 85 -and $model.Schemes[$schemeGuid][$targets[10].Guid] -eq 85) 'MinState alone did not apply to PROCTHROTTLEMIN, PROCTHROTTLEMIN1, and PROCTHROTTLEMIN2.'
     $MinState = ''; $targets = Get-PpmTargets
     $Action = 'Restore'
     Invoke-PpmTune
@@ -374,7 +377,7 @@ Scheme GUID: $bestPerfOverlay  (Better Performance Overlay)
     Assert ($noneValues.Count -eq 1 -and $noneValues[$targets[6].Guid] -eq 60 -and -not $noneValues.ContainsKey($targets[7].Guid)) 'Get-PpmValues did not parse AC-only overlay setting with DC=None or skip AC=None setting.'
 
     Reset-Case 'interrupted-new-optional'
-    $CpMinCores = 100; $Epp = 0; $SchedPolicy = 2; $CpMinCores1 = ''; $Epp1 = ''; $BoostPolicy = ''; $HeteroContainment = ''; $MinState = ''; $MinState1 = ''
+    $CpMinCores = 100; $Epp = 0; $SchedPolicy = 2; $CpMinCores1 = ''; $Epp1 = ''; $BoostPolicy = ''; $HeteroContainment = ''; $MinState = ''; $MinState1 = ''; $MinState2 = ''
     $targets = Get-PpmTargets
     $Action = 'Apply'
     Invoke-PpmTune

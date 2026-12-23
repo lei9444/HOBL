@@ -9,7 +9,7 @@ import ntpath
 
 def parse_ppm_settings(module, cp_min_cores, epp, sched_policy, verify="1", prefix="",
                        cp_min_cores1="", epp1="", boost_policy="", hetero_containment="",
-                       min_state="", min_state1=""):
+                       min_state="", min_state1="", min_state2=""):
     values = {}
     for name, argument, raw, maximum in (
         ("cp_min_cores", "CpMinCores", cp_min_cores, 100),
@@ -30,6 +30,7 @@ def parse_ppm_settings(module, cp_min_cores, epp, sched_policy, verify="1", pref
         ("hetero_containment", "HeteroContainment", hetero_containment, 1),
         ("min_state", "MinState", min_state, 100),
         ("min_state1", "MinState1", min_state1, 100),
+        ("min_state2", "MinState2", min_state2, 100),
     ):
         text = "" if raw is None else str(raw).strip()
         if text == "":

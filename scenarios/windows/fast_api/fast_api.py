@@ -87,8 +87,9 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'ppm_epp1', '', desc="Optional AC energy performance preference for Class 1 (0-100; empty inherits ppm_epp).")
     Params.setDefault(module, 'ppm_boost_policy', '', desc="Optional AC PERFBOOSTPOL setting (0-100; empty leaves unchanged).")
     Params.setDefault(module, 'ppm_hetero_containment', '', desc="Optional AC HETEROCONTAINMENTPOLICY setting (0=Disabled, 1=Enabled; empty leaves unchanged).")
-    Params.setDefault(module, 'ppm_min_state', '', desc="Optional AC PROCTHROTTLEMIN (and PROCTHROTTLEMIN1 unless ppm_min_state1 overrides) setting (0-100; empty leaves unchanged).")
+    Params.setDefault(module, 'ppm_min_state', '', desc="Optional AC PROCTHROTTLEMIN (and PROCTHROTTLEMIN1/2 unless ppm_min_state1/2 override) setting (0-100; empty leaves unchanged).")
     Params.setDefault(module, 'ppm_min_state1', '', desc="Optional AC Class 1 PROCTHROTTLEMIN1 override (0-100; can be set independently of ppm_min_state).")
+    Params.setDefault(module, 'ppm_min_state2', '', desc="Optional AC Class 2 PROCTHROTTLEMIN2 override (0-100; can be set independently of ppm_min_state).")
 
 
     def setUp(self):
@@ -148,6 +149,7 @@ class FastApi(core.app_scenario.Scenario):
             hetero_containment=Params.get(self.module, 'ppm_hetero_containment'),
             min_state=Params.get(self.module, 'ppm_min_state'),
             min_state1=Params.get(self.module, 'ppm_min_state1'),
+            min_state2=Params.get(self.module, 'ppm_min_state2'),
         )
         global_ppm = 'ppm_tune' in (Params.get('global', 'tools') or '').lower().split()
         if self.ppm_tune == 'on' and global_ppm:

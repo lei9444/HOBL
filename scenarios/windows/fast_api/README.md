@@ -62,7 +62,7 @@ Independent opt-in/environment switches (`socketserver_wakeup`, `argon2_neon`, `
 ## Diagnostics & Lab Controls
 
 - `defender_exclude=on|off` (default `on`, disabled in WSL): transactionally excludes **only** the `.pyc` file extension (`ExclusionExtension = '.pyc'`, zero path or process exclusions), restoring helper-owned entries on exit/crash (with backward-compatible Restore of legacy v1 journals).
-- `ppm_tune=on|off` (default `on`; defers to `global:tools=+ppm_tune` when active): AC-only PPM tuning (`ppm_cp_min_cores=100`, `ppm_epp=0`, `ppm_sched_policy=2`, `ppm_verify=1`, plus optional `ppm_cp_min_cores1`, `ppm_epp1`, `ppm_boost_policy`, `ppm_hetero_containment`, `ppm_min_state`, `ppm_min_state1`), restored before result collection.
+- `ppm_tune=on|off` (default `on`; defers to `global:tools=+ppm_tune` when active): AC-only PPM tuning (`ppm_cp_min_cores=100`, `ppm_epp=0`, `ppm_sched_policy=2`, `ppm_verify=1`, plus optional `ppm_cp_min_cores1`, `ppm_epp1`, `ppm_boost_policy`, `ppm_hetero_containment`, `ppm_min_state`, `ppm_min_state1`, `ppm_min_state2`), restored before result collection.
 - `trace_loop=0|N` (default `0`): captures combined ETL profiles (`CPU DiskIO FileIO Network hobl_phases.wprp`) only during 1-based loop `N`'s Build/Test.
 - `cpu_only=off|on`: runs the zero-I/O portable stdlib CPU probe (`hobl_cpu_probe.py`) instead of FastAPI Build/Test.
 - `wsl=off|on` (`wsl_distro=""`): runs FastAPI inside WSL2 native ext4 with static PGO+LTO CPython and cross-platform switches only.

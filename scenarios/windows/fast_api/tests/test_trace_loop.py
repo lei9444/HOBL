@@ -635,7 +635,7 @@ class TraceLoopTests(unittest.TestCase):
                            ('ppm_sched_policy', '6'), ('ppm_verify', 'true'),
                            ('ppm_cp_min_cores1', '101'), ('ppm_epp1', '-1'),
                            ('ppm_boost_policy', '101'), ('ppm_hetero_containment', '2'),
-                           ('ppm_min_state', '101'), ('ppm_min_state1', '-1')):
+                           ('ppm_min_state', '101'), ('ppm_min_state1', '-1'), ('ppm_min_state2', '101')):
             original = self.values['fast_api', key]
             self.values['fast_api', key] = value
             with self.assertRaisesRegex(ValueError, key):
@@ -653,18 +653,18 @@ class TraceLoopTests(unittest.TestCase):
             ('fast_api', 'ppm_cp_min_cores'): '0', ('fast_api', 'ppm_cp_min_cores1'): '100',
             ('fast_api', 'ppm_epp'): '50', ('fast_api', 'ppm_epp1'): '0',
             ('fast_api', 'ppm_boost_policy'): '100', ('fast_api', 'ppm_hetero_containment'): '0',
-            ('fast_api', 'ppm_min_state'): '5', ('fast_api', 'ppm_min_state1'): '100',
+            ('fast_api', 'ppm_min_state'): '5', ('fast_api', 'ppm_min_state1'): '100', ('fast_api', 'ppm_min_state2'): '95',
         })
         with patch.object(base, 'setUp'), patch.object(base, 'tearDown'):
             s.setUp()
             apply_cmd, = self.commands('-Action Apply')
             self.assertIn(
-                '-CpMinCores 0 -Epp 50 -SchedPolicy 2 -Verify 1 -CpMinCores1 100 -Epp1 0 -BoostPolicy 100 -HeteroContainment 0 -MinState 5 -MinState1 100',
+                '-CpMinCores 0 -Epp 50 -SchedPolicy 2 -Verify 1 -CpMinCores1 100 -Epp1 0 -BoostPolicy 100 -HeteroContainment 0 -MinState 5 -MinState1 100 -MinState2 95',
                 apply_cmd,
             )
             s.tearDown()
             restore_cmd, = self.commands('-Action Restore')
-            for flag in ('-CpMinCores1', '-Epp1', '-BoostPolicy', '-HeteroContainment', '-MinState', '-MinState1'):
+            for flag in ('-CpMinCores1', '-Epp1', '-BoostPolicy', '-HeteroContainment', '-MinState', '-MinState1', '-MinState2'):
                 self.assertNotIn(flag, restore_cmd)
 
     def test_ppm_partial_setup_rollback_and_teardown_failure_keep_restore_retryable(self):

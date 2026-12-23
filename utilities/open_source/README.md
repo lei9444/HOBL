@@ -33,8 +33,9 @@ untuned FastAPI baseline. This is AC-only tuning:
 `cp_min_cores1` (0-100, overrides `CPMINCORES1`), `epp1` (0-100, overrides
 `PERFEPP1`), `boost_policy` (0-100, sets `PERFBOOSTPOL`),
 `hetero_containment` (0=Disabled, 1=Enabled, sets `HETEROCONTAINMENTPOLICY`),
-`min_state` (0-100, sets `PROCTHROTTLEMIN` and `PROCTHROTTLEMIN1` unless
-`min_state1` overrides), and `min_state1` (0-100, independent `PROCTHROTTLEMIN1`
+`min_state` (0-100, sets `PROCTHROTTLEMIN` and `PROCTHROTTLEMIN1`/`2` unless
+`min_state1`/`min_state2` override), `min_state1` (0-100, independent `PROCTHROTTLEMIN1`
+override), and `min_state2` (0-100, independent `PROCTHROTTLEMIN2`
 override). Values are read at `initCallback`, after CLI
 overrides, and applied at `testBeginCallback`, after power-mode initialization.
 No default global tools, measured commands or prep versions change. FastAPI's
