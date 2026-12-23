@@ -3,19 +3,23 @@
 #Requires -Version 5.1
 param(
     [Parameter(Mandatory)][ValidateSet('Apply', 'Restore')][string]$Action,
+    [ValidateSet('pyc', 'full')][string]$Mode = 'pyc',
     [ValidatePattern('\A(?:[A-Za-z]:)?\z')][string]$WorkloadDrive = '',
     [ValidateSet('3.12.10', '3.13.17')][string]$PythonVersion = '3.13.17',
     [string]$StateDir = ''
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+$scriptDrive = Split-Path -Qualifier $PSScriptRoot
 if (-not $StateDir) { $StateDir = Join-Path $PSScriptRoot 'defender_exclude_state' }
 $stateFile = Join-Path $StateDir 'saved_state.json'
+$venvLinkHelper = Join-Path $PSScriptRoot 'fast_api_venv_link.ps1'
 $extensionKind = @{ Target = 'extensions'; Added = 'added_extensions'; Parameter = 'ExclusionExtension' }
 $legacyKinds = @(
     @{ Target = 'paths'; Added = 'added_paths'; Parameter = 'ExclusionPath' },
     @{ Target = 'processes'; Added = 'added_processes'; Parameter = 'ExclusionProcess' }
 )
+$allKinds = @($extensionKind) + $legacyKinds
 
 function ConvertTo-DefenderExtension([string]$Extension) {
     return $Extension.Trim().TrimStart('.').ToLowerInvariant()
@@ -44,6 +48,16 @@ function Assert-DefenderTarget([string]$Path) {
         throw " ERROR - Refusing non-FastAPI Defender exclusion: $Path"
     }
     return $normalized
+}
+
+function Assert-DefenderFullPath([string]$Path) {
+    $normalized = ConvertTo-DefenderPath $Path
+    if ($normalized -match '\A[a-z]:\\(?:fastapi|hobl_bin\\fast_api_resources|hobl_workloads\\fast_api)\z' -or
+        $normalized -match '\A[a-z]:\\[^:*?"<>|\r\n]+\\(?:pyenv-win\\versions\\[^\\]+|python[^\\]*)\z' -or
+        $normalized -match '\A[a-z]:\\[^:*?"<>|\r\n]+\\git\z') {
+        return $normalized
+    }
+    throw " ERROR - Refusing unscoped Defender full path exclusion: $Path"
 }
 
 function Assert-DefenderProcess([string]$Path) {
@@ -126,9 +140,161 @@ function Assert-DefenderProcessTargets([string[]]$Paths, [string[]]$Processes, [
     }
 }
 
+function Get-DefenderGitInfo {
+    $command = Get-Command git.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $command) { return @{ root = $null; processes = @() } }
+    $git = Assert-DefenderProcess $command.Source
+    if ((Split-Path -Leaf $git) -ne 'git.exe') { throw " ERROR - Git discovery returned a non-git executable." }
+    $candidates = @($git)
+    $gitRoot = $null
+    $bin = Split-Path -Parent $git
+    if ((Split-Path -Leaf $bin) -eq 'cmd') {
+        $root = Split-Path -Parent $bin
+        $gitRoot = $root
+        foreach ($suffix in 'clangarm64\bin\git.exe', 'mingw64\bin\git.exe', 'usr\bin\git.exe') {
+            $candidates += Join-Path $root $suffix
+        }
+    } elseif ((Split-Path -Leaf $bin) -eq 'bin') {
+        $parent = Split-Path -Parent $bin
+        if ((Split-Path -Leaf $parent) -in 'clangarm64', 'mingw64', 'usr') {
+            $gitRoot = Split-Path -Parent $parent
+        }
+    }
+    $found = @()
+    foreach ($path in $candidates) {
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            Assert-DefenderNoReparse $path
+            $norm = Assert-DefenderProcess $path
+            if ($norm -notin $found) { $found += $norm }
+        }
+    }
+    $validRoot = $null
+    if ($gitRoot -and (Test-Path -LiteralPath $gitRoot -PathType Container)) {
+        try {
+            Assert-DefenderNoReparse $gitRoot
+            $validRoot = Assert-DefenderFullPath $gitRoot
+        } catch { $validRoot = $null }
+    }
+    return @{ root = $validRoot; processes = $found }
+}
+
+function Get-DefenderFullTargets {
+    $workloadPaths = if ($WorkloadDrive) { @("$WorkloadDrive\hobl_workloads\fast_api") }
+                     else { @("$scriptDrive\fastapi", "$scriptDrive\hobl_bin\fast_api_resources") }
+    $workloadPaths = @($workloadPaths | ForEach-Object { Assert-DefenderTarget $_ })
+    foreach ($path in $workloadPaths) {
+        Assert-DefenderNoReparse $path
+        if (-not (Test-Path -LiteralPath $path -PathType Container)) {
+            throw " ERROR - FastAPI workload directory is missing: $path"
+        }
+    }
+    $paths = @($workloadPaths)
+    $venv = Get-DefenderVenv $workloadPaths $PythonVersion
+    $config = "$venv\pyvenv.cfg"
+    Assert-DefenderNoReparse $config
+    $homeLines = @(Get-Content -LiteralPath $config -ErrorAction Stop | Where-Object { $_ -match '^\s*home\s*=' })
+    if ($homeLines.Count -gt 1) { throw " ERROR - Ambiguous Python home in $config" }
+    $processes = @(
+        (Assert-DefenderProcess "$venv\scripts\python.exe"),
+        (Assert-DefenderProcess "$venv\scripts\uv.exe")
+    )
+    $basePython = $null
+    if ($homeLines.Count) {
+        $pythonHome = ($homeLines[0] -split '=', 2)[1].Trim()
+        if ($pythonHome -notmatch '\A[A-Za-z]:[\\/]') { throw " ERROR - Python home is not an absolute local path: $pythonHome" }
+        $basePython = Assert-DefenderProcess "$pythonHome\python.exe"
+        if ($basePython -notin $processes) { $processes += $basePython }
+        $normHome = Assert-DefenderFullPath $pythonHome
+        Assert-DefenderNoReparse $normHome
+        $covered = $false
+        foreach ($p in $paths) {
+            if ($normHome -eq $p -or $normHome.StartsWith("$p\")) { $covered = $true; break }
+        }
+        if (-not $covered -and (Test-Path -LiteralPath $normHome -PathType Container)) {
+            $paths += $normHome
+        }
+    }
+    if ($WorkloadDrive) {
+        foreach ($sub in "python-$PythonVersion-arm\python.exe", "python-$PythonVersion\python.exe") {
+            $candidate = "$($workloadPaths[0])\$sub"
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                Assert-DefenderNoReparse $candidate
+                $norm = Assert-DefenderProcess $candidate
+                if ($norm -notin $processes) { $processes += $norm }
+            }
+        }
+    }
+    foreach ($path in $processes) {
+        $item = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+        if ($path -eq $processes[0] -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            if (-not $basePython) { throw " ERROR - Recoverable venv symlink requires its base Python." }
+            . $venvLinkHelper
+            Assert-HoblVenvRecoverableLink $path $basePython
+        } else { Assert-DefenderNoReparse $path }
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw " ERROR - FastAPI executable is missing: $path"
+        }
+    }
+    $gitInfo = Get-DefenderGitInfo
+    if ($gitInfo.root -and $gitInfo.root -notin $paths) { $paths += $gitInfo.root }
+    foreach ($gitExe in $gitInfo.processes) {
+        if ($gitExe -notin $processes) { $processes += $gitExe }
+    }
+    return @{ extensions = @('.pyc'); paths = $paths; processes = $processes }
+}
+
 function Read-DefenderState {
     Assert-DefenderNoReparse $stateFile
     $state = Get-Content -LiteralPath $stateFile -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    if ($state.version -eq 3) {
+        if ($state.python_version -notin '3.12.10', '3.13.17' -or
+            $state.extensions -isnot [array] -or $state.added_extensions -isnot [array] -or
+            $state.paths -isnot [array] -or $state.added_paths -isnot [array] -or
+            $state.processes -isnot [array] -or $state.added_processes -isnot [array] -or
+            $state.extensions.Count -ne 1 -or $state.paths.Count -lt 1 -or $state.processes.Count -lt 2) {
+            throw " ERROR - Invalid Defender recovery state; preserving $stateFile"
+        }
+        $targetExtKeys = @($state.extensions | ForEach-Object {
+            if ($_ -isnot [string]) { throw " ERROR - Invalid saved Defender extension target." }
+            Assert-DefenderExtension $_
+        })
+        $addedExts = @(); $addedExtKeys = @()
+        foreach ($entry in $state.added_extensions) {
+            if ($entry -isnot [string]) { throw " ERROR - Invalid saved Defender ownership." }
+            $norm = Assert-DefenderExtension $entry
+            if ($norm -notin $targetExtKeys -or $norm -in $addedExtKeys) {
+                throw " ERROR - Invalid saved Defender ownership; preserving $stateFile"
+            }
+            $addedExtKeys += $norm
+            $addedExts += ".$norm"
+        }
+        $targetPaths = @($state.paths | ForEach-Object {
+            if ($_ -isnot [string]) { throw " ERROR - Invalid saved Defender target." }
+            Assert-DefenderFullPath $_
+        })
+        $targetProcs = @($state.processes | ForEach-Object {
+            if ($_ -isnot [string]) { throw " ERROR - Invalid saved Defender process target." }
+            Assert-DefenderProcess $_
+        })
+        $result = @{
+            version = 3; python_version = $state.python_version
+            extensions = @('.pyc'); added_extensions = $addedExts
+            paths = $targetPaths; processes = $targetProcs
+        }
+        foreach ($kind in $legacyKinds) {
+            $added = @()
+            foreach ($entry in $state.($kind.Added)) {
+                if ($entry -isnot [string]) { throw " ERROR - Invalid saved Defender ownership." }
+                $norm = ConvertTo-DefenderPath $entry
+                if ($norm -notin $result[$kind.Target] -or $norm -in $added) {
+                    throw " ERROR - Invalid saved Defender ownership; preserving $stateFile"
+                }
+                $added += $norm
+            }
+            $result[$kind.Added] = $added
+        }
+        return $result
+    }
     if ($state.version -eq 2) {
         if ($state.extensions -isnot [array] -or $state.added_extensions -isnot [array] -or $state.extensions.Count -ne 1) {
             throw " ERROR - Invalid Defender recovery state; preserving $stateFile"
@@ -204,6 +370,35 @@ function Save-DefenderState($State) {
 }
 
 function Restore-DefenderState($State) {
+    if ($State.version -eq 3) {
+        if ($State.added_extensions.Count + $State.added_paths.Count + $State.added_processes.Count) {
+            $current = Get-DefenderPreferences $allKinds
+            $failures = [Collections.Generic.List[string]]::new()
+            foreach ($kind in $allKinds) {
+                foreach ($entry in $State[$kind.Added]) {
+                    $key = if ($kind.Target -eq 'extensions') { ConvertTo-DefenderExtension $entry } else { $entry }
+                    foreach ($original in $current[$kind.Target][$key]) {
+                        $parameters = @{ $kind.Parameter = $original }
+                        try { Remove-MpPreference @parameters -ErrorAction Stop }
+                        catch { $failures.Add($_.Exception.Message) }
+                    }
+                }
+            }
+            $after = Get-DefenderPreferences $allKinds
+            foreach ($kind in $allKinds) {
+                foreach ($entry in $State[$kind.Added]) {
+                    $key = if ($kind.Target -eq 'extensions') { ConvertTo-DefenderExtension $entry } else { $entry }
+                    if ($after[$kind.Target].ContainsKey($key)) { $failures.Add("$($kind.Parameter) is still active: $entry") }
+                }
+            }
+            if ($failures.Count) {
+                throw " ERROR - Defender Restore failed; keeping $stateFile for recovery: $($failures -join '; ')"
+            }
+        }
+        Remove-Item -LiteralPath $stateFile -Force -ErrorAction Stop
+        Write-Output "Defender Restore verified; helper-owned extensions: $($State.added_extensions -join ', '); paths: $($State.added_paths -join ', '); processes: $($State.added_processes -join ', ')"
+        return
+    }
     if ($State.version -eq 2) {
         if ($State.added_extensions.Count) {
             $current = Get-DefenderPreferences @($extensionKind)
@@ -265,6 +460,68 @@ function Invoke-FastApiDefender {
     try {
         if ($Action -eq 'Restore') {
             if (Test-Path -LiteralPath $stateFile) { Restore-DefenderState (Read-DefenderState) }
+            return
+        }
+        if ($Mode -eq 'full') {
+            $targets = Get-DefenderFullTargets
+            if (Test-Path -LiteralPath $stateFile) {
+                $saved = Read-DefenderState
+                if ($saved.version -ne 3) {
+                    throw " ERROR - Pending Defender state (version $($saved.version)); Restore $stateFile before applying full exclusions."
+                }
+                foreach ($kind in $allKinds) {
+                    if (($saved[$kind.Target] -join '|') -ne ($targets[$kind.Target] -join '|')) {
+                        throw " ERROR - Defender full targets changed; Restore $stateFile before applying another layout."
+                    }
+                }
+                $current = Get-DefenderPreferences $allKinds
+                Write-Output "Preserving pending Defender ownership: $stateFile"
+            } else {
+                $current = Get-DefenderPreferences $allKinds
+                $saved = @{
+                    version = 3; python_version = $PythonVersion
+                    extensions = $targets.extensions; paths = $targets.paths; processes = $targets.processes
+                }
+                foreach ($kind in $allKinds) {
+                    $saved[$kind.Added] = @($targets[$kind.Target] | Where-Object {
+                        $key = if ($kind.Target -eq 'extensions') { ConvertTo-DefenderExtension $_ } else { $_ }
+                        -not $current[$kind.Target].ContainsKey($key)
+                    })
+                }
+                Save-DefenderState $saved
+            }
+            try {
+                foreach ($kind in $allKinds) {
+                    $ownedKeys = @($saved[$kind.Added] | ForEach-Object {
+                        if ($kind.Target -eq 'extensions') { ConvertTo-DefenderExtension $_ } else { $_ }
+                    })
+                    foreach ($entry in $targets[$kind.Target]) {
+                        $key = if ($kind.Target -eq 'extensions') { ConvertTo-DefenderExtension $entry } else { $entry }
+                        if (-not $current[$kind.Target].ContainsKey($key)) {
+                            if ($key -notin $ownedKeys) {
+                                throw " ERROR - A pre-existing exclusion disappeared; refusing to adopt it: $entry"
+                            }
+                            $parameters = @{ $kind.Parameter = $entry }
+                            Add-MpPreference @parameters -ErrorAction Stop
+                        }
+                    }
+                }
+                $after = Get-DefenderPreferences $allKinds
+                foreach ($kind in $allKinds) {
+                    foreach ($entry in $targets[$kind.Target]) {
+                        $key = if ($kind.Target -eq 'extensions') { ConvertTo-DefenderExtension $entry } else { $entry }
+                        if (-not $after[$kind.Target].ContainsKey($key)) {
+                            throw " ERROR - Defender $($kind.Parameter) not active after Apply: $entry (check permissions/GPO/Tamper Protection)."
+                        }
+                    }
+                }
+                Write-Output "Defender Apply verified (full); extensions: $($targets.extensions -join ', '); paths: $($targets.paths -join ', '); processes: $($targets.processes -join ', '); realtime protection unchanged."
+            } catch {
+                $applyError = $_
+                try { Restore-DefenderState $saved }
+                catch { throw " ERROR - Defender Apply failed: $applyError; rollback also failed: $_" }
+                throw " ERROR - Defender Apply failed and was rolled back: $applyError"
+            }
             return
         }
         $targetExtensions = @('.pyc')

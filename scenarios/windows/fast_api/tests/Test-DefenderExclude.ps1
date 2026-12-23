@@ -46,7 +46,7 @@ Assert ((& $binding -Action Apply -PythonVersion '3.13.17' -WorkloadDrive 'E:') 
 foreach ($definition in $ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] }) {
     . ([scriptblock]::Create($definition.Extent.Text))
 }
-foreach ($varAssign in '$extensionKind =', '$legacyKinds =') {
+foreach ($varAssign in '$extensionKind =', '$legacyKinds =', '$allKinds =') {
     . ([scriptblock]::Create(($ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith($varAssign) }).Extent.Text))
 }
 
@@ -97,15 +97,31 @@ function Add-MpPreference {
     [CmdletBinding()]param([string]$ExclusionExtension, [string]$ExclusionPath, [string]$ExclusionProcess)
     $count = [int][bool]$ExclusionExtension + [int][bool]$ExclusionPath + [int][bool]$ExclusionProcess
     Assert ($count -eq 1) 'Exactly one scoped preference parameter is required.'
-    Assert (-not $ExclusionPath -and -not $ExclusionProcess) 'Apply must NEVER add ExclusionPath or ExclusionProcess.'
-    Assert-Journal $ExclusionExtension 'added_extensions'
-    $model.ExtensionAdds.Add($ExclusionExtension)
-    if ($ExclusionExtension -eq $model.FailAdd) { throw 'mock Add denied by policy' }
-    if ($ExclusionExtension -ne $model.IgnoreAdd) {
-        $stored = if ($model.StoreWithoutDot) { $ExclusionExtension.TrimStart('.') } else { $ExclusionExtension }
-        $model.Extensions.Add($stored)
+    if ($Mode -eq 'pyc') {
+        Assert (-not $ExclusionPath -and -not $ExclusionProcess) 'Apply (pyc) must NEVER add ExclusionPath or ExclusionProcess.'
     }
-    if ($ExclusionExtension -eq $model.PartialAdd) { throw 'mock Add mutated then failed' }
+    if ($ExclusionExtension) {
+        Assert-Journal $ExclusionExtension 'added_extensions'
+        $model.ExtensionAdds.Add($ExclusionExtension)
+        if ($ExclusionExtension -eq $model.FailAdd) { throw 'mock Add denied by policy' }
+        if ($ExclusionExtension -ne $model.IgnoreAdd) {
+            $stored = if ($model.StoreWithoutDot) { $ExclusionExtension.TrimStart('.') } else { $ExclusionExtension }
+            $model.Extensions.Add($stored)
+        }
+        if ($ExclusionExtension -eq $model.PartialAdd) { throw 'mock Add mutated then failed' }
+    } elseif ($ExclusionPath) {
+        Assert-Journal $ExclusionPath 'added_paths'
+        $model.PathAdds.Add($ExclusionPath)
+        if ($ExclusionPath -eq $model.FailAdd) { throw 'mock Add denied by policy' }
+        if ($ExclusionPath -ne $model.IgnoreAdd) { $model.Paths.Add($ExclusionPath) }
+        if ($ExclusionPath -eq $model.PartialAdd) { throw 'mock Add mutated then failed' }
+    } else {
+        Assert-Journal $ExclusionProcess 'added_processes'
+        $model.ProcessAdds.Add($ExclusionProcess)
+        if ($ExclusionProcess -eq $model.FailAdd) { throw 'mock Add denied by policy' }
+        if ($ExclusionProcess -ne $model.IgnoreAdd) { $model.Processes.Add($ExclusionProcess) }
+        if ($ExclusionProcess -eq $model.PartialAdd) { throw 'mock Add mutated then failed' }
+    }
 }
 
 function Remove-MpPreference {
@@ -137,6 +153,7 @@ function Reset-Case([string]$Name, [string[]]$ExistingExtensions = @(), [string[
     $script:stateFile = Join-Path $StateDir 'saved_state.json'
     $script:WorkloadDrive = ''
     $script:Action = 'Apply'
+    $script:Mode = 'pyc'
     $script:PythonVersion = '3.13.17'
     foreach ($list in $model.Extensions, $model.ExtensionAdds, $model.ExtensionRemoves,
                       $model.Paths, $model.PathAdds, $model.PathRemoves,
@@ -370,7 +387,43 @@ try {
     finally { $held.Dispose() }
     Assert ($model.Reads -eq 0 -and $model.ExtensionAdds.Count -eq 0) 'Concurrent transaction touched Defender.'
 
-    Write-Host "PASS PowerShell $($PSVersionTable.PSVersion): .pyc-only Defender ExclusionExtension Apply/Restore, dot/nodot readback, ownership, rollback, legacy v1 recovery, and reparse/lock guards; all Defender cmdlets mocked."
+    # 10. Mode=full v3 Apply + Restore + Rollback (mocked targets).
+    & {
+        $fullTargets = @{
+            extensions = @('.pyc')
+            paths = @('d:\hobl_workloads\fast_api', 'c:\users\pwrdut\.pyenv\pyenv-win\versions\3.13.17-arm', 'c:\program files\git')
+            processes = @(
+                'd:\hobl_workloads\fast_api\.venv-3.13.17\scripts\python.exe',
+                'd:\hobl_workloads\fast_api\.venv-3.13.17\scripts\uv.exe',
+                'c:\users\pwrdut\.pyenv\pyenv-win\versions\3.13.17-arm\python.exe',
+                'd:\hobl_workloads\fast_api\python-3.13.17-arm\python.exe',
+                'c:\program files\git\clangarm64\bin\git.exe'
+            )
+        }
+        function Get-DefenderFullTargets { return $fullTargets }
+        Reset-Case 'full-v3-clean' @('.keep') @('C:\keep', 'C:\Program Files\Git') @('C:\keep\app.exe')
+        $script:Mode = 'full'
+        $fullOut = @(Invoke-FastApiDefender) -join "`n"
+        Assert ($fullOut -like 'Defender Apply verified (full);*') "Unexpected full Apply output: $fullOut"
+        $saved = Read-DefenderState
+        Assert ($saved.version -eq 3 -and $saved.added_extensions.Count -eq 1 -and $saved.added_paths.Count -eq 2 -and $saved.added_processes.Count -eq 5) 'v3 journal ownership mismatch.'
+        Assert ($model.ExtensionAdds.Count -eq 1 -and $model.PathAdds.Count -eq 2 -and $model.ProcessAdds.Count -eq 5) 'v3 Apply did not skip pre-existing Git path or add remaining targets.'
+        $script:Action = 'Restore'
+        $restoreOut = @(Invoke-FastApiDefender) -join "`n"
+        Assert ($restoreOut -like 'Defender Restore verified; helper-owned extensions:*paths:*processes:*') "Unexpected v3 Restore output: $restoreOut"
+        Assert (($model.Extensions -join '|') -eq '.keep') 'v3 Restore altered pre-existing extensions.'
+        Assert (($model.Paths -join '|') -eq 'C:\keep|C:\Program Files\Git') 'v3 Restore removed pre-existing paths.'
+        Assert (($model.Processes -join '|') -eq 'C:\keep\app.exe') 'v3 Restore altered pre-existing processes.'
+        Assert (-not (Test-Path -LiteralPath $stateFile)) 'v3 Restore left state file behind.'
+
+        Reset-Case 'full-v3-rollback'
+        $script:Mode = 'full'
+        $model.FailAdd = 'd:\hobl_workloads\fast_api\python-3.13.17-arm\python.exe'
+        Expect-Failure { Invoke-FastApiDefender } 'rolled back'
+        Assert ($model.Extensions.Count -eq 0 -and $model.Paths.Count -eq 0 -and $model.Processes.Count -eq 0 -and -not (Test-Path -LiteralPath $stateFile)) 'v3 rollback leaked exclusions or journal.'
+    }
+
+    Write-Host "PASS PowerShell $($PSVersionTable.PSVersion): Defender ExclusionExtension (v2 .pyc) and full (v3) Apply/Restore, dot/nodot readback, ownership, rollback, legacy v1 recovery, and reparse/lock guards; all Defender cmdlets mocked."
 } finally {
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction Stop
 }

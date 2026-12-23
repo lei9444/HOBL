@@ -104,12 +104,28 @@ class TraceLoopTests(unittest.TestCase):
         self.assertEqual(s.prep_version, '13')
 
     def test_defender_invalid_selections_fail_before_remote_operations(self):
-        for mode, wsl in (('', 'off'), ('ON', 'off')):
+        for mode, wsl in (('', 'off'), ('ON', 'off'), ('all', 'off')):
             self.values.update({('fast_api', 'defender_exclude'): mode, ('fast_api', 'wsl'): wsl})
             with self.assertRaisesRegex(ValueError, 'defender_exclude'):
                 self.scenario.setUp()
             self.scenario._call.assert_not_called()
             self.scenario._upload.assert_not_called()
+
+    def test_defender_full_forwards_mode_version_and_drive_and_restores(self):
+        s = self.scenario
+        self.values.update({
+            ('fast_api', 'defender_exclude'): 'full',
+            ('fast_api', 'workload_drive'): 'D:',
+            ('fast_api', 'python_version'): '3.13.17',
+        })
+        s.setUp()
+        applies = self.commands('fast_api_defender.ps1')
+        self.assertEqual(len(applies), 1)
+        self.assertIn('-Action Apply -Mode full -PythonVersion 3.13.17 -WorkloadDrive D:', applies[0])
+        self.assertTrue(any(call.args[0].endswith('fast_api_venv_link.ps1') for call in s._upload.call_args_list))
+        s.tearDown()
+        restores = [c for c in self.commands('fast_api_defender.ps1') if '-Action Restore' in c]
+        self.assertEqual(len(restores), 1)
 
     def test_defender_default_on_is_disabled_for_wsl_without_losing_native_recovery(self):
         self.assertEqual(self.defender_default, 'on')
