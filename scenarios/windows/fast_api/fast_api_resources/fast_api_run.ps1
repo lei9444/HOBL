@@ -41,7 +41,7 @@ param(
     [ValidateSet('off', 'on')][string]$WinDirectGit = "on",
     [ValidateSet('off', 'on', 'pool')][string]$Argon2Neon = "off",
     [ValidateSet('off', 'clang_pgo', 'clang_hybrid_pgo', 'clang_hybrid_pgo_ng')][string]$PythonDllBuild = "off",
-    [ValidateSet('off', 'high', 'foreground', 'foreground_high')][string]$ExecPriority = "off",
+    [ValidateSet('off', 'background', 'high', 'foreground', 'foreground_high')][string]$ExecPriority = "off",
     [ValidateSet('off', 'on')][string]$SocketserverWakeup = "off",
     [ValidateSet('off', 'on')][string]$XdistFastDiscover = "off",
     [ValidateSet('off', 'on')][string]$CovFastParser = "off",
@@ -342,10 +342,17 @@ function Initialize-HoblPythonDll {
 }
 
 function Initialize-HoblExecPriority {
-    param([ValidateSet('off', 'high', 'foreground', 'foreground_high')][string]$Selection = 'off')
+    param([ValidateSet('off', 'background', 'high', 'foreground', 'foreground_high')][string]$Selection = 'off')
     $mode = $Selection.ToLowerInvariant()
     $env:HOBL_EXEC_PRIORITY = $mode
-    if ($mode -eq 'off') { return }
+    $state = @{
+        Mode               = $mode
+        ConsoleHwnd        = [IntPtr]::Zero
+        PrevForegroundHwnd = [IntPtr]::Zero
+        PrevIsForeground   = $false
+        PrevIsIconic       = $false
+        RestoreRequired    = $false
+    }
     try {
         if (-not ('HoblExecPriorityNative' -as [type])) {
             Add-Type -Language CSharp -TypeDefinition @'
@@ -355,6 +362,7 @@ using System.Runtime.InteropServices;
 public static class HoblExecPriorityNative {
     public const uint HIGH_PRIORITY_CLASS = 0x80;
     public const int ProcessPowerThrottling = 4;
+    public const int SW_MINIMIZE = 6;
     public const int SW_RESTORE = 9;
     public const int STD_INPUT_HANDLE = -10;
     public const int STD_OUTPUT_HANDLE = -11;
@@ -404,6 +412,9 @@ public static class HoblExecPriorityNative {
 
     [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    public static extern bool IsIconic(IntPtr hWnd);
 
     [DllImport("user32.dll")]
     public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
@@ -473,6 +484,15 @@ public static class HoblExecPriorityNative {
         fgHwnd = GetForegroundWindow();
         return consoleHwnd != IntPtr.Zero && fgHwnd == consoleHwnd;
     }
+
+    public static bool TrySendConsoleToBackground(IntPtr consoleHwnd, out IntPtr fgHwnd, out bool isIconic) {
+        if (consoleHwnd != IntPtr.Zero) {
+            ShowWindow(consoleHwnd, SW_MINIMIZE);
+        }
+        fgHwnd = GetForegroundWindow();
+        isIconic = consoleHwnd != IntPtr.Zero && IsIconic(consoleHwnd);
+        return consoleHwnd == IntPtr.Zero || (fgHwnd != consoleHwnd && isIconic);
+    }
 }
 '@
         }
@@ -488,20 +508,60 @@ public static class HoblExecPriorityNative {
         }
         $consoleHwnd = [HoblExecPriorityNative]::GetConsoleWindow()
         $fgHwnd = [HoblExecPriorityNative]::GetForegroundWindow()
+        $isIconic = ($consoleHwnd -ne [IntPtr]::Zero -and [HoblExecPriorityNative]::IsIconic($consoleHwnd))
         $isFg = ($consoleHwnd -ne [IntPtr]::Zero -and $consoleHwnd -eq $fgHwnd)
-        if ($mode -in 'foreground', 'foreground_high') {
+        $state.ConsoleHwnd = $consoleHwnd
+        $state.PrevForegroundHwnd = $fgHwnd
+        $state.PrevIsForeground = $isFg
+        $state.PrevIsIconic = $isIconic
+        if ($mode -eq 'background' -and $consoleHwnd -ne [IntPtr]::Zero) {
+            $fRef = [IntPtr]::Zero
+            $iRef = $false
+            $null = [HoblExecPriorityNative]::TrySendConsoleToBackground($consoleHwnd, [ref]$fRef, [ref]$iRef)
+            $fgHwnd = $fRef
+            $isIconic = $iRef
+            $isFg = ($consoleHwnd -eq $fgHwnd)
+        } elseif ($mode -in 'foreground', 'foreground_high') {
             $cRef = [IntPtr]::Zero
             $fRef = [IntPtr]::Zero
             $isFg = [HoblExecPriorityNative]::TryBringConsoleToForeground([ref]$cRef, [ref]$fRef)
             $consoleHwnd = $cRef
             $fgHwnd = $fRef
+            $isIconic = ($consoleHwnd -ne [IntPtr]::Zero -and [HoblExecPriorityNative]::IsIconic($consoleHwnd))
+            $state.ConsoleHwnd = $consoleHwnd
+            $state.RestoreRequired = ($consoleHwnd -ne [IntPtr]::Zero -and (-not $state.PrevIsForeground -or $state.PrevIsIconic))
             if (-not $isFg) {
                 "WARNING: exec_priority=$mode could not move console window to foreground (ConsoleHwnd=0x$($consoleHwnd.ToInt64().ToString('X')), ForegroundHwnd=0x$($fgHwnd.ToInt64().ToString('X'))); continuing." | log
             }
         }
-        "exec_priority=$mode PriorityClass=0x$($prioClass.ToString('X')) PowerThrottlingDisabled=$powerOk ConsoleHwnd=0x$($consoleHwnd.ToInt64().ToString('X')) ForegroundHwnd=0x$($fgHwnd.ToInt64().ToString('X')) IsForegroundConsole=$isFg" | log
+        "exec_priority=$mode PriorityClass=0x$($prioClass.ToString('X')) PowerThrottlingDisabled=$powerOk ConsoleHwnd=0x$($consoleHwnd.ToInt64().ToString('X')) ForegroundHwnd=0x$($fgHwnd.ToInt64().ToString('X')) IsForegroundConsole=$isFg IsIconic=$isIconic RestoreRequired=$($state.RestoreRequired)" | log
     } catch {
         "WARNING: exec_priority=$mode setup failed ($($_.Exception.Message)); continuing." | log
+    }
+    return $state
+}
+
+function Restore-HoblExecPriority {
+    param([hashtable]$State)
+    if ($null -eq $State -or -not $State.RestoreRequired -or $State.ConsoleHwnd -eq [IntPtr]::Zero) { return }
+    try {
+        $fRef = [IntPtr]::Zero
+        $iRef = $false
+        $prevFg = $State.PrevForegroundHwnd
+        if (-not $State.PrevIsIconic -and $prevFg -ne [IntPtr]::Zero -and $prevFg -ne $State.ConsoleHwnd) {
+            $null = [HoblExecPriorityNative]::SetForegroundWindow($prevFg)
+            $fRef = [HoblExecPriorityNative]::GetForegroundWindow()
+            $iRef = [HoblExecPriorityNative]::IsIconic($State.ConsoleHwnd)
+        }
+        if ($State.PrevIsIconic -or $fRef -eq $State.ConsoleHwnd -or $fRef -eq [IntPtr]::Zero) {
+            $null = [HoblExecPriorityNative]::TrySendConsoleToBackground($State.ConsoleHwnd, [ref]$fRef, [ref]$iRef)
+        }
+        $isFg = ($State.ConsoleHwnd -eq $fRef)
+        "exec_priority=$($State.Mode) restored console window: ConsoleHwnd=0x$($State.ConsoleHwnd.ToInt64().ToString('X')) ForegroundHwnd=0x$($fRef.ToInt64().ToString('X')) IsForegroundConsole=$isFg IsIconic=$iRef" | log
+    } catch {
+        "WARNING: exec_priority=$($State.Mode) window restore failed ($($_.Exception.Message)); continuing." | log
+    } finally {
+        $State.RestoreRequired = $false
     }
 }
 
@@ -1234,7 +1294,7 @@ if ($LASTEXITCODE -ne 0) {
     Exit 1
 }
 
-Initialize-HoblExecPriority -Selection $ExecPriority
+$execPriorityState = Initialize-HoblExecPriority -Selection $ExecPriority
 
 if ($CpuOnly -eq 'on') {
     Write-RunPhaseMarker "phase.run_prep.end"
@@ -1567,6 +1627,9 @@ $elapsedTime,$buildTime,$testTime,$scenarioRuntime
             if ($venvLinkState.ContainsKey('SavedPath')) { $env:PATH = $venvLinkState.SavedPath }
         }
         finally {
+            if (Get-Variable -Name execPriorityState -ErrorAction SilentlyContinue) {
+                Restore-HoblExecPriority -State $execPriorityState
+            }
             [Environment]::SetEnvironmentVariable('HOBL_EXEC_PRIORITY', $savedExecPriority, 'Process')
         }
     }

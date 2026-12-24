@@ -76,7 +76,7 @@ class FastApi(core.app_scenario.Scenario):
     Params.setDefault(module, 'uv_link_mode', 'default', desc="Optional UV_LINK_MODE passed to uv build (default, hardlink, clone, copy); Windows-only, independent of opt_profile.", valOptions=['default', 'hardlink', 'clone', 'copy'])
     Params.setDefault(module, 'argon2_neon', 'off', desc="Build and stage native Windows ARM64 NEON Argon2 CFFI binding from approved feed (off, on, pool); independent of opt_profile.", valOptions=['off', 'on', 'pool'])
     Params.setDefault(module, 'python_dll_build', 'off', desc="Build/cache Clang-CL 23 PGO+LTO python313.dll (clang_pgo, clang_hybrid_pgo, or clang_hybrid_pgo_ng with zlib-ng + -mcpu=native + -O3 + richer PGO) and temporarily swap into the private workload runtime (Windows ARM64 Python 3.13.17 + workload_drive only); independent of opt_profile.", valOptions=['off', 'clang_pgo', 'clang_hybrid_pgo', 'clang_hybrid_pgo_ng'])
-    Params.setDefault(module, 'exec_priority', 'off', desc="Windows process priority/foreground mode for Build/Test (off, high, foreground, foreground_high); independent of opt_profile.", valOptions=['off', 'high', 'foreground', 'foreground_high'])
+    Params.setDefault(module, 'exec_priority', 'off', desc="Windows process priority/foreground mode for Build/Test (off, background, high, foreground, foreground_high); independent of opt_profile.", valOptions=['off', 'background', 'high', 'foreground', 'foreground_high'])
     Params.setDefault(module, 'cpu_only', 'off', desc="Run zero-I/O single-core and all-core pure-CPU Python probe instead of FastAPI Build/Test.", valOptions=['off', 'on'])
     Params.setDefault(module, 'ppm_tune', 'on', desc="Temporarily tune Windows AC PPM and restore original scheme/overlay values; defer to the global ppm_tune tool when enabled.", valOptions=['off', 'on'])
     Params.setDefault(module, 'ppm_cp_min_cores', '100', desc="AC core parking min cores for both classes (0-100).")
@@ -185,8 +185,8 @@ class FastApi(core.app_scenario.Scenario):
         if self.python_dll_build not in ('off', 'clang_pgo', 'clang_hybrid_pgo', 'clang_hybrid_pgo_ng'):
             raise ValueError(f"{self.module}:python_dll_build must be 'off', 'clang_pgo', 'clang_hybrid_pgo' or 'clang_hybrid_pgo_ng'.")
         self.exec_priority = Params.get(self.module, 'exec_priority')
-        if self.exec_priority not in ('off', 'high', 'foreground', 'foreground_high'):
-            raise ValueError(f"{self.module}:exec_priority must be 'off', 'high', 'foreground', or 'foreground_high'.")
+        if self.exec_priority not in ('off', 'background', 'high', 'foreground', 'foreground_high'):
+            raise ValueError(f"{self.module}:exec_priority must be 'off', 'background', 'high', 'foreground', or 'foreground_high'.")
         if self.wsl == 'on' and (
             self.python_dll_build != 'off' or self.argon2_neon != 'off' or self.exec_priority != 'off'
             or self.uv_link_mode != 'default'

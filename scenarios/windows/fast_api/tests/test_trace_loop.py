@@ -945,6 +945,7 @@ class TraceLoopTests(unittest.TestCase):
         self.assertEqual(self.values['fast_api', 'exec_priority'], 'off')
         for selection, expected_priority in (
             ('off', None),
+            ('background', None),
             ('high', 'High'),
             ('foreground', None),
             ('foreground_high', 'High'),
